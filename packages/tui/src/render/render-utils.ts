@@ -306,7 +306,7 @@ export function formatStatusIcon(status: ToolUIStatus, theme: Theme, spinnerFram
 		case "running":
 			if (spinnerFrame !== undefined) {
 				const frames = theme.spinnerFrames;
-				return frames[spinnerFrame % frames.length];
+				return theme.fg("accent", frames[spinnerFrame % frames.length]!);
 			}
 			return theme.styledSymbol("status.running", "accent");
 		case "aborted":
@@ -389,8 +389,10 @@ export function capPreviewLines(
 }
 
 function sanitizeErrorText(message: string | undefined): string {
-	const clean = (message ?? "").replace(/^Error:\s*/, "").trim();
-	return clean ? replaceTabs(truncateToWidth(clean, TRUNCATE_LENGTHS.LINE)) : "Unknown error";
+	const clean = replaceTabs((message ?? "").replace(/^Error:\s*/, ""))
+		.replace(/\r?\n|\r/g, " ")
+		.trim();
+	return clean ? truncateToWidth(clean, TRUNCATE_LENGTHS.LINE) : "Unknown error";
 }
 
 /**

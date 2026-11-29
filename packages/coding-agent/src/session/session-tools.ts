@@ -202,6 +202,8 @@ interface SessionToolsOptions {
 	mcpManagerToolNames?: Iterable<string>;
 	/** Registers the hidden `goal` tool when goal mode is enabled at runtime. */
 	ensureGoalRegistered?: () => Promise<boolean>;
+	/** Registers the `orchestrate` tool when orchestrator mode is enabled at runtime. */
+	ensureOrchestrateRegistered?: () => Promise<boolean>;
 	/**
 	 * Re-resolves settings-gated tools against live settings, mutating the shared
 	 * registry; `isBuiltIn` reports this session's built-in provenance.
@@ -438,6 +440,7 @@ export class SessionTools {
 	#installedVibeToolNames = new Set<string>();
 	/** An MCP refresh landed while vibe narrowed the active set; vibe exit activates its manager tools. */
 	#vibeDeferredMcpRefresh = false;
+	#installedSwarmToolNames = new Set<string>();
 	#builtInToolNames: Set<string>;
 	#rpcHostToolNames = new Set<string>();
 	#mcpManagerToolNames = new Set<string>();
@@ -557,6 +560,7 @@ export class SessionTools {
 	});
 	#setActiveToolNames: SessionToolsOptions["setActiveToolNames"];
 	#ensureGoalRegistered: SessionToolsOptions["ensureGoalRegistered"];
+	#ensureOrchestrateRegistered: SessionToolsOptions["ensureOrchestrateRegistered"];
 	#reconcileSettingsGatedTools: SessionToolsOptions["reconcileSettingsGatedTools"];
 	#skills: Skill[];
 	#promptSkills: Skill[];
@@ -599,6 +603,7 @@ export class SessionTools {
 		}
 		this.#presentationPinnedToolNames = options.presentationPinnedToolNames;
 		this.#ensureGoalRegistered = options.ensureGoalRegistered;
+		this.#ensureOrchestrateRegistered = options.ensureOrchestrateRegistered;
 		this.#reconcileSettingsGatedTools = options.reconcileSettingsGatedTools;
 		this.#rebuildSystemPrompt = options.rebuildSystemPrompt;
 		this.#getMcpServerInstructions = options.getMcpServerInstructions;
@@ -1143,6 +1148,39 @@ export class SessionTools {
 		this.#installedVibeToolNames.clear();
 	}
 
+	/** Installs and activates ephemeral live-swarm tools alongside `baseToolNames`. */
+	activateSwarmTools(tools: AgentTool[], baseToolNames: string[]): Promise<void> {
+		return this.runToolRegistryMutation(async () => {
+			this.#uninstallSwarmTools();
+			const swarmToolNames = tools.map(tool => tool.name);
+			if (new Set(swarmToolNames).size !== swarmToolNames.length) {
+				throw new Error("Swarm tool names must be unique.");
+			}
+			for (const tool of tools) {
+				this.#toolRegistry.set(tool.name, this.#wrapRuntimeTool(tool));
+				this.#builtInToolNames.add(tool.name);
+				this.#installedSwarmToolNames.add(tool.name);
+			}
+			await this.#applyActiveToolsByName([...new Set([...baseToolNames, ...swarmToolNames])]);
+		});
+	}
+
+	/** Uninstalls live-swarm tools and restores `nextToolNames`. */
+	deactivateSwarmTools(nextToolNames: string[]): Promise<void> {
+		return this.runToolRegistryMutation(async () => {
+			this.#uninstallSwarmTools();
+			await this.#applyActiveToolsByName(nextToolNames);
+		});
+	}
+
+	#uninstallSwarmTools(): void {
+		for (const name of this.#installedSwarmToolNames) {
+			this.#toolRegistry.delete(name);
+			this.#builtInToolNames.delete(name);
+		}
+		this.#installedSwarmToolNames.clear();
+	}
+
 	#getEditModeSession() {
 		return {
 			settings: this.#host.settings,
@@ -1492,6 +1530,13 @@ export class SessionTools {
 		if (toolNames.includes("goal") && !this.#toolRegistry.has("goal")) {
 			const goalRegistration = this.#ensureGoalRegistered?.();
 			if (goalRegistration) await untilAborted(signal, goalRegistration);
+		}
+		if (toolNames.includes("orchestrate") && !this.#toolRegistry.has("orchestrate")) {
+			const orchestrateRegistration = this.#ensureOrchestrateRegistered?.();
+			if (orchestrateRegistration) {
+				const registered = (await untilAborted(signal, orchestrateRegistration)) === true;
+				if (registered) this.#builtInToolNames.add("orchestrate");
+			}
 		}
 		const selectedTools = toolNames.flatMap(name => {
 			const tool = this.#toolRegistry.get(name);

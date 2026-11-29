@@ -1,3 +1,6 @@
+/** Layout density for transcript blocks, welcome banner, and footer chrome. */
+export type LayoutDensity = "compact" | "comfortable";
+
 /** Process-wide display preferences applied by the host settings hooks. */
 export interface ChatTranscriptDisplayPreferences {
 	hideToolActivity: boolean;
@@ -10,6 +13,7 @@ export interface ChatTranscriptDisplayPreferences {
 	showTurnTime: boolean;
 	/** Max rows a collapsed advisor card shows below its header; 0 = no cap. */
 	advisorCollapsedLines: number;
+	density: LayoutDensity;
 }
 
 /** Current transcript display preferences. */
@@ -22,6 +26,7 @@ export const chatTranscriptDisplayPreferences: ChatTranscriptDisplayPreferences 
 	showTokenUsage: false,
 	showTurnTime: false,
 	advisorCollapsedLines: 0,
+	density: "comfortable",
 };
 
 /** Apply host display preferences without pulling settings into the renderer. */

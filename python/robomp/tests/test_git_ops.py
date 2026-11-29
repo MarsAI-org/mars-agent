@@ -326,3 +326,37 @@ def test_fetch_pr_head_fallback_requires_head_sha(tmp_path: Path, pr_fetch: tupl
     assert caught.value is original
     run.assert_called_once()
     backfill.assert_not_called()
+
+
+def test_run_git_hardens_unconditionally_when_token_present_without_auth_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P-4 regression: `_TOKEN_SAFE_CONFIG` and `GIT_ALLOW_PROTOCOL=https` apply even if `auth_url` is None."""
+    from robomp.git_ops import _run_git
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("robomp.git_ops.subprocess.run", fake_run)
+    _run_git(["fetch", "origin"], cwd=tmp_path, token="ghp_secret", auth_url=None)
+
+    cmd = captured["cmd"]
+    env = captured["env"]
+    assert isinstance(cmd, list)
+    assert isinstance(env, dict)
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
+    for expected in (
+        "core.alternateRefsCommand=",
+        "core.fsmonitor=false",
+        "gc.auto=0",
+        "maintenance.auto=false",
+        "core.sshCommand=false",
+        "core.gitProxy=",
+        "remote.origin.proxy=",
+        "http.cookieFile=",
+    ):
+        assert expected in cmd, expected

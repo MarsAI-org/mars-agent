@@ -1029,6 +1029,34 @@
 - Reduced memory retained by discarded TSP images and previews ([#14336](https://github.com/can1357/oh-my-pi/pull/14336) by [@iliaal](https://github.com/iliaal)).
 - Fixed startup capability probes printing as text in the prompt (e.g. `25a1;stsp;q;{…}pppppp`) on terminals that cannot parse them, such as macOS Terminal.app.
 - Fixed the `/resume` picker flashing while a search runs over a large session history: background fuzzy matches now land in one update instead of reordering the list dozens of times per keystroke.
+## [0.3.4] - 2026-11-25
+
+### Changed
+
+- **Polished default Mars TUI identity, `LayoutDensity` (`compact` | `comfortable`) support, and `SwarmBoard` responsiveness.** Updated `STATUS_LINE_PRESETS.default`, added `LayoutDensity` to `WelcomeComponent`, `FooterComponent`, `MessageDividerComponent`, and `SwarmBoardComponent`, added O(1) footer usage prefix memoization, and labeled signature Mars themes in `ThemeSelectorComponent`.
+
+### Fixed
+
+- **Fixed `SwarmBoard` tiny-width clamping, `ascii` symbol preset, and spinner preset wrapping.** Also aligned `provider-error-expand` and `ask-dialog` tests with the updated UI behavior.
+
+## [0.3.3] - 2026-11-25
+
+### Fixed
+
+- **Pressing `Ctrl+C` during the `mars setup` outro exits immediately.** A second `Ctrl+C` in the outro phase now completes the wizard immediately instead of restarting the outro animation.
+- **Pressing `Enter` on an unknown slash command no longer silently runs a description-only fuzzy match.** Typing an unmatched slash command like `/sessions` and pressing `Enter` without navigating the dropdown now submits `/sessions` verbatim instead of auto-accepting an unrelated command whose description mentions the word.
+
+## [0.3.2] - 2026-11-24
+
+### Changed
+
+- **Refreshed default Mars Obsidian (`dark`) and Mars Alabaster (`light`) themes and TUI chrome.** Updated default palettes, welcome/splash/outro Mars gradients, active selection bolding, unified hairline tool-card borders, accented band composer prompt cue, and theme setup preview.
+- **Migrated `/swarm board` and `mars ps` to active theme tokens.** Replaced hardcoded ANSI/chalk colors in `orchestrator-board`, `ps-top`, and `ps-data` so both apps adapt seamlessly across dark, light, and custom themes.
+
+### Fixed
+
+- **Raised `mdCodeBlockBorder` contrast in Mars Obsidian and Mars Alabaster.** Code-fence header lines now clear WCAG AA contrast against both dark and light page backgrounds.
+
 ## [0.3.1] - 2026-10-25
 
 ### Fixed

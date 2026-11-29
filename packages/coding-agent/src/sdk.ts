@@ -29,7 +29,7 @@ import type {
 	SimpleStreamOptions,
 	TextContent,
 } from "@marsai-org/ai";
-import { resolveApiKeyOnce } from "@marsai-org/ai/auth-retry";
+import { resolveApiKeyOnce, seedApiKeyResolver } from "@marsai-org/ai/auth-retry";
 import type { DiscoverAuthStorageOptions } from "@marsai-org/ai/auth-broker/discover";
 import type { Dialect } from "@marsai-org/ai/dialect";
 import { anthropicHostRunsTool } from "@marsai-org/ai/providers/anthropic";
@@ -305,6 +305,7 @@ import { AgentOutputManager } from "./task/output-manager";
 import { wrapStreamFnWithProviderConcurrency } from "./task/provider-concurrency";
 import { sessionDelegationBias } from "./task/prompt-policy";
 import { isScoutSpawnable } from "./task/spawn-policy";
+import { canSpawnAtDepth } from "./task/types";
 import { isMainThread } from "./thread/identity";
 import type { StructuredSubagentSchemaMode } from "@marsai-org/tui/tools/task";
 import {
@@ -452,6 +453,7 @@ import { cfgTtsr } from "./export/ttsr-settings";
 import { cfgDisabledProviders, cfgEnabledModels, cfgEnabledProviders, cfgModelRoles } from "./config/model-settings";
 import { cfgEditRecoverInlineEdits } from "./edit/settings";
 import { cfgGoalEnabled } from "./goals/settings";
+import { cfgOrchestratorEnabled } from "./orchestrator/settings";
 import {
 	cfgImagesBlockImages,
 	cfgStartupQuiet,
@@ -478,7 +480,15 @@ import {
 	cfgSnapcompactToolResults,
 	cfgWorkspaceAdditionalDirectories,
 } from "./session/context-settings";
-import { cfgTaskBatch, cfgTaskCrossInstance, cfgTaskDisabledAgents, cfgTaskEager, ovnfsCommand } from "./task/settings";
+import {
+	cfgTaskBatch,
+	cfgTaskCrossInstance,
+	cfgTaskDisabledAgents,
+	cfgTaskEager,
+	cfgTaskMaxConcurrency,
+	cfgTaskMaxRecursionDepth,
+	ovnfsCommand,
+} from "./task/settings";
 
 /** Agent-level tool-call switches, snapshotted by the agent loop per prompt run. */
 const cfgToolCallSwitches = combine({
@@ -2576,7 +2586,12 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 
 	let agent: Agent;
 	const effectiveGetApiKey =
-		options.getApiKey ?? (requestModel => modelRegistry.resolver(requestModel, agent.sessionId));
+		options.getApiKey ??
+		((requestModel: Model) => {
+			const baseResolver = modelRegistry.resolver(requestModel, agent.sessionId);
+			const seeded = session?.consumeSeededApiKey(requestModel);
+			return seeded ? seedApiKeyResolver(seeded, baseResolver) : baseResolver;
+		});
 	let session!: AgentSession;
 	let hasSession = false;
 	let hasRegistered = false;
@@ -4206,6 +4221,39 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			return goalRegistration;
 		};
 
+		let orchestrateRegistration: Promise<boolean> | undefined;
+		const ensureOrchestrateRegistered = (): Promise<boolean> => {
+			if (toolRegistry.has("orchestrate")) return Promise.resolve(builtInRegistryToolNames.has("orchestrate"));
+			if (
+				restrictToolNames ||
+				!cfgOrchestratorEnabled.get(settings) ||
+				!canSpawnAtDepth(cfgTaskMaxRecursionDepth.get(settings), toolSession.taskDepth ?? 0)
+			) {
+				return Promise.resolve(false);
+			}
+			orchestrateRegistration ??= (async () => {
+				const orchestrateTool = await logger.time(
+					"createTools:orchestrate:session",
+					BUILTIN_TOOLS.orchestrate,
+					toolSession,
+				);
+				if (!orchestrateTool || toolRegistry.has("orchestrate")) {
+					return builtInRegistryToolNames.has("orchestrate");
+				}
+				const nativeOrchestrate = wrapToolWithMetaNotice(orchestrateTool);
+				toolRegistry.set(
+					orchestrateTool.name,
+					new ExtensionToolWrapper(nativeOrchestrate, extensionRunner) as Tool,
+				);
+				builtInRegistryToolNames.add(orchestrateTool.name);
+				nativeToolsByName.set(orchestrateTool.name, nativeOrchestrate);
+				return true;
+			})().finally(() => {
+				orchestrateRegistration = undefined;
+			});
+			return orchestrateRegistration;
+		};
+
 		// `tools.commands` flips allocate or release the tool command state createTools
 		// builds over the canonical map; the session re-partitions on its next apply. Like
 		// createTools, mounting needs the built-in `bash` tool that runs the commands.
@@ -4246,7 +4294,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					removed.push(name);
 					continue;
 				}
-				if (!planned.has(name) || (registered && (isBuiltIn(name) || nativeToolsByName.has(name)))) continue;
+				if (
+					(!planned.has(name) && !(name === "orchestrate" && !restrictToolNames && plan.isAllowed(name))) ||
+					(registered && (isBuiltIn(name) || nativeToolsByName.has(name)))
+				)
+					continue;
 				const tool = await logger.time(`createTools:${name}:settings`, BUILTIN_TOOLS[name], toolSession);
 				if (!tool) continue;
 				const native = wrapToolWithMetaNotice(tool);
@@ -4260,7 +4312,8 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					? explicitToolNames.has(name) ||
 						SESSION_MANAGED_BUILTIN_TOOL_NAMES.includes(name) ||
 						name === "checkpoint" ||
-						name === "rewind"
+						name === "rewind" ||
+						name === "orchestrate"
 					: native.hidden !== true;
 				added.push({ name, builtIn: true, activate });
 			}
@@ -5563,6 +5616,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			evalBoundToolNames: initialEvalBoundToolNames,
 			setActiveToolNames: setSessionActiveToolNames,
 			ensureGoalRegistered,
+			ensureOrchestrateRegistered,
 			reconcileSettingsGatedTools,
 			getMcpServerInstructions: () => {
 				const raw = readMcpServerInstructions();

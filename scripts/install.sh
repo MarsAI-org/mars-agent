@@ -1,28 +1,19 @@
 #!/bin/sh
 set -e
 
-# OMP Coding Agent Installer
-# Usage: curl -fsSL https://mars.sh/install | sh
-#        curl -fsSL https://mars.sh/install | sh -s -- --binary --ref v18.8.9
+# Mars Coding Agent Installer
+# Usage: curl -fsSL https://getmars.eu.cc/install | sh
 #
 # Options:
-#   --source       Install via bun (installs bun if needed)
-#   --binary       Install the prebuilt binary (default)
-#   --ref <ref>    Install specific tag/commit/branch (source mode); binary
-#                  mode takes a release tag (v<version>)
+#   --source       Build and install from GitHub source (requires git, bun, and Rust/cargo)
+#   --binary       Always install prebuilt binary
+#   --ref <ref>    Install specific tag/commit/branch
 #   -r <ref>       Shorthand for --ref
-#
-# Prebuilt binaries come from the build service (PI_BUILD_URL, default
-# https://build.stencil.so) and are checked against its sha256 before install.
 
 REPO="MarsAI-org/mars-agent"
-PACKAGE="@marsai-org/coding-agent"
-INSTALL_DIR="${PI_INSTALL_DIR:-$HOME/.local/bin}"
-BUILD_URL="${PI_BUILD_URL:-https://build.stencil.so}"
-while [ "${BUILD_URL%/}" != "$BUILD_URL" ]; do
-    BUILD_URL="${BUILD_URL%/}"
-done
-MIN_BUN_VERSION="1.4.4"
+INSTALL_DIR="${MARS_INSTALL_DIR:-${PI_INSTALL_DIR:-$HOME/.local/bin}}"
+SOURCE_DIR="${MARS_SOURCE_DIR:-$HOME/.mars/src}"
+MIN_BUN_VERSION="1.3.14"
 
 # Parse arguments
 MODE=""
@@ -70,20 +61,42 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# The prebuilt binary is the default: it updates itself with delta patches,
-# which a bun package install cannot. A ref can name a branch or commit, which
-# only a source install can build, so a bare --ref selects source.
-if [ -z "$MODE" ]; then
-    if [ -n "$REF" ]; then
+# Validate --ref / -r values so malformed refs cannot manipulate GitHub API URL paths.
+validate_ref() {
+    case "$1" in
+        ''|-*|*..*|*[[:space:]]*|*[\?\*\#\;\`\$\\]*)
+            echo "Invalid ref: $1"
+            exit 1
+            ;;
+    esac
+}
+
+# If a ref is provided, validate it and default to source install
+if [ -n "$REF" ]; then
+    validate_ref "$REF"
+    if [ -z "$MODE" ]; then
         MODE="source"
-    else
-        MODE="binary"
     fi
 fi
 
 # Check if bun is available
 has_bun() {
     command -v bun >/dev/null 2>&1
+}
+
+# Render a byte count as a short human-readable size (e.g. 37562240 -> "36 MiB").
+# Pure shell so it works on any POSIX system without coreutils' numfmt.
+numfmt_bytes() {
+    BYTES="$1"
+    if [ "$BYTES" -lt 1024 ]; then
+        echo "${BYTES} B"
+    elif [ "$BYTES" -lt 1048576 ]; then
+        echo "$((BYTES / 1024)) KiB"
+    elif [ "$BYTES" -lt 1073741824 ]; then
+        echo "$((BYTES / 1048576)) MiB"
+    else
+        echo "$((BYTES / 1073741824)) GiB"
+    fi
 }
 
 # Normalized host architecture (x64|arm64). On macOS this uses
@@ -122,17 +135,35 @@ version_ge() {
     current="$1"
     minimum="$2"
 
-    current_major="${current%%.*}"
-    current_rest="${current#*.}"
-    current_minor="${current_rest%%.*}"
-    current_patch="${current_rest#*.}"
-    current_patch="${current_patch%%.*}"
+    # Missing components count as 0, so "1.4" is 1.4.0. The old derivation read the
+    # patch out of the minor when the version had only two components, which made
+    # "1.4" compare as 1.4.4 (version_ge 1.4.0 1.4 was false). Disable globbing
+    # around unquoted splitting so malformed version strings cannot expand filenames.
+    saved_ifs="$IFS"
+    case "$-" in
+        *f*) had_noglob=1 ;;
+        *)   had_noglob=0; set -f ;;
+    esac
+    IFS=.
+    set -- $current
+    current_major="${1:-0}"
+    current_minor="${2:-0}"
+    current_patch="${3:-0}"
+    set -- $minimum
+    minimum_major="${1:-0}"
+    minimum_minor="${2:-0}"
+    minimum_patch="${3:-0}"
+    IFS="$saved_ifs"
+    if [ "$had_noglob" -eq 0 ]; then
+        set +f
+    fi
 
-    minimum_major="${minimum%%.*}"
-    minimum_rest="${minimum#*.}"
-    minimum_minor="${minimum_rest%%.*}"
-    minimum_patch="${minimum_rest#*.}"
-    minimum_patch="${minimum_patch%%.*}"
+    # A version string that is not three integers (a -canary tag that survived
+    # the trim, a vendor suffix) compares as older than the minimum instead of
+    # making `test` fail and aborting the installer with a shell error.
+    case "${current_major}${current_minor}${current_patch}${minimum_major}${minimum_minor}${minimum_patch}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
 
     if [ "$current_major" -ne "$minimum_major" ]; then
         [ "$current_major" -gt "$minimum_major" ]
@@ -162,6 +193,16 @@ require_bun_version() {
     fi
 }
 
+# Host is Android (Termux, Android shell). `uname -s` says Linux there, but the
+# released binaries link the glibc loader Android does not ship, so the download
+# only fails later with a relocation error.
+is_android() {
+    if [ -n "${TERMUX_VERSION:-}" ] || [ -n "${ANDROID_ROOT:-}" ]; then
+        return 0
+    fi
+    [ "$(uname -o 2>/dev/null || echo)" = "Android" ]
+}
+
 # Check if git is available
 has_git() {
     command -v git >/dev/null 2>&1
@@ -186,77 +227,67 @@ has_git_lfs() {
     command -v git-lfs >/dev/null 2>&1
 }
 
-# Install via bun
+# Check if cargo (Rust toolchain) is available
+has_cargo() {
+    command -v cargo >/dev/null 2>&1
+}
+
+# Build and install from GitHub source
 install_via_bun() {
-    echo "Installing via bun..."
+    echo "Installing from source..."
+    if ! has_git; then
+        echo "git is required when installing from source"
+        exit 1
+    fi
+    if ! has_cargo; then
+        echo "Rust (cargo) is required to build Mars from source. Install it from https://rustup.rs"
+        exit 1
+    fi
+
+    mkdir -p "$(dirname "$SOURCE_DIR")"
+    TMP_DIR="$(mktemp -d "$(dirname "$SOURCE_DIR")/.mars-src.XXXXXX")"
+    trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
+
     if [ -n "$REF" ]; then
-        if ! has_git; then
-            echo "git is required for --ref when installing from source"
-            exit 1
-        fi
-
-        TMP_DIR="$(mktemp -d)"
-        trap 'rm -rf "$TMP_DIR"' EXIT
-
         if git clone --depth 1 --branch "$REF" "https://github.com/${REPO}.git" "$TMP_DIR" >/dev/null 2>&1; then
             :
         else
             git clone "https://github.com/${REPO}.git" "$TMP_DIR"
             (cd "$TMP_DIR" && git checkout "$REF")
         fi
-
-        # Pull LFS files
-        if has_git_lfs; then
-            (cd "$TMP_DIR" && git lfs pull)
-        fi
-
-        if [ ! -d "$TMP_DIR/packages/coding-agent" ]; then
-            echo "Expected package at ${TMP_DIR}/packages/coding-agent"
-            exit 1
-        fi
-
-        bun install -g "$TMP_DIR/packages/coding-agent" || {
-            echo "Failed to install from source"
-            exit 1
-        }
     else
-        bun install -g "$PACKAGE" || {
-            echo "Failed to install $PACKAGE"
-            exit 1
-        }
+        git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_DIR"
     fi
+
+    # Pull LFS files
+    if has_git_lfs; then
+        (cd "$TMP_DIR" && git lfs pull)
+    fi
+
+    if [ ! -d "$TMP_DIR/packages/coding-agent" ]; then
+        echo "Expected package at ${TMP_DIR}/packages/coding-agent"
+        exit 1
+    fi
+
+    rm -rf "$SOURCE_DIR"
+    mv "$TMP_DIR" "$SOURCE_DIR"
+    trap - EXIT HUP INT TERM
+
+    (cd "$SOURCE_DIR" && bun run setup) || {
+        echo "Failed to build and install from source"
+        exit 1
+    }
+
     echo ""
-    echo "✓ Installed mars via bun"
+    echo "✓ Installed mars from source (${SOURCE_DIR})"
     echo "Run 'mars' to get started!"
 }
 
-# The string value of field "$1" in the one-line JSON on stdin (last
-# occurrence). Escaped quotes inside JSON strings never end in `"<key>"`, so
-# string contents cannot fake a key.
-json_string() {
-    sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
-}
-
-# The members of the build service answer's top-level `file` object (the
-# requested target's file). `build.files[]` lists every target's file under the
-# `files` key, so its sha256s never match here.
-json_file_object() {
-    sed -n 's/.*"file"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p'
-}
-
-# Hex sha256 of file "$1".
-sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | cut -d ' ' -f 1
-    else
-        shasum -a 256 "$1" | cut -d ' ' -f 1
-    fi
-}
-
-# Install binary from the build service
+# Install binary from GitHub releases
 install_binary() {
-    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
-        echo "sha256sum or shasum is required to verify the downloaded binary"
+    if is_android; then
+        echo "Android/Termux has no prebuilt binary: the Linux builds link the glibc loader, which Android does not ship."
+        echo "Re-run without --binary to install from source instead."
         exit 1
     fi
 
@@ -266,14 +297,13 @@ install_binary() {
 
     case "$OS" in
         Linux)  PLATFORM="linux" ;;
-        Darwin) PLATFORM="macos" ;;
+        Darwin) PLATFORM="darwin" ;;
         *)      echo "Unsupported OS: $OS"; exit 1 ;;
     esac
 
     case "$ARCH" in
-        x64)   TARGET_ARCH="x86_64" ;;
-        arm64) TARGET_ARCH="arm64" ;;
-        *)     echo "Unsupported architecture: $ARCH"; exit 1 ;;
+        x64|arm64) ;;
+        *)         echo "Unsupported architecture: $ARCH"; exit 1 ;;
     esac
 
     if [ "$PLATFORM" = "linux" ]; then
@@ -282,180 +312,180 @@ install_binary() {
         fi
     fi
 
-    TARGET="${PLATFORM}-${TARGET_ARCH}"
+    BINARY="mars-${PLATFORM}-${ARCH}"
+    # Get release tag
+    AUTH_HEADER=""
+    if [ -n "$GITHUB_TOKEN" ]; then
+        AUTH_HEADER="Authorization: token $GITHUB_TOKEN"
+    fi
     if [ -n "$REF" ]; then
-        if ! printf '%s\n' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "Binary installs take a release tag (v<version>) for --ref, got: $REF"
+        echo "Fetching release $REF..."
+        if [ -n "$AUTH_HEADER" ]; then
+            RELEASE_JSON=$(curl -fsSL -H "User-Agent: Mars-Installer" -H "$AUTH_HEADER" --connect-timeout 10 --max-time 60 "https://api.github.com/repos/${REPO}/releases/tags/${REF}" || true)
+        else
+            RELEASE_JSON=$(curl -fsSL -H "User-Agent: Mars-Installer" --connect-timeout 10 --max-time 60 "https://api.github.com/repos/${REPO}/releases/tags/${REF}" || true)
+        fi
+        if [ -n "$RELEASE_JSON" ]; then
+            LATEST=$(echo "$RELEASE_JSON" | grep '"tag_name"' | head -n 1 | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
+        else
+            echo "Release tag not found: $REF"
             echo "For branch/commit installs, use --source with --ref."
             exit 1
         fi
-        echo "Fetching mars ${REF#v}..."
-        API_URL="${BUILD_URL}/api/products/mars/versions/${REF#v}/${TARGET}"
     else
         echo "Fetching latest release..."
-        API_URL="${BUILD_URL}/api/products/mars/latest/${TARGET}?channel=stable"
+        if [ -n "$AUTH_HEADER" ]; then
+            RELEASE_JSON=$(curl -fsSL -H "User-Agent: Mars-Installer" -H "$AUTH_HEADER" --connect-timeout 10 --max-time 60 "https://api.github.com/repos/${REPO}/releases/latest" || true)
+        else
+            RELEASE_JSON=$(curl -fsSL -H "User-Agent: Mars-Installer" --connect-timeout 10 --max-time 60 "https://api.github.com/repos/${REPO}/releases/latest" || true)
+        fi
+        LATEST=$(echo "$RELEASE_JSON" | grep '"tag_name"' | head -n 1 | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')
     fi
-    if ! BUILD_JSON=$(curl -fsSL --connect-timeout 10 --max-time 60 "$API_URL"); then
-        echo "Failed to resolve an mars build for ${TARGET} from ${API_URL}"
-        exit 1
-    fi
-    BUILD_JSON=$(printf '%s' "$BUILD_JSON" | tr -d '\r\n')
 
-    VERSION=$(printf '%s\n' "$BUILD_JSON" | json_string version)
-    FILE_JSON=$(printf '%s\n' "$BUILD_JSON" | json_file_object)
-    BINARY=$(printf '%s\n' "$FILE_JSON" | json_string name)
-    EXPECTED_SHA256=$(printf '%s\n' "$FILE_JSON" | json_string sha256)
-    # Go's JSON encoder writes `&` in the presigned URL as \u0026.
-    DOWNLOAD_URL=$(printf '%s\n' "$BUILD_JSON" | json_string download | sed 's/\\u0026/\&/g')
-    if [ -z "$VERSION" ] || [ -z "$BINARY" ] || [ -z "$DOWNLOAD_URL" ] ||
-        ! printf '%s\n' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
-        echo "Unexpected answer from ${API_URL}"
+    if [ -z "$LATEST" ]; then
+        if [ -n "$REF" ]; then
+            echo "Release tag not found: $REF"
+        else
+            echo "Failed to fetch the latest release tag (network error or GitHub API rate limit)."
+        fi
+        echo "For branch/commit installs, use --source with --ref."
         exit 1
     fi
-    echo "Using version: $VERSION"
+    echo "Using version: $LATEST"
 
     mkdir -p "$INSTALL_DIR"
-    # Download next to the destination and move it into place only once the
-    # checksum matches, so a bad download never replaces a working mars binary.
-    DOWNLOAD_PATH="${INSTALL_DIR}/.mars.download.$$"
-    trap 'rm -f "$DOWNLOAD_PATH"' EXIT
-    echo "Downloading ${BINARY}..."
-    curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 "$DOWNLOAD_URL" -o "$DOWNLOAD_PATH"
-    ACTUAL_SHA256="$(sha256_of "$DOWNLOAD_PATH")"
-    if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-        echo "Checksum mismatch for ${BINARY}: expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}"
+    # Download binary and SHA256SUMS.txt for checksum verification
+    BINARY_URL="https://github.com/${REPO}/releases/download/${LATEST}/${BINARY}"
+    CHECKSUM_URL="https://github.com/${REPO}/releases/download/${LATEST}/SHA256SUMS.txt"
+    # Stage the download beside the destination using mktemp and only rename it
+    # into place once it verifies and starts. curl truncates its output file as
+    # soon as the body arrives, so writing straight to ${INSTALL_DIR}/mars
+    # destroyed a working install whenever a transfer was cut short or a checksum
+    # differed. The final rename also replaces a running binary cleanly.
+    STAGED="$(mktemp "${INSTALL_DIR}/.mars-download.XXXXXX")"
+    trap 'rm -f "$STAGED"' EXIT HUP INT TERM
+    if [ -t 2 ]; then
+        # Interactive terminal: show a progress meter.
+        echo "Downloading ${BINARY}..."
+        if ! curl -fL --connect-timeout 10 --speed-limit 1024 --speed-time 30 --progress-bar "$BINARY_URL" -o "$STAGED"; then
+            echo "Download failed for ${BINARY}; ${INSTALL_DIR}/mars was left untouched."
+            exit 1
+        fi
+        # Progress meter writes to stderr; close it out with a summary line.
+        DOWNLOADED_SIZE=$(wc -c < "$STAGED" 2>/dev/null | tr -d ' ')
+        case "$DOWNLOADED_SIZE" in
+            ''|*[!0-9]*) ;;
+            *) echo "Downloaded ${BINARY} ($(numfmt_bytes "$DOWNLOADED_SIZE"))" ;;
+        esac
+    else
+        # Piped (curl | sh): keep stderr quiet, but still report stall-safe progress.
+        echo "Downloading ${BINARY}..."
+        if ! curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 "$BINARY_URL" -o "$STAGED"; then
+            echo "Download failed for ${BINARY}; ${INSTALL_DIR}/mars was left untouched."
+            exit 1
+        fi
+        DOWNLOADED_SIZE=$(wc -c < "$STAGED" 2>/dev/null | tr -d ' ')
+        case "$DOWNLOADED_SIZE" in
+            ''|*[!0-9]*) ;;
+            *) echo "Downloaded ${BINARY} ($(numfmt_bytes "$DOWNLOADED_SIZE"))" ;;
+        esac
+    fi
+
+    echo "Verifying checksum..."
+    CHECKSUMS_DATA=$(curl -fsSL --connect-timeout 10 --max-time 30 "$CHECKSUM_URL" || true)
+    EXPECTED_SHA=""
+    if [ -n "$CHECKSUMS_DATA" ]; then
+        # Strip CR (CRLF files) and match both text ("  name") and binary (" *name")
+        # or path-prefixed (" ./name", " dir/name") sha256sum output formats.
+        EXPECTED_SHA=$(printf '%s\n' "$CHECKSUMS_DATA" | tr -d '\r' | awk -v bin="$BINARY" '
+            NF >= 2 {
+                name = $2
+                sub(/^\*/, "", name)
+                sub(/^.*\//, "", name)
+                if (name == bin) {
+                    print tolower($1)
+                    exit
+                }
+            }
+        ')
+    fi
+
+    ACTUAL_SHA=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA=$(sha256sum "$STAGED" | awk '{print tolower($1)}')
+    elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL_SHA=$(shasum -a 256 "$STAGED" | awk '{print tolower($1)}')
+    fi
+
+    # Fail closed. SHA256SUMS.txt ships in the same release as the binary, so it
+    # proves the download was not corrupted or swapped in transit — skipping it
+    # silently removes even that. MARS_ALLOW_UNVERIFIED=1 is the explicit opt-out
+    # for hosts with no sha256 tool.
+    VERIFY_PROBLEM=""
+    if [ -z "$CHECKSUMS_DATA" ]; then
+        VERIFY_PROBLEM="could not fetch SHA256SUMS.txt"
+    elif [ -z "$EXPECTED_SHA" ]; then
+        VERIFY_PROBLEM="binary ${BINARY} is not listed in SHA256SUMS.txt"
+    elif [ -z "$ACTUAL_SHA" ]; then
+        VERIFY_PROBLEM="neither sha256sum nor shasum is available to verify the download"
+    elif [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+        echo "Checksum verification failed for ${BINARY}!"
+        echo "Expected: $EXPECTED_SHA"
+        echo "Actual:   $ACTUAL_SHA"
+        echo "The staged download was discarded; ${INSTALL_DIR}/mars was left untouched."
         exit 1
     fi
-    chmod +x "$DOWNLOAD_PATH"
-    mv -f "$DOWNLOAD_PATH" "${INSTALL_DIR}/mars"
+
+    if [ -n "$VERIFY_PROBLEM" ]; then
+        if [ "${MARS_ALLOW_UNVERIFIED:-0}" = "1" ]; then
+            echo "Warning: ${VERIFY_PROBLEM}; continuing because MARS_ALLOW_UNVERIFIED=1."
+        else
+            echo "Error: ${VERIFY_PROBLEM}."
+            echo "Refusing to install an unverified binary. Set MARS_ALLOW_UNVERIFIED=1 to override."
+            echo "The staged download was discarded; ${INSTALL_DIR}/mars was left untouched."
+            exit 1
+        fi
+    else
+        echo "✓ Checksum verified ($EXPECTED_SHA)"
+    fi
+
+    chmod +x "$STAGED"
 
     # Verify the freshly installed binary can actually start before reporting
     # success. Bun's musl-target binaries link libstdc++/libgcc dynamically,
     # which stock Alpine/musl systems do not ship, so the download succeeds while
     # the binary exits 127 with relocation errors. Never claim success for a
     # binary that cannot run.
-    if ! SMOKE_OUTPUT="$("${INSTALL_DIR}/mars" --version 2>&1)"; then
+    if ! SMOKE_OUTPUT="$("$STAGED" --version 2>&1)"; then
         echo ""
-        echo "✗ mars was downloaded to ${INSTALL_DIR}/mars but cannot start:"
+        echo "✗ mars was downloaded and verified, but cannot start:"
         echo "$SMOKE_OUTPUT" | sed 's/^/    /'
         if [ "$PLATFORM" = "linux-musl" ]; then
             echo ""
-            echo "The musl build links libstdc++/libgcc dynamically. Install them, then re-run 'mars':"
+            echo "The musl build links libstdc++/libgcc dynamically. Install them, then re-run this installer:"
             if command -v apk >/dev/null 2>&1; then
                 echo "    apk add libstdc++ libgcc"
             else
                 echo "    (install the libstdc++ and libgcc runtime packages for your distro)"
             fi
         fi
+        echo "The staged download was discarded; ${INSTALL_DIR}/mars was left untouched."
         exit 1
     fi
+
+    # Everything passed: swap the staged download in. A rename is atomic within
+    # the directory, so a reader (or a running 'mars') sees either the old binary
+    # or the new one, never a half-written file.
+    mv -f "$STAGED" "${INSTALL_DIR}/mars"
 
     echo ""
     echo "✓ Installed mars to ${INSTALL_DIR}/mars"
 
-    # An mars earlier on PATH (a previous `bun install -g`, Homebrew, ...) keeps
-    # winning over this install until it is removed or INSTALL_DIR moves ahead.
-    ACTIVE_OMP="$(command -v mars 2>/dev/null || true)"
-    if [ -n "$ACTIVE_OMP" ] && ! [ "$ACTIVE_OMP" -ef "${INSTALL_DIR}/mars" ]; then
-        echo "'mars' still resolves to ${ACTIVE_OMP}; remove that install or put ${INSTALL_DIR} ahead of it on PATH."
-        return
-    fi
-
     # Check if in PATH
     case ":$PATH:" in
         *":$INSTALL_DIR:"*) echo "Run 'mars' to get started!" ;;
-        *) print_path_hint ;;
+        *) echo "Add ${INSTALL_DIR} to your PATH, then run 'mars'" ;;
     esac
-}
-
-# Print $1 in single quotes, so POSIX shells read it literally.
-sh_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-# Print $1 in double quotes, so fish reads it literally. fish expands only $
-# inside them and treats \ as an escape, so escape \, " and $.
-fish_quote() {
-    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"$]/\\&/g')"
-}
-
-# Print path $1 for the user to paste: ~/<rest> when it is in the home
-# directory and has no characters a shell treats specially, otherwise quoted
-# with the quoting function $2.
-display_path() {
-    case "$1" in
-        "$HOME"/*)
-            rest="${1#"$HOME"/}"
-            case "$rest" in
-                *[!A-Za-z0-9._/+-]*) ;;
-                *)
-                    printf '%s/%s' "~" "$rest"
-                    return
-                    ;;
-            esac
-            ;;
-    esac
-    "$2" "$1"
-}
-
-# Tell the user that INSTALL_DIR is not on PATH and print one command, for
-# their login shell, that adds it to the shell's startup file and loads it.
-print_path_hint() {
-    # The startup file each shell reads, and the command that loads it into
-    # the current shell. fish needs no file: fish_add_path saves the change.
-    rc_file=""
-    load_cmd="source"
-    case "$(basename "${SHELL:-sh}")" in
-        zsh) rc_file="${ZDOTDIR:-$HOME}/.zshrc" ;;
-        bash)
-            if [ "$(uname -s)" = "Darwin" ]; then
-                # Terminals on macOS start bash as a login shell, which reads
-                # only the first of these files that exists. Creating
-                # ~/.bash_profile would hide an existing ~/.profile.
-                rc_file="$HOME/.bash_profile"
-                for login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-                    if [ -f "$login_file" ]; then
-                        rc_file="$login_file"
-                        break
-                    fi
-                done
-            else
-                rc_file="$HOME/.bashrc"
-            fi
-            ;;
-        fish) ;;
-        *)
-            rc_file="$HOME/.profile"
-            load_cmd="."
-            ;;
-    esac
-
-    if [ -z "$rc_file" ]; then
-        path_cmd="fish_add_path $(display_path "$INSTALL_DIR" fish_quote)"
-    else
-        # Write $HOME instead of the expanded home directory so the line stays
-        # correct if the home directory moves. The startup file reads the path
-        # inside double quotes, so escape the characters those quotes expand.
-        case "$INSTALL_DIR" in
-            "$HOME"/*) dir_base="\$HOME/" dir_rest="${INSTALL_DIR#"$HOME"/}" ;;
-            *) dir_base="" dir_rest="$INSTALL_DIR" ;;
-        esac
-        dir_rest="$(printf '%s' "$dir_rest" | sed 's/[\\"$`]/\\&/g')"
-        rc_line="export PATH=\"${dir_base}${dir_rest}:\$PATH\""
-        # zsh's and dash's echo turn backslashes into escape sequences.
-        case "$rc_line" in
-            *\\*) write_cmd="printf '%s\\n'" ;;
-            *) write_cmd="echo" ;;
-        esac
-        rc_shown="$(display_path "$rc_file" sh_quote)"
-        path_cmd="${write_cmd} $(sh_quote "$rc_line") >> ${rc_shown} && ${load_cmd} ${rc_shown}"
-    fi
-
-    # printf, not echo: the echo of macOS /bin/sh turns \n in a path into a
-    # line break.
-    printf '\n%s is not in your PATH. To add it, run:\n\n' "$INSTALL_DIR"
-    printf '  %s\n\n' "$path_cmd"
-    echo "Then run 'mars' to get started!"
 }
 
 # Main logic
@@ -476,5 +506,35 @@ case "$MODE" in
         ;;
     binary)
         install_binary
+        ;;
+    *)
+        # Default: prefer prebuilt binary for supported platforms
+        OS="$(uname -s)"
+        ARCH="$(host_arch)"
+
+        if is_android; then
+            echo "Android/Termux detected: no prebuilt binary matches (the Linux builds link the glibc loader)."
+            echo "Installing from source instead..."
+            if ! has_bun; then
+                install_bun
+            fi
+            require_bun_version
+            install_via_bun
+            exit 0
+        fi
+
+        case "$OS-$ARCH" in
+            Linux-x64|Linux-arm64|Darwin-x64|Darwin-arm64)
+                install_binary
+                ;;
+            *)
+                echo "No prebuilt binary for $OS-$ARCH; falling back to source install..."
+                if ! has_bun; then
+                    install_bun
+                fi
+                require_bun_version
+                install_via_bun
+                ;;
+        esac
         ;;
 esac

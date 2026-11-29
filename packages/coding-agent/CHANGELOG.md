@@ -51,6 +51,36 @@
 - Added live visibility into output redirected to files by background bash jobs, including job streams, the jobs sheet, job widgets, and command cards; selecting a command shows the output for its relevant pipeline or redirected stream.
 - Added Binary Ninja as a disassembler backend for read analysis views and the `dsm` namespace. Select it with `disassembler.backend = binja` and configure its installation with `binja.installDir` or `$BN_INSTALL_DIR`.
 - Clicking the usage-limit segment in native terminal hosts such as Tern now opens `/usage`. Changing Tern's Agents tray setting immediately switches between tray cards and the running-agent and job counters without restarting omp.
+## [0.3.4] - 2026-11-25
+
+### Changed
+
+- **Wired `display.density` (`comfortable` | `compact`) into settings and live interactive mode, and added `/theme` name autocomplete.** Users can now toggle layout density live and autocomplete installed themes after `/theme set` and `/theme preview`.
+- **Eliminated duplicate pre-request API key resolution on prompt dispatch.** `#promptWithMessage` now seeds the validated key into `seedApiKeyResolver` for the immediate `agent.prompt()` call, and `SwarmSessionRuntime` fixes model resolution, `n` validation, batch rollback, >50-post `pendingWake`, and session-switch cleanup.
+
+### Fixed
+
+- **Fixed `pi-walker` `same_file_system` (`find -x` / `-xdev`) on overlayfs, root-bypass in `pi-vcs` permission tests, and Mars mark SVG in `stats`.** Also resolved Python `ruff` lint/format issues and `cargo::redundant_homepage` manifest warnings.
+
+## [0.3.3] - 2026-11-25
+
+### Fixed
+
+- **Swarm workers and the in-session `orchestrate` tool now execute instead of self-blocking in preflight.** `NativeWorkerRunner` previously passed `blockedAgent` equal to the worker's own `agent` name, causing `runStructuredSubagent` to reject every spawn as self-recursion; it also now passes the intersected `plan.tools` explicitly so discovered bundled agents honor worker tool permissions.
+- **Headless `mars swarm run` now wires approval policy, verification checks, agents, retries, and non-mutating CLI overrides.** Added `--approval-mode` and `--auto-approve` flags, forwarded `parentApprovalMode`, `userToolPolicies`, `agents`, spec-level `verificationChecks`, and `maxRetries` into `createNativeOrchestrationEngine`, stopped `--workers`/`--mode` from mutating `~/.mars/agent/config.yml`, and allowed explicitly declared `isolated: true` swarm workers without requiring global `task.isolation.enabled`.
+- **Bare `--resume` (`-r`) in non-interactive mode exits cleanly with code 2.** Passing `-r` without a session ID or path under `-p`, `--mode json|rpc|rpc-ui`, or closed/piped stdin now reports a usage error instead of opening the TUI picker or terminating with `SIGHUP`.
+- **`glob` rejects unknown `pattern` arguments with a clear hint.** Passing `{ path, pattern }` now raises a `ToolError` directing callers to put the glob pattern directly in `path` instead of silently ignoring `pattern`.
+
+## [0.3.2] - 2026-11-24
+
+### Added
+
+- **Modernized multi-agent `/swarm` engine and headless `mars swarm` CLI.** Added the `/swarm` slash command (with `/orchestrate` alias), live Swarm Board overlay (`/swarm board`), declarative YAML/JSON spec loader, persistent run resume under `~/.mars/swarms/`, verification retries, and isolated branch verification.
+
+### Changed
+
+- **Unified Mars Obsidian and Mars Alabaster palettes across TUI and web exports.** Refreshed HTML session exports (`/export`), `mars stream` console, and gallery captures to match the Mars Obsidian (dark) and Mars Alabaster (light) visual language.
+
 ### Fixed
 
 - **An unrecognised `tools.approvalMode` no longer means "approve everything".** A value outside `always-ask`/`write`/`yolo` fell back to `yolo`, the most permissive tier, so a mangled or merged settings file silently turned approvals off; it now falls back to `always-ask` and logs a warning.

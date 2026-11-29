@@ -113,7 +113,7 @@ export async function readRemoteFile(
 	// On a failed read, nothing at the path (not even a dangling symlink) exits with the reserved status;
 	// `head`'s own stderr stays the message either way.
 	const command =
-		`head -c ${opts.maxBytes + 1} ${p} || { s=$?; ` +
+		`head -c ${opts.maxBytes + 1} -- ${p} || { s=$?; ` +
 		`if [ ! -e ${p} ] && [ ! -L ${p} ]; then exit ${REMOTE_MISSING_EXIT}; fi; exit $s; }`;
 	const args = await buildRemoteCommand(target, wrapInPosixShell(shell, command));
 	using child = ptree.spawn(["ssh", ...args], {
@@ -181,12 +181,12 @@ export async function writeRemoteFile(
 	// replacing such a symlink rather than writing through it.
 	const command =
 		`t=${tmp}; trap 'rm -f -- "$t"' 0; ` +
-		`mkdir -p -- "$(dirname "$t")" && ` +
+		`mkdir -p -- "$(dirname -- "$t")" && ` +
 		`cat > "$t" && { ` +
 		`if [ -d ${dest} ]; then echo 'ssh://: destination is a directory' >&2; exit 1; ` +
-		`elif [ -f ${dest} ] && [ ! -L ${dest} ]; then cat "$t" > ${dest} || exit 1; ` +
+		`elif [ -f ${dest} ] && [ ! -L ${dest} ]; then cat -- "$t" > ${dest} || exit 1; ` +
 		`elif [ -e ${dest} ] && [ ! -L ${dest} ]; then echo 'ssh://: destination is a special file (not a regular file)' >&2; exit 1; ` +
-		`else mv "$t" ${dest}; fi; ` +
+		`else mv -- "$t" ${dest}; fi; ` +
 		`}`;
 	const args = await buildRemoteCommand(target, wrapInPosixShell(shell, command), { allowStdin: true });
 	using child = ptree.spawn(["ssh", ...args], {

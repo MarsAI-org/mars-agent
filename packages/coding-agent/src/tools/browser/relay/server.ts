@@ -15,6 +15,7 @@
  * Binds loopback only: anything that can reach this port can drive the
  * user's logged-in browser.
  */
+import * as net from "node:net";
 import { macOSFrontApp } from "@marsai-org/natives";
 import { parseFlag } from "@marsai-org/utils";
 import { VERSION } from "@marsai-org/utils/dirs";
@@ -37,6 +38,8 @@ export interface RelayServerOptions {
 	group?: boolean | { title: string; color: string };
 	/** Override the shared extension install registry, for isolated relays. */
 	installRegistryFile?: string;
+	/** Override the WebSocket keepalive interval (defaults to 30s). */
+	keepaliveMs?: number;
 	log?: (message: string, data?: Record<string, unknown>) => void;
 }
 
@@ -86,6 +89,19 @@ function isWsAuthority(raw: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * True when `rawHost` is `localhost` or an IP literal (IPv4/IPv6).
+ * Rejects DNS domain names to defeat DNS rebinding against `/json*` while
+ * still permitting loopback and remote IP-literal dialing (e.g. Tailscale).
+ */
+function isAllowedJsonHost(rawHost: string): boolean {
+	if (!isWsAuthority(rawHost)) return false;
+	const hostname = new URL(`ws://${rawHost}`).hostname.toLowerCase();
+	if (hostname === "localhost") return true;
+	const bare = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+	return net.isIP(bare) !== 0;
 }
 
 /** Start the relay server on 127.0.0.1. Throws if the port is taken. */
@@ -142,7 +158,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 		hostname: "127.0.0.1",
 		port: opts.port,
 		fetch(req, srv): Response | undefined {
-			const fallback = `127.0.0.1:${opts.port}`;
+			const fallback = `127.0.0.1:${srv.port ?? opts.port}`;
 			const rawHost = req.headers.get("host")?.trim();
 			const host = rawHost && isWsAuthority(rawHost) ? rawHost : fallback;
 			const requestUrl =
@@ -193,6 +209,11 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 			}
 			if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
 			if (path === "/json/version") {
+				// Reject DNS hostnames (DNS rebinding guard) while keeping fallback
+				// behavior for absent/empty/malformed Host headers.
+				if (rawHost && isWsAuthority(rawHost) && !isAllowedJsonHost(rawHost)) {
+					return new Response("Forbidden", { status: 403 });
+				}
 				if (!bridge.ready) {
 					const info: RelayUnavailableInfo = {
 						ompRelayVersion: VERSION,
@@ -208,6 +229,9 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 				});
 			}
 			if (path === "/json" || path === "/json/list") {
+				if (rawHost && !isAllowedJsonHost(rawHost)) {
+					return new Response("Forbidden", { status: 403 });
+				}
 				return Response.json(bridge.listTargets());
 			}
 			return new Response("Not found", { status: 404 });
@@ -247,14 +271,22 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	// Puppeteer connections go silent while the agent is idle; protocol-level
 	// pings count as activity and keep them under the idle timeout.
 	const keepalive = setInterval(() => {
-		for (const ws of sockets) ws.ping();
-	}, WS_KEEPALIVE_MS);
+		for (const ws of sockets) {
+			try {
+				ws.ping();
+			} catch (err) {
+				log("keepalive ping failed", { role: ws.data.role, error: String(err) });
+				sockets.delete(ws);
+			}
+		}
+	}, opts.keepaliveMs ?? WS_KEEPALIVE_MS);
 	keepalive.unref();
 
-	log("relay listening", { port: opts.port });
+	const boundPort = server.port ?? opts.port;
+	log("relay listening", { port: boundPort });
 	return {
 		bridge,
-		port: server.port!,
+		port: boundPort,
 		stop() {
 			clearInterval(keepalive);
 			server.stop(true);

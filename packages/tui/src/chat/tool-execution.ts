@@ -1852,13 +1852,18 @@ export class ToolExecutionComponent extends Container {
 	/** The one-row form's lead glyph: the spinner while it animates, else a dim bullet. */
 	#compactGlyph(): string {
 		const glyph = this.#spinnerFrame === undefined ? "•" : (theme.spinnerFrames[this.#spinnerFrame] ?? "•");
-		return theme.fg(this.#spinnerFrame === undefined ? "dim" : "muted", glyph);
+		return theme.fg(this.#spinnerFrame === undefined ? "dim" : "accent", glyph);
 	}
 
 	#renderCompact(width: number): readonly string[] {
 		const text = this.#compactText(width);
 		if (this.#allocation === 1) return [truncateToWidth(`${this.#compactGlyph()} ${text}`, width)];
-		return [truncateToWidth(`${theme.fg("dim", "╭─")} ${text}`, width), theme.fg("dim", "╰")];
+		const cornerTone = this.#isRunning() ? "accent" : "dim";
+		const topPrefix = `${theme.boxRound.topLeft}${theme.boxRound.horizontal}`;
+		return [
+			truncateToWidth(`${theme.fg(cornerTone, topPrefix)} ${text}`, width),
+			theme.fg(cornerTone, theme.boxRound.bottomLeft),
+		];
 	}
 
 	#activitySummary(): ToolActivitySummary {

@@ -22,12 +22,10 @@ const packageJsonGlob = new Glob("packages/*/package.json");
 const cargoTomlGlob = new Glob("crates/*/Cargo.toml");
 /**
  * Strict explicit-version guard: three numeric dot-segments with an optional
- * leading `v` and NO prerelease suffix. Prereleases are rejected because the
- * downstream publish (`scripts/ci-release-publish.ts`) runs `npm publish` with
- * no `--tag`, which would promote a prerelease to the npm `latest` dist-tag —
- * hitting every unqualified install and the `/latest` endpoint `mars update`
- * reads. Bump keywords (major/minor/patch) are handled separately and must not
- * be routed through this check.
+ * leading `v` and NO prerelease suffix. Explicit prerelease versions are
+ * rejected because canary releases use the dedicated `canary` bump mode, which
+ * marks the GitHub Release as a prerelease. Bump keywords (major/minor/patch)
+ * are handled separately and must not be routed through this check.
  *
  * Returns the normalized bare version (leading `v` stripped) when accepted, or
  * `null` when rejected. Callers must use the returned value for all writes so
@@ -258,6 +256,39 @@ async function cmdDeps(): Promise<void> {
 	console.log("let CI go green BEFORE the next release; `release` no longer refreshes third-party deps.");
 }
 
+export function updatePackageJsonVersion(raw: string, version: string): string {
+	const parsed = JSON.parse(raw) as Record<string, unknown>;
+	if (typeof parsed.version !== "string") {
+		throw new Error("package.json is missing a string top-level version field");
+	}
+	const indentMatch = raw.match(/^\{\r?\n([ \t]+)"/);
+	const indent = indentMatch ? indentMatch[1] : "\t";
+	parsed.version = version;
+	return `${JSON.stringify(parsed, null, indent)}\n`;
+}
+
+export function updateWorkspaceCargoVersion(toml: string, version: string): string {
+	const lines = toml.split(/\r?\n/);
+	let inWorkspacePackage = false;
+	let replaced = false;
+	for (let i = 0; i < lines.length; i++) {
+		const trimmed = lines[i].trim();
+		if (trimmed.startsWith("[")) {
+			inWorkspacePackage = trimmed === "[workspace.package]";
+			continue;
+		}
+		if (inWorkspacePackage && /^version\s*=\s*"[^"]*"/.test(lines[i])) {
+			lines[i] = lines[i].replace(/^(\s*version\s*=\s*)"[^"]*"/, `$1"${version}"`);
+			replaced = true;
+			break;
+		}
+	}
+	if (!replaced) {
+		throw new Error('Could not find `version = "..."` under [workspace.package] in Cargo.toml');
+	}
+	return lines.join("\n");
+}
+
 async function cmdRelease(versionOrBump: string): Promise<void> {
 	console.log("\n=== Release Script ===\n");
 	// Validate explicit versions before any compare: the shared compareVersions
@@ -344,7 +375,10 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 		publicPkgPaths.push(pkgPath);
 	}
 
-	await $`sd '"version": "[^"]+"' ${`"version": "${version}"`} ${publicPkgPaths}`;
+	for (const pkgPath of publicPkgPaths) {
+		const raw = await Bun.file(pkgPath).text();
+		await Bun.write(pkgPath, updatePackageJsonVersion(raw, version));
+	}
 
 	// Verify
 	console.log("  Verifying versions:");
@@ -363,7 +397,9 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 
 	// 3. Update Rust workspace version
 	console.log(`Updating Rust workspace version to ${version}…`);
-	await $`sd '^version = "[^"]+"' ${`version = "${version}"`} Cargo.toml`;
+	const rawCargoToml = await Bun.file("Cargo.toml").text();
+	const updatedCargoToml = updateWorkspaceCargoVersion(rawCargoToml, version);
+	await Bun.write("Cargo.toml", updatedCargoToml);
 
 	// Verify
 	const cargoToml = await Bun.file("Cargo.toml").text();

@@ -1,7 +1,7 @@
 {
 	"name": "@marsai-org/utils",
-	"version": "19.1.0",
-	"description": "Shared utilities for pi packages",
+	"version": "0.3.4",
+	"description": "Shared utilities for Mars packages",
 	"keywords": [
 		"cli",
 		"logging",

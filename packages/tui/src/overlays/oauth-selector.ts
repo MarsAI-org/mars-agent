@@ -108,7 +108,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			sheet?: OAuthSelectorSheet;
 		},
 	) {
-		super(mode === "login" ? "Select provider to login" : "Select provider to logout", "omp.overlay.oauth");
+		super(mode === "login" ? "Select provider to log in" : "Select provider to log out", "omp.overlay.oauth");
 		this.#mode = mode;
 		this.#authStorage = authStorage;
 		this.#onSelectCallback = onSelect;

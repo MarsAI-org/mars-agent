@@ -26,6 +26,7 @@ import {
 	setProfile,
 	VERSION,
 } from "@marsai-org/utils/dirs";
+import { noteInternalEnvWrite, resolveEnvAlias } from "@marsai-org/utils/env-compat";
 
 import { materializeDatalessFiles } from "@marsai-org/utils/dataless-files";
 import { raiseInteractiveQos } from "@marsai-org/utils/process-qos";
@@ -459,6 +460,11 @@ export async function runCli(argv: string[]): Promise<void> {
 		// Command boundary: only shell processes load the engine entry here.
 		const { runShellProcess } = await import("./exec/shell-process-worker");
 		await runShellProcess(argv.slice(1));
+	}
+	const walkWorkers = resolveEnvAlias("MARS_WALK_WORKERS", ["OMP_WALK_WORKERS", "PI_WALK_WORKERS"]);
+	if (walkWorkers !== undefined && process.env.PI_WALK_WORKERS !== walkWorkers) {
+		noteInternalEnvWrite("PI_WALK_WORKERS", walkWorkers);
+		process.env.PI_WALK_WORKERS = walkWorkers;
 	}
 	let resolvedArgv = argv;
 	try {

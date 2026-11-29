@@ -184,8 +184,9 @@ RUN pip install /tmp/wheels/omp_rpc-*.whl && rm -rf /tmp/wheels
 # Legal payload for the OMP license and the native addon installed above.
 COPY LICENSE packages/natives/THIRD-PARTY-NOTICES.txt /usr/share/doc/omp/
 
-# `omp` shim — runs the coding-agent CLI against $PI_ROOT via Bun. Derived
-# images override PI_ROOT to point at wherever their pi source lives.
+# `mars` shim (plus `omp` backwards-compatibility symlink) — runs the
+# coding-agent CLI against $PI_ROOT via Bun. Derived images override PI_ROOT to
+# point at wherever their pi source lives.
 RUN printf '%s\n' \
     '#!/usr/bin/env bash' \
     'set -euo pipefail' \
@@ -195,8 +196,9 @@ RUN printf '%s\n' \
     '  exit 127' \
     'fi' \
     'exec bun "$PI_ROOT/packages/coding-agent/src/cli.ts" "$@"' \
-    > /usr/local/bin/omp \
-    && chmod +x /usr/local/bin/omp
+    > /usr/local/bin/mars \
+    && chmod +x /usr/local/bin/mars \
+    && ln -s /usr/local/bin/mars /usr/local/bin/omp
 
 ############################
 # 4) pi-runtime — pi-base + pi source + bun install (DEFAULT)
@@ -233,5 +235,21 @@ COPY . /pi/
 RUN bun --cwd=packages/coding-agent run gen:export-viewer && \
     bun --cwd=packages/browser-relay run gen:embedded
 
+<<<<<<< HEAD
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/omp"]
+=======
+# Run the standalone runtime image as an unprivileged user. Derived images that
+# manage their own UID isolation (such as Dockerfile.robomp) explicitly switch
+# back to `USER root` before installing packages or creating slot users.
+RUN groupadd --gid 1000 mars \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash mars \
+    && mkdir -p /home/mars/.mars /work \
+    && chown -R mars:mars /home/mars /work \
+    && chmod -R a+rX /pi
+
+ENV HOME=/home/mars
+USER mars
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/mars"]
+>>>>>>> main
 CMD ["--help"]

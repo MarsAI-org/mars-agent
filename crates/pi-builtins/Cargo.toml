@@ -13,7 +13,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-homepage.workspace = true
 repository.workspace = true
 rust-version = "1.99.0"
 description = "In-process command-line utilities and process builtins for the embedded shell"

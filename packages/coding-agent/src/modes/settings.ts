@@ -64,7 +64,10 @@ export const cfgGitEnabled = register({
 export const cfgThemeDark = register({
 	id: "theme.dark",
 	type: "string",
-	default: "titanium",
+	// `dark` is the Mars Obsidian brand theme (terracotta/ember on #161419). The previous
+	// default, `titanium`, is an electric-blue palette: a fresh install opened in
+	// another product's colors and never showed the Mars identity.
+	default: "dark",
 	ui: {
 		tab: "appearance",
 		group: "Theme",
@@ -805,6 +808,31 @@ export const cfgDisplayShowTurnTime = register({
 	},
 });
 
+export const cfgDisplayDensity = register({
+	id: "display.density",
+	type: "enum",
+	values: ["comfortable", "compact"] as const,
+	default: "comfortable",
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Layout Density",
+		description: "Spacing of the welcome banner, message dividers, and footer chrome",
+		options: [
+			{
+				value: "comfortable",
+				label: "Comfortable",
+				description: "Standard Mars welcome, divider padding, and footer rows",
+			},
+			{
+				value: "compact",
+				label: "Compact",
+				description: "Tighter 5-row welcome, single-line footer, and compact dividers",
+			},
+		],
+	},
+});
+
 export const cfgDisplayCacheMissMarker = register({
 	id: "display.cacheMissMarker",
 	type: "boolean",
@@ -858,6 +886,7 @@ effect(
 		showTokenUsage: cfgDisplayShowTokenUsage,
 		showTurnTime: cfgDisplayShowTurnTime,
 		advisorCollapsedLines: cfgDisplayAdvisorCollapsedLines,
+		density: cfgDisplayDensity,
 	}),
 	setChatTranscriptDisplayPreferences,
 );

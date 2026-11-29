@@ -1,6 +1,6 @@
 {
 	"name": "@marsai-org/coding-agent",
-	"version": "19.1.0",
+	"version": "0.3.4",
 	"description": "Coding agent CLI with read, bash, edit, write tools and session management",
 	"keywords": [
 		"agent",
@@ -28,7 +28,7 @@
 		"directory": "packages/coding-agent"
 	},
 	"bin": {
-		"omp": "src/cli.ts"
+		"mars": "src/cli.ts"
 	},
 	"files": [
 		"src",

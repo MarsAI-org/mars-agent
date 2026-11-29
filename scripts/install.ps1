@@ -1,19 +1,12 @@
-# OMP Coding Agent Installer for Windows
-# Usage: irm https://mars.sh/install.ps1 | iex
+﻿# Mars Coding Agent Installer for Windows
+# Usage: irm https://getmars.eu.cc/install.ps1 | iex
 #
 # Or with options:
-#   & ([scriptblock]::Create((irm https://mars.sh/install.ps1))) -Source
-#   & ([scriptblock]::Create((irm https://mars.sh/install.ps1))) -Binary
-#   & ([scriptblock]::Create((irm https://mars.sh/install.ps1))) -Source -Ref v18.8.9
-#   & ([scriptblock]::Create((irm https://mars.sh/install.ps1))) -Source -Ref main
-#   & ([scriptblock]::Create((irm https://mars.sh/install.ps1))) -Binary -Ref v18.8.9
-#
-# The prebuilt binary is the default, since it updates itself with delta
-# patches; -Source installs the package via bun and is implied by a bare -Ref.
-# -Ref takes any tag/commit/branch with -Source; binary installs take a release
-# tag (v<version>). Prebuilt binaries come from the build service
-# ($env:PI_BUILD_URL, default https://build.stencil.so) and are checked against
-# its sha256 before install.
+#   & ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Source
+#   & ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Binary
+#   & ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Source -Ref v0.1.0
+#   & ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Source -Ref main
+#   & ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Binary -Ref v0.1.0
 
 param(
     [switch]$Source,
@@ -32,9 +25,18 @@ if ($PSVersionTable.PSVersion -lt [version]"5.1") {
 }
 
 $Repo = "MarsAI-org/mars-agent"
-$Package = "@marsai-org/coding-agent"
-$InstallDir = if ($env:PI_INSTALL_DIR) { $env:PI_INSTALL_DIR } else { "$env:LOCALAPPDATA\mars" }
-$BuildUrl = if ($env:PI_BUILD_URL) { $env:PI_BUILD_URL.TrimEnd("/") } else { "https://build.stencil.so" }
+$InstallDir = if ($env:MARS_INSTALL_DIR) {
+    $env:MARS_INSTALL_DIR
+} elseif ($env:PI_INSTALL_DIR) {
+    $env:PI_INSTALL_DIR
+} else {
+    "$env:LOCALAPPDATA\mars"
+}
+$SourceDir = if ($env:MARS_SOURCE_DIR) {
+    $env:MARS_SOURCE_DIR
+} else {
+    Join-Path $env:USERPROFILE ".mars\src"
+}
 # Windows PowerShell 5.1 (.NET Framework) does not reliably resolve
 # [System.Runtime.InteropServices.RuntimeInformation] without an
 # assembly-qualified name, while PowerShell 7+ (Core) loads that type from a
@@ -49,12 +51,13 @@ $RawArchitecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW643
 if (-not $RawArchitecture) {
     throw "Unable to determine Windows architecture"
 }
-$BuildTarget = switch ($RawArchitecture.ToUpperInvariant()) {
-    "AMD64" { "windows-x86_64" }
-    "ARM64" { "windows-arm64" }
+$NativeArchitecture = switch ($RawArchitecture.ToUpperInvariant()) {
+    "AMD64" { "x64" }
+    "ARM64" { "arm64" }
     default { throw "Unsupported Windows architecture: $RawArchitecture" }
 }
-$MinimumBunVersion = "1.4.4"
+$BinaryName = "mars-windows-$NativeArchitecture.exe"
+$MinimumBunVersion = "1.3.14"
 
 # PowerShell 5.1 raises a terminating NativeCommandError for any line a native
 # executable writes to stderr while $ErrorActionPreference is "Stop", regardless
@@ -136,19 +139,44 @@ function Test-GitLfsInstalled {
 }
 
 function Find-BashShell {
-    # Check Git Bash first (most common on Windows)
-    $gitBash = "C:\Program Files\Git\bin\bash.exe"
-    if (Test-Path $gitBash) {
-        return $gitBash
+    # Git Bash first (most common on Windows), including per-user installs that sit
+    # neither under C:\Program Files nor on PATH.
+    $candidates = @(
+        "C:\Program Files\Git\bin\bash.exe",
+        "C:\Program Files (x86)\Git\bin\bash.exe",
+        (Join-Path $env:LOCALAPPDATA "Programs\Git\bin\bash.exe")
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) {
+            return $candidate
+        }
     }
 
-    # Check bash.exe on PATH (Cygwin, MSYS2, WSL)
+    # Ask git where it lives: <Git>\mingw64\libexec\git-core -> <Git>\bin\bash.exe.
+    if (Test-GitInstalled) {
+        $execPath = [string](Invoke-Native { git --exec-path } | Select-Object -First 1)
+        if ($execPath) {
+            $gitRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $execPath.Trim()))
+            $gitBash = Join-Path $gitRoot "bin\bash.exe"
+            if (Test-Path -LiteralPath $gitBash) {
+                return $gitBash
+            }
+        }
+    }
+
+    # Then bash.exe on PATH, but never the WSL shim: `C:\Windows\System32\bash.exe`
+    # launches a Linux distribution whose filesystem namespace is not the one the
+    # agent will be editing, so handing it to settings.json made every shell call
+    # see a different tree (and fail outright with no distro installed).
     try {
-        $bashCmd = Get-Command bash.exe -ErrorAction Stop
-        return $bashCmd.Source
+        $bashCmd = Get-Command bash.exe -ErrorAction Stop | Select-Object -First 1
+        if ($bashCmd -and $bashCmd.Source -and $bashCmd.Source -notmatch '(?i)\\Windows\\System32\\') {
+            return $bashCmd.Source
+        }
     } catch {
         return $null
     }
+    return $null
 }
 
 function Configure-BashShell {
@@ -202,7 +230,7 @@ function Configure-BashShell {
             Write-Host "[OK] Configured shell path in $settingsFile" -ForegroundColor Green
         } else {
             Write-Host ""
-            Write-Host "No bash shell found - OMP will use its built-in shell." -ForegroundColor Cyan
+            Write-Host "No bash shell found - Mars will use its built-in shell." -ForegroundColor Cyan
             Write-Host "  For shell snapshots and interactive terminals, install Git for Windows:" -ForegroundColor Cyan
             Write-Host "    https://git-scm.com/download/win" -ForegroundColor Cyan
             Write-Host "  Or set a custom path in:" -ForegroundColor Cyan
@@ -222,20 +250,38 @@ function Install-Bun {
     Assert-BunVersion $MinimumBunVersion
 }
 
+function Test-CargoInstalled {
+    try {
+        $null = Get-Command cargo -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Install-ViaBun {
-    Write-Host "Installing via bun..."
-    if ($Ref) {
-        if (-not (Test-GitInstalled)) {
-            throw "git is required for -Ref when installing from source"
-        }
+    Write-Host "Installing from source..."
+    if (-not (Test-GitInstalled)) {
+        throw "git is required when installing from source"
+    }
+    if (-not (Test-CargoInstalled)) {
+        throw "Rust (cargo) is required to build Mars from source. Install it from https://rustup.rs"
+    }
 
-        $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("mars-install-" + [System.Guid]::NewGuid().ToString("N"))
-        New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+    $sourceParent = Split-Path -Parent $SourceDir
+    if ($sourceParent -and -not (Test-Path $sourceParent)) {
+        New-Item -ItemType Directory -Force -Path $sourceParent | Out-Null
+    }
+    $tmpRoot = Join-Path $sourceParent (".mars-src-" + [System.Guid]::NewGuid().ToString("N"))
 
-        try {
-            $repoUrl = "https://github.com/$Repo.git"
+    try {
+        $repoUrl = "https://github.com/$Repo.git"
+        if ($Ref) {
             Invoke-Native { git clone --depth 1 --branch $Ref $repoUrl $tmpRoot 2>&1 | Out-Null }
             if ($LASTEXITCODE -ne 0) {
+                if (Test-Path $tmpRoot) {
+                    Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+                }
                 Invoke-Native { git clone $repoUrl $tmpRoot 2>&1 | Out-Null }
                 if ($LASTEXITCODE -ne 0) {
                     throw "Failed to clone $repoUrl"
@@ -250,108 +296,203 @@ function Install-ViaBun {
                     Pop-Location
                 }
             }
-
-            # Pull LFS files
-            if (Test-GitLfsInstalled) {
-                Push-Location $tmpRoot
-                try {
-                    Invoke-Native { git lfs pull 2>&1 | Out-Null }
-                } finally {
-                    Pop-Location
-                }
-            }
-
-            $packagePath = Join-Path $tmpRoot "packages\coding-agent"
-            if (-not (Test-Path $packagePath)) {
-                throw "Expected package at $packagePath"
-            }
-
-            Invoke-Native { bun install -g $packagePath }
+        } else {
+            Invoke-Native { git clone --depth 1 $repoUrl $tmpRoot 2>&1 | Out-Null }
             if ($LASTEXITCODE -ne 0) {
-                throw "Failed to install from $packagePath via bun"
+                throw "Failed to clone $repoUrl"
+            }
+        }
+
+        # Pull LFS files
+        if (Test-GitLfsInstalled) {
+            Push-Location $tmpRoot
+            try {
+                Invoke-Native { git lfs pull 2>&1 | Out-Null }
+            } finally {
+                Pop-Location
+            }
+        }
+
+        $packagePath = Join-Path $tmpRoot "packages\coding-agent"
+        if (-not (Test-Path $packagePath)) {
+            throw "Expected package at $packagePath"
+        }
+
+        if (Test-Path $SourceDir) {
+            Remove-Item -Recurse -Force $SourceDir
+        }
+        Move-Item -LiteralPath $tmpRoot -Destination $SourceDir
+
+        Push-Location $SourceDir
+        try {
+            Invoke-Native { bun run setup }
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to build and install from source at $SourceDir"
             }
         } finally {
-            Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+            Pop-Location
         }
-    } else {
-        Invoke-Native { bun install -g $Package }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed to install $Package via bun"
+    } finally {
+        if (Test-Path $tmpRoot) {
+            Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
         }
     }
 
     Write-Host ""
-    Write-Host "[OK] Installed mars via bun" -ForegroundColor Green
+    Write-Host "[OK] Installed mars from source ($SourceDir)" -ForegroundColor Green
 
     Configure-BashShell
 
     Write-Host "Run 'mars' to get started!"
 }
 
+function Assert-SafeRef {
+    param([string]$Value)
+    if ($Value -and ($Value -match '(^-|\.\.|[\s\?\*\#\;`\$\\])')) {
+        throw "Invalid ref: $Value"
+    }
+}
+
+function Get-GitHubHeaders {
+    $headers = @{ "User-Agent" = "Mars-Installer" }
+    if ($env:GITHUB_TOKEN) {
+        $headers["Authorization"] = "token $($env:GITHUB_TOKEN)"
+    }
+    return $headers
+}
+
 function Install-Binary {
+    $headers = Get-GitHubHeaders
     if ($Ref) {
-        if ($Ref -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
-            throw "Binary installs take a release tag (v<version>) for -Ref, got: $Ref`nFor branch/commit installs, use -Source with -Ref."
+        Assert-SafeRef $Ref
+        Write-Host "Fetching release $Ref..."
+        try {
+            $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Ref" -Headers $headers -TimeoutSec 60
+        } catch {
+            throw "Release tag not found: $Ref`nFor branch/commit installs, use -Source with -Ref."
         }
-        $RequestedVersion = $Matches[1]
-        Write-Host "Fetching mars $RequestedVersion..."
-        $ApiUrl = "$BuildUrl/api/products/mars/versions/$RequestedVersion/$BuildTarget"
     } else {
         Write-Host "Fetching latest release..."
-        $ApiUrl = "$BuildUrl/api/products/mars/latest/${BuildTarget}?channel=stable"
-    }
-    try {
-        $Answer = Invoke-RestMethod -Uri $ApiUrl -TimeoutSec 60
-    } catch {
-        throw "Failed to resolve an mars build for $BuildTarget from ${ApiUrl}: $_"
+        $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers -TimeoutSec 60
     }
 
-    $Version = $Answer.build.version
-    $BinaryName = $Answer.file.name
-    $ExpectedSha256 = "$($Answer.file.sha256)".ToLowerInvariant()
-    $DownloadUrl = $Answer.download
-    if (-not $Version -or -not $BinaryName -or -not $DownloadUrl -or $ExpectedSha256 -notmatch '^[0-9a-f]{64}$') {
-        throw "Unexpected answer from $ApiUrl"
+    $Latest = $Release.tag_name
+    if (-not $Latest) {
+        throw "Failed to fetch release tag"
     }
-    Write-Host "Using version: $Version"
+    Write-Host "Using version: $Latest"
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-    # Download next to the destination and move it into place only once the
-    # checksum matches, so a bad download never replaces a working mars binary.
+    # Download binary
+    $BinaryUrl = "https://github.com/$Repo/releases/download/$Latest/$BinaryName"
+    $ChecksumUrl = "https://github.com/$Repo/releases/download/$Latest/SHA256SUMS.txt"
     Write-Host "Downloading $BinaryName..."
     $OutPath = Join-Path $InstallDir "mars.exe"
-    $DownloadPath = Join-Path $InstallDir ".mars.download.exe"
+    # Stage the download beside the destination using a `.exe` suffix so Windows
+    # PowerShell can execute the smoke test directly via CreateProcess (non-PATHEXT
+    # suffixes like `.download` fail or open via ShellExecuteEx). Swap into place
+    # only after checksum verification and `--version` succeed.
+    $StagedPath = Join-Path $InstallDir "mars.$PID.download.exe"
+    $BackupPath = Join-Path $InstallDir "mars.$PID.old.exe"
     try {
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $DownloadPath -TimeoutSec 900
-        $ActualSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $DownloadPath).Hash.ToLowerInvariant()
-        if ($ActualSha256 -ne $ExpectedSha256) {
-            throw "Checksum mismatch for ${BinaryName}: expected $ExpectedSha256, got $ActualSha256"
+        # Invoke-WebRequest renders a transfer progress bar by default; whether
+        # that is useful is the host's call, since a non-interactive host sets
+        # $ProgressPreference = 'SilentlyContinue' itself.
+        Invoke-WebRequest -Uri $BinaryUrl -Headers $headers -OutFile $StagedPath -TimeoutSec 900
+        $DownloadedInfo = Get-Item -LiteralPath $StagedPath
+        Write-Host ("Downloaded {0} ({1:N0} bytes)" -f $BinaryName, $DownloadedInfo.Length)
+
+        Write-Host "Verifying checksum..."
+        # Fail closed. SHA256SUMS.txt ships in the same release as the binary, so it
+        # proves the download was not corrupted or swapped in transit — skipping it
+        # silently removes even that. This never sits inside a `catch`: the
+        # checksum-mismatch `throw` below used to be caught by the same `catch`
+        # that reports a fetch failure, so a corrupted binary only produced a
+        # warning and stayed installed. The surrounding `try` has a `finally` for
+        # staged-file cleanup only, so every failure here still propagates.
+        $AllowUnverified = $env:MARS_ALLOW_UNVERIFIED -eq "1"
+        $ExpectedSha = $null
+        $VerifyProblem = $null
+        try {
+            $ChecksumsText = Invoke-RestMethod -Uri $ChecksumUrl -Headers $headers -TimeoutSec 30
+            $Match = $ChecksumsText -split "`r?`n" | Where-Object { $_ -match "\s+\*?(?:.*[\\/])?$([regex]::Escape($BinaryName))$" } | Select-Object -First 1
+            if ($Match) {
+                $ExpectedSha = ($Match -split "\s+")[0].Trim().ToLowerInvariant()
+            } else {
+                $VerifyProblem = "binary $BinaryName is not listed in SHA256SUMS.txt"
+            }
+        } catch {
+            $VerifyProblem = "could not fetch SHA256SUMS.txt: $_"
         }
-        Move-Item -Force -LiteralPath $DownloadPath -Destination $OutPath
+
+        if (-not $VerifyProblem) {
+            $ActualSha = (Get-FileHash -Path $StagedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($ExpectedSha -ne $ActualSha) {
+                throw "Checksum verification failed for $BinaryName!`nExpected: $ExpectedSha`nActual:   $ActualSha`nThe staged download was discarded; $OutPath was left untouched."
+            }
+            Write-Host "[OK] Checksum verified ($ExpectedSha)" -ForegroundColor Green
+        } elseif ($AllowUnverified) {
+            Write-Host "[WARN] $VerifyProblem; continuing because MARS_ALLOW_UNVERIFIED=1." -ForegroundColor Yellow
+        } else {
+            throw "$VerifyProblem. Refusing to install an unverified binary. Set MARS_ALLOW_UNVERIFIED=1 to override.`nThe staged download was discarded; $OutPath was left untouched."
+        }
+
+        # Prove the binary starts before it replaces anything. The POSIX installer
+        # has done this for a while; without it a Windows run reported success for
+        # an .exe that immediately failed, and the previously working install was
+        # already gone by then.
+        $SmokeOutput = Invoke-Native { & $StagedPath --version 2>&1 }
+        if ($LASTEXITCODE -ne 0) {
+            throw "mars.exe downloaded and verified, but cannot start:`n$SmokeOutput`nThe staged download was discarded; $OutPath was left untouched."
+        }
+
+        # On Windows, overwriting a running .exe fails with sharing violation,
+        # whereas renaming the running image aside and moving the new .exe into
+        # place succeeds. Clean up any stale backup on best effort.
+        if (Test-Path -LiteralPath $OutPath) {
+            Move-Item -LiteralPath $OutPath -Destination $BackupPath -Force
+        }
+        try {
+            Move-Item -LiteralPath $StagedPath -Destination $OutPath -Force
+        } catch {
+            if ((Test-Path -LiteralPath $BackupPath) -and -not (Test-Path -LiteralPath $OutPath)) {
+                Move-Item -LiteralPath $BackupPath -Destination $OutPath -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
+        Remove-Item -Force -LiteralPath $BackupPath -ErrorAction SilentlyContinue
     } finally {
-        Remove-Item -Force -LiteralPath $DownloadPath -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $StagedPath) {
+            Remove-Item -Force -LiteralPath $StagedPath -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host ""
     Write-Host "[OK] Installed mars to $OutPath" -ForegroundColor Green
 
-    # Add to PATH if not already there
+    # Add to PATH if not already there (exact segment match, avoiding empty segments)
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $needsRestart = $UserPath -notlike "*$InstallDir*"
+    $NormalizedInstallDir = $InstallDir.TrimEnd('\', '/').ToLowerInvariant()
+    $PathEntries = @()
+    if ($UserPath) {
+        $PathEntries = $UserPath -split ';' | Where-Object { $_ -and $_.Trim() -ne "" }
+    }
+    $AlreadyInPath = $false
+    foreach ($entry in $PathEntries) {
+        if ($entry.Trim().TrimEnd('\', '/').ToLowerInvariant() -eq $NormalizedInstallDir) {
+            $AlreadyInPath = $true
+            break
+        }
+    }
+    $needsRestart = -not $AlreadyInPath
     if ($needsRestart) {
         Write-Host "Adding $InstallDir to PATH..."
-        [Environment]::SetEnvironmentVariable("Path", "$UserPath;$InstallDir", "User")
+        $NewPath = if ($PathEntries.Count -gt 0) { ($PathEntries + $InstallDir) -join ';' } else { $InstallDir }
+        [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
     }
 
     Configure-BashShell
-
-    # An mars earlier on PATH (a previous `bun install -g`, Scoop, ...) keeps
-    # winning over this install: $InstallDir is appended to PATH, not prepended.
-    $Active = Get-Command mars -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($Active -and $Active.Source -ne [System.IO.Path]::GetFullPath($OutPath)) {
-        Write-Host "[WARN] 'mars' still resolves to $($Active.Source); remove that install or move $InstallDir ahead of it on PATH." -ForegroundColor Yellow
-    }
 
     if ($needsRestart) {
         Write-Host "Restart your terminal, then run 'mars' to get started!"
@@ -360,9 +501,11 @@ function Install-Binary {
     }
 }
 
-# Main logic. A ref can name a branch or commit, which only a source install
-# can build, so a bare -Ref selects source.
-if ($Ref -and -not $Binary) {
+# Main logic
+if ($Ref) {
+    Assert-SafeRef $Ref
+}
+if ($Ref -and -not $Source -and -not $Binary) {
     $Source = $true
 }
 
@@ -372,6 +515,9 @@ if ($Source) {
     }
     Assert-BunVersion $MinimumBunVersion
     Install-ViaBun
+} elseif ($Binary) {
+    Install-Binary
 } else {
+    # Default: prefer prebuilt binary on supported Windows architectures (matching POSIX installer)
     Install-Binary
 }
