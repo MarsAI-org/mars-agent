@@ -82,7 +82,6 @@
 		"thinkingMedium": "marsEmber",
 		"thinkingHigh": "marsGlow",
 		"thinkingXhigh": "marsFlare",
-		"thinkingMax": "#ffe8dc",
 		"bashMode": "marsOrange",
 		"statusLineBg": "surface",
 		"statusLineSep": "statusSep",
@@ -98,7 +97,9 @@
 		"statusLineOutput": "sand",
 		"statusLineCost": "marsEmber",
 		"statusLineSubagents": "marsEmber",
-		"pythonMode": "yellow"
+		"pythonMode": "yellow",
+		"btwMode": "marsEmber",
+		"link": "marsGlow"
 	},
 	"export": {
 		"pageBg": "#161419",

@@ -23,7 +23,10 @@ use std::{
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(unix)]
+use crate::file::POLL_SLICE;
 use crate::{
+	changes::{ChangeGuard, ChangeSink, Changes},
 	dir::{EntryBinding, ReadDir},
 	error::{
 		already_exists, invalid_argument, no_provider, not_a_directory, not_permitted,
@@ -35,7 +38,7 @@ use crate::{
 	options::{CanonicalizeOptions, DirOptions, OpenOptions, TempOptions},
 	path::{is_virtual_path, join_path},
 	provider::FileSystem,
-	runtime::{CloseTracker, Scope, block_on},
+	runtime::{CloseTracker, Scope, block_on, offload},
 	types::{FileId, FileTime, NodeKind, Permissions, StatFs, SymlinkKind},
 };
 
@@ -156,6 +159,13 @@ fn host_mask(scope: &Scope) -> Option<u32> {
 /// on creation, so the new file's mode is set again afterwards: a looser mask
 /// (`umask 000`) must keep the bits the process umask clears.
 fn native_open(scope: &Scope, path: &Path, options: &OpenOptions) -> io::Result<File> {
+	if options.is_writable()
+		|| options.is_create()
+		|| options.is_create_new()
+		|| options.is_truncate()
+	{
+		scope.changes.touch(path);
+	}
 	let Some(mask) = host_mask(scope) else {
 		return native::open(path, options);
 	};
@@ -181,6 +191,360 @@ fn native_open(scope: &Scope, path: &Path, options: &OpenOptions) -> io::Result<
 		},
 		Err(err) => Err(err),
 	}
+}
+
+/// What a host open under a facade does, decided by [`plan_scoped_open`].
+enum ScopedOpen {
+	/// Open, then bind the file to the scope (see [`File::bind`]).
+	Plain,
+	/// Open a file whose type is known: `poll` when its reads can block (see
+	/// [`crate::reads_can_block`]), so binding it takes no `fstat`.
+	#[cfg(unix)]
+	Typed { token: CancellationToken, poll: bool },
+	/// Open one end of a FIFO, which waits until the other end connects, so
+	/// the wait goes through [`FifoOpening`], which the token can interrupt.
+	#[cfg(unix)]
+	Fifo { token: CancellationToken, end: FifoEnd },
+}
+
+/// Under a cancellable scope on Unix, a read-only or write-only open takes
+/// one `stat` first. It says whether the file's reads must poll (see
+/// [`crate::reads_can_block`]) and whether the open itself can block: a
+/// FIFO's open waits for the other end. Without a token, for any other open,
+/// or when the `stat` fails, the open is [`ScopedOpen::Plain`]. If the path
+/// changes between the `stat` and the open, the file is opened as the `stat`
+/// described it.
+#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
+fn plan_scoped_open(scope: &Scope, path: &Path, options: &OpenOptions) -> ScopedOpen {
+	#[cfg(unix)]
+	if let Some(token) = &scope.cancel
+		&& !options.is_create_new()
+	{
+		use std::os::unix::fs::FileTypeExt;
+		let end = match (options.is_read(), options.is_writable()) {
+			(true, false) if !options.is_create() => FifoEnd::Read,
+			(false, true) => FifoEnd::Write,
+			_ => return ScopedOpen::Plain,
+		};
+		let Ok(meta) = std::fs::metadata(path) else {
+			return ScopedOpen::Plain;
+		};
+		let kind = meta.file_type();
+		if kind.is_fifo() && options.get_custom_flags() & libc::O_NONBLOCK == 0 {
+			return ScopedOpen::Fifo { token: token.clone(), end };
+		}
+		return ScopedOpen::Typed { token: token.clone(), poll: crate::reads_can_block(&meta) };
+	}
+	#[cfg(not(unix))]
+	let _ = (scope, path, options);
+	ScopedOpen::Plain
+}
+
+/// Opens a host path for a facade and binds the file to the facade's scope,
+/// so its reads observe the scope's cancellation (see [`File`]). For blocking
+/// callers; async callers use [`native_open_scoped_async`].
+fn native_open_scoped(scope: &Scope, path: &Path, options: &OpenOptions) -> io::Result<File> {
+	match plan_scoped_open(scope, path, options) {
+		#[cfg(unix)]
+		ScopedOpen::Typed { token, poll } => {
+			Ok(native_open(scope, path, options)?.bind_host(token, poll))
+		},
+		#[cfg(unix)]
+		ScopedOpen::Fifo { token, end } => Ok(FifoOpening::start(scope, path, options, end, &token)?
+			.wait(&token)?
+			.bind_host(token, true)),
+		ScopedOpen::Plain => Ok(native_open(scope, path, options)?.bind(scope)),
+	}
+}
+
+/// [`native_open_scoped`] for async callers: a FIFO's wait for its other end
+/// is awaited, so it never holds the runtime worker that end may need (a
+/// background job queued on the same worker, as in `echo hi > f & cat < f`).
+#[cfg_attr(
+	not(unix),
+	allow(clippy::unused_async, reason = "the FIFO wait is awaited only on Unix")
+)]
+async fn native_open_scoped_async(
+	scope: &Scope,
+	path: &Path,
+	options: &OpenOptions,
+) -> io::Result<File> {
+	match plan_scoped_open(scope, path, options) {
+		#[cfg(unix)]
+		ScopedOpen::Typed { token, poll } => {
+			Ok(native_open(scope, path, options)?.bind_host(token, poll))
+		},
+		#[cfg(unix)]
+		ScopedOpen::Fifo { token, end } => Ok(FifoOpening::start(scope, path, options, end, &token)?
+			.wait_async(&token)
+			.await?
+			.bind_host(token, true)),
+		ScopedOpen::Plain => Ok(native_open(scope, path, options)?.bind(scope)),
+	}
+}
+
+/// The end of a FIFO an open takes.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum FifoEnd {
+	/// Waits for a writer.
+	Read,
+	/// Waits for a reader.
+	Write,
+}
+
+#[cfg(unix)]
+impl FifoEnd {
+	/// The `faccessat` mode a release of this end needs: it opens the other.
+	const fn release_access(self) -> libc::c_int {
+		match self {
+			Self::Read => libc::W_OK,
+			Self::Write => libc::R_OK,
+		}
+	}
+
+	/// A non-blocking open of the other end, which releases a waiting open
+	/// of this end and closes at once.
+	fn release_options(self) -> OpenOptions {
+		let mut release = OpenOptions::new();
+		match self {
+			Self::Read => release.write(true),
+			Self::Write => release.read(true),
+		};
+		release.custom_flags(libc::O_NONBLOCK);
+		release
+	}
+}
+
+/// How many times a cancelled [`FifoOpening`] tries to release its helper's
+/// open, one poll slice apart, before it leaves the helper blocked.
+#[cfg(unix)]
+const FIFO_RELEASE_ATTEMPTS: usize = 10;
+
+/// One end of a FIFO being opened on a helper thread, so that the wait for
+/// the other end observes a token and, for async callers, holds no runtime
+/// worker. The helper runs the ordinary blocking open, so the open returns
+/// exactly when it would without a token: once the other end connects.
+///
+/// Once the token fires, when this process may open the other end, a
+/// non-blocking open of the other end connects to the waiting open and closes
+/// at once; it is tried again while the helper has not reached `open` yet
+/// (`ENXIO`). The helper's descriptor is closed, and the open fails with
+/// [`crate::cancelled`]. Other opens of the same end waiting at that moment
+/// are released too: a reader reads EOF, a writer's first write fails with
+/// `EPIPE`.
+///
+/// An open that is dropped before it finishes (the job that made it was
+/// aborted, its run task was dropped) is released the same way, on a
+/// detached thread, so the helper does not take the next connection.
+///
+/// When it may not (a FIFO this process can read but not write, or the
+/// reverse), or the release fails, the open still fails with
+/// [`crate::cancelled`], but the helper stays blocked in `open` until the
+/// other end arrives. It then takes that connection and closes it: the next
+/// writer's first write fails with `EPIPE`, the next reader reads EOF. Without
+/// a token the whole command would have stayed blocked there instead.
+#[cfg(unix)]
+struct FifoOpening {
+	path:       PathBuf,
+	end:        FifoEnd,
+	releasable: bool,
+	opened:     std::sync::mpsc::Receiver<io::Result<File>>,
+	/// Notified once the helper has sent its result.
+	done:       Arc<tokio::sync::Notify>,
+	/// Whether the open has ended: its result was taken, or it was released.
+	settled:    bool,
+}
+
+#[cfg(unix)]
+impl FifoOpening {
+	fn start(
+		scope: &Scope,
+		path: &Path,
+		options: &OpenOptions,
+		end: FifoEnd,
+		token: &CancellationToken,
+	) -> io::Result<Self> {
+		if token.is_cancelled() {
+			return Err(crate::cancelled());
+		}
+		let (sender, opened) = std::sync::mpsc::sync_channel(1);
+		let done = Arc::new(tokio::sync::Notify::new());
+		let (scope, owned_path, options, notify) =
+			(scope.clone(), path.to_path_buf(), options.clone(), done.clone());
+		std::thread::Builder::new()
+			.name("pi-vfs-fifo-open".to_owned())
+			.spawn(move || {
+				// After a cancellation nobody receives; the file then closes here.
+				let _ = sender.send(native_open(&scope, &owned_path, &options));
+				notify.notify_one();
+			})?;
+		Ok(Self {
+			path: path.to_path_buf(),
+			end,
+			releasable: may_access(path, end.release_access()),
+			opened,
+			done,
+			settled: false,
+		})
+	}
+
+	/// Waits for the open on this thread, in poll slices, checking `token`.
+	fn wait(mut self, token: &CancellationToken) -> io::Result<File> {
+		use std::sync::mpsc::RecvTimeoutError;
+		loop {
+			match self.opened.recv_timeout(POLL_SLICE) {
+				Ok(result) => {
+					self.settled = true;
+					return result;
+				},
+				Err(RecvTimeoutError::Disconnected) => {
+					self.settled = true;
+					return Err(helper_exited());
+				},
+				Err(RecvTimeoutError::Timeout) if token.is_cancelled() => return self.cancel(),
+				Err(RecvTimeoutError::Timeout) => {},
+			}
+		}
+	}
+
+	/// Awaits the open or `token`, whichever comes first.
+	async fn wait_async(mut self, token: &CancellationToken) -> io::Result<File> {
+		tokio::select! {
+			biased;
+			() = self.done.notified() => {},
+			() = token.cancelled() => {},
+		}
+		match self.opened.try_recv() {
+			Ok(result) => {
+				self.settled = true;
+				result
+			},
+			Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+				self.settled = true;
+				Err(helper_exited())
+			},
+			Err(std::sync::mpsc::TryRecvError::Empty) => self.cancel(),
+		}
+	}
+
+	/// Ends a cancelled open: releases the helper's open when this process may
+	/// open the other end. The release takes microseconds unless the helper
+	/// has not reached `open` yet, and is bounded by [`FIFO_RELEASE_ATTEMPTS`]
+	/// slices.
+	fn cancel(mut self) -> io::Result<File> {
+		if self.releasable {
+			release_fifo_open(&self.path, self.end, &self.opened);
+		}
+		self.settled = true;
+		Err(crate::cancelled())
+	}
+}
+
+#[cfg(unix)]
+impl Drop for FifoOpening {
+	/// Releases an open dropped before it ended. The first attempt runs here,
+	/// so the release is done, and the helper's descriptor closed, before what
+	/// follows the drop (the next command) opens this FIFO; it takes
+	/// microseconds. A helper that has not reached `open` yet is left to a
+	/// detached thread, so that no runtime worker waits for it.
+	fn drop(&mut self) {
+		if self.settled || !self.releasable {
+			return;
+		}
+		match native::open(&self.path, &self.end.release_options()) {
+			Ok(_release) => {
+				// The helper's open returns as soon as it sees the release.
+				let _ = self.opened.recv_timeout(POLL_SLICE);
+				return;
+			},
+			Err(err) if err.raw_os_error() == Some(libc::ENXIO) => {},
+			Err(_) => return,
+		}
+		let (_, placeholder) = std::sync::mpsc::sync_channel(0);
+		let opened = std::mem::replace(&mut self.opened, placeholder);
+		let (path, end) = (std::mem::take(&mut self.path), self.end);
+		let _ = std::thread::Builder::new()
+			.name("pi-vfs-fifo-release".to_owned())
+			.spawn(move || release_fifo_open(&path, end, &opened));
+	}
+}
+
+/// Releases a helper's open of one end of the FIFO at `path`; see
+/// [`release_attempt`]. Bounded by [`FIFO_RELEASE_ATTEMPTS`] attempts.
+#[cfg(unix)]
+fn release_fifo_open(
+	path: &Path,
+	end: FifoEnd,
+	opened: &std::sync::mpsc::Receiver<io::Result<File>>,
+) {
+	for _ in 0..FIFO_RELEASE_ATTEMPTS {
+		if release_attempt(path, end, opened) {
+			break;
+		}
+	}
+}
+
+/// One attempt to release a helper's open of one end of the FIFO at `path`:
+/// a non-blocking open of the other end, then a wait of one poll slice for
+/// the helper's result, which is dropped. `false` when another attempt is
+/// due: the helper has not reached `open` yet (`ENXIO`) and has not
+/// answered.
+#[cfg(unix)]
+fn release_attempt(
+	path: &Path,
+	end: FifoEnd,
+	opened: &std::sync::mpsc::Receiver<io::Result<File>>,
+) -> bool {
+	use std::sync::mpsc::RecvTimeoutError;
+	if let Err(err) = native::open(path, &end.release_options())
+		&& err.raw_os_error() != Some(libc::ENXIO)
+	{
+		return true;
+	}
+	!matches!(opened.recv_timeout(POLL_SLICE), Err(RecvTimeoutError::Timeout))
+}
+
+#[cfg(unix)]
+fn helper_exited() -> io::Error {
+	io::Error::other("FIFO open thread exited")
+}
+
+/// Whether this process may open `path` with `mode` (`R_OK`, `W_OK`), by its
+/// effective IDs.
+#[cfg(unix)]
+fn may_access(path: &Path, mode: libc::c_int) -> bool {
+	use std::os::unix::ffi::OsStrExt;
+	let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+		return false;
+	};
+	// SAFETY: `path` is a NUL-terminated string alive for the call.
+	unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
+}
+
+/// Reads a whole host file. Under a cancellable scope the read goes through
+/// [`File`], so it stops when the token fires instead of draining the file
+/// (`/dev/zero`, a large sparse file); otherwise it is `std::fs::read`.
+fn native_read(scope: &Scope, path: &Path) -> io::Result<Vec<u8>> {
+	if scope.cancel.is_none() {
+		return std::fs::read(path);
+	}
+	let mut file = native_open_scoped(scope, path, &read_options())?;
+	let mut contents = Vec::new();
+	io::Read::read_to_end(&mut file, &mut contents)?;
+	Ok(contents)
+}
+
+/// [`native_read`] for async callers. Under a cancellable scope the read runs
+/// off the runtime worker (see [`offload`]): it never yields while it reads
+/// (`/dev/zero` never ends) or waits (a FIFO's writer), so on the worker it
+/// would hold the very task that cancels it.
+async fn native_read_async(scope: &Scope, path: &Path) -> io::Result<Vec<u8>> {
+	if scope.cancel.is_none() {
+		return std::fs::read(path);
+	}
+	let (scope, path) = (scope.clone(), path.to_path_buf());
+	offload(move || native_read(&scope, &path)).await
 }
 
 /// Creates a host directory under the facade's creation mask: each directory
@@ -215,7 +579,7 @@ fn create_dir_exact(path: &Path, mode: u32) -> io::Result<()> {
 /// [`create_dir_exact`] for each missing directory up to `path`, walked as
 /// `std::fs::create_dir_all` walks them.
 fn create_dir_all_exact(path: &Path, mode: u32) -> io::Result<()> {
-	if path.as_os_str().is_empty() {
+	if path.is_empty() {
 		return Ok(());
 	}
 	match create_dir_exact(path, mode) {
@@ -356,12 +720,21 @@ impl Fs {
 		Self {
 			provider: Some(provider),
 			mounts:   None,
-			scope:    Scope {
-				cancel:        None,
-				closes:        Some(Arc::new(CloseTracker::default())),
-				creation_mask: None,
-			},
+			scope:    Scope { closes: Some(Arc::new(CloseTracker::default())), ..Scope::default() },
 		}
+	}
+
+	/// The same view (cancellation, creation mask, descriptor overlays) over
+	/// `provider` in place of this filesystem's own: how a provider layers
+	/// over the one it wraps ([`Fs::provider`]).
+	pub fn with_provider(&self, provider: Arc<dyn FileSystem>) -> Self {
+		let mut fs = self.clone();
+		fs.provider = Some(provider);
+		// A provider's files close in the background: the view tracks them.
+		if fs.scope.closes.is_none() {
+			fs.scope.closes = Some(Arc::new(CloseTracker::default()));
+		}
+		fs
 	}
 
 	/// Synchronous view; captures the current tokio runtime (if any) to drive
@@ -401,9 +774,10 @@ impl Fs {
 		matches!(self.route(path.as_ref()), Ok(Route::Native))
 	}
 
-	/// A view whose provider operations, and data operations on provider files
-	/// opened through it, fail with [`crate::cancelled`] once `token` is
-	/// cancelled. Closes are never cancelled; host operations are unaffected.
+	/// A view whose provider operations, data operations on provider files
+	/// opened through it, and reads of host files opened through it fail with
+	/// [`crate::cancelled`] once `token` is cancelled. Closes are never
+	/// cancelled; other host operations are unaffected.
 	pub fn with_cancellation(&self, token: CancellationToken) -> Self {
 		let mut fs = self.clone();
 		fs.scope.cancel = Some(token);
@@ -425,6 +799,50 @@ impl Fs {
 	/// The mask set by [`Fs::with_creation_mask`].
 	pub const fn creation_mask(&self) -> Option<u32> {
 		self.scope.creation_mask
+	}
+
+	/// A view whose [`Fs::begin_changes`] views report the host files they
+	/// change to `sink`; see [`ChangeSink`]. Provider paths and descriptor
+	/// overlays are never reported.
+	pub fn with_change_sink(&self, sink: Arc<dyn ChangeSink>) -> Self {
+		let mut fs = self.clone();
+		fs.scope.changes = Changes::to(sink);
+		fs
+	}
+
+	/// A view for one unit of work (a command): the host files created,
+	/// written, renamed or removed through it and its clones are compared
+	/// with what they held before, and the ones that differ are reported to
+	/// the installed [`ChangeSink`] once the last clone is dropped. The same
+	/// view when no sink is installed.
+	pub fn begin_changes(&self) -> Self {
+		let mut fs = self.clone();
+		fs.scope.changes = self.scope.changes.begin();
+		fs
+	}
+
+	/// Declares that the caller is about to change host `path` without this
+	/// facade (a descriptor-relative unlink, a clone by path, an open of its
+	/// own), so the change is reported like one made through it. A directory
+	/// stands for every file below it.
+	pub fn note_change(&self, path: impl AsRef<Path>) {
+		let path = path.as_ref();
+		if matches!(self.route(path), Ok(Route::Native)) {
+			self.scope.changes.touch(path);
+		}
+	}
+
+	/// [`Fs::note_change`] as a unit of work of its own, for a change that
+	/// outlives the caller's view (a file the caller opens itself and hands
+	/// on): what host `path` holds now is compared with what it holds once
+	/// the guard and its clones are dropped. `None` when nothing would be
+	/// reported: no sink is installed, it refuses the path, or the path is
+	/// not a host path.
+	pub fn changing(&self, path: impl AsRef<Path>) -> Option<ChangeGuard> {
+		let path = path.as_ref();
+		matches!(self.route(path), Ok(Route::Native))
+			.then(|| self.scope.changes.guard(path))
+			.flatten()
 	}
 
 	/// The same filesystem without cancellation, for deleting the caller's
@@ -530,7 +948,7 @@ impl Fs {
 	) -> io::Result<File> {
 		let path = path.as_ref();
 		match self.route(path)? {
-			Route::Native => native_open(&self.scope, path, options),
+			Route::Native => native_open_scoped_async(&self.scope, path, options).await,
 			Route::Provider(provider) => Ok(self
 				.guard(provider.open(path, options))
 				.await?
@@ -593,7 +1011,7 @@ impl Fs {
 	pub async fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 		let path = path.as_ref();
 		match self.route(path)? {
-			Route::Native => std::fs::read(path),
+			Route::Native => native_read_async(&self.scope, path).await,
 			Route::Provider(provider) => self.guard(provider.read(path)).await,
 			Route::Mounted(file) => {
 				let file = mount_open_async(file, &read_options()).await?;
@@ -612,7 +1030,10 @@ impl Fs {
 	pub async fn write(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
 		let (path, contents) = (path.as_ref(), contents.as_ref());
 		match self.route(path)? {
-			Route::Native => std::fs::write(path, contents),
+			Route::Native => {
+				self.scope.changes.touch(path);
+				std::fs::write(path, contents)
+			},
 			Route::Provider(provider) => self.guard(provider.write(path, contents)).await,
 			Route::Mounted(file) => {
 				mount_open_async(file, &create_options())
@@ -738,7 +1159,10 @@ impl Fs {
 	pub async fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
 		let path = path.as_ref();
 		match self.route(path)? {
-			Route::Native => std::fs::remove_file(path),
+			Route::Native => {
+				self.scope.changes.touch(path);
+				std::fs::remove_file(path)
+			},
 			Route::Provider(provider) => self.guard(provider.remove_file(path)).await,
 			Route::Mounted(_) => Err(not_permitted()),
 		}
@@ -756,7 +1180,10 @@ impl Fs {
 	pub async fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
 		let path = path.as_ref();
 		match self.route(path)? {
-			Route::Native => std::fs::remove_dir_all(path),
+			Route::Native => {
+				self.scope.changes.touch(path);
+				std::fs::remove_dir_all(path)
+			},
 			Route::Provider(provider) => self.guard(provider.remove_dir_all(path)).await,
 			Route::Mounted(_) => Err(not_permitted()),
 		}
@@ -767,7 +1194,11 @@ impl Fs {
 	pub async fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 		let (from, to) = (from.as_ref(), to.as_ref());
 		match self.route_pair(from, to)? {
-			PairRoute::Native => std::fs::rename(from, to),
+			PairRoute::Native => {
+				self.scope.changes.touch(from);
+				self.scope.changes.touch(to);
+				std::fs::rename(from, to)
+			},
 			PairRoute::Provider(provider) => self.guard(provider.rename(from, to)).await,
 		}
 	}
@@ -776,7 +1207,10 @@ impl Fs {
 	pub async fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
 		let (from, to) = (from.as_ref(), to.as_ref());
 		match (self.route(from)?, self.route(to)?) {
-			(Route::Native, Route::Native) => std::fs::copy(from, to),
+			(Route::Native, Route::Native) => {
+				self.scope.changes.touch(to);
+				std::fs::copy(from, to)
+			},
 			(Route::Mounted(_), _) | (_, Route::Mounted(_)) => {
 				let source = self.open(from).await?;
 				let target = self.create(to).await?;
@@ -806,7 +1240,10 @@ impl Fs {
 	) -> io::Result<()> {
 		let (original, link) = (original.as_ref(), link.as_ref());
 		match self.route_pair(original, link)? {
-			PairRoute::Native => std::fs::hard_link(original, link),
+			PairRoute::Native => {
+				self.scope.changes.touch(link);
+				std::fs::hard_link(original, link)
+			},
 			PairRoute::Provider(provider) => self.guard(provider.hard_link(original, link)).await,
 		}
 	}
@@ -1122,6 +1559,16 @@ impl BlockingFs {
 		self.fs.scope.creation_mask
 	}
 
+	/// See [`Fs::begin_changes`].
+	pub fn begin_changes(&self) -> Self {
+		Self { fs: self.fs.begin_changes(), runtime: self.runtime.clone() }
+	}
+
+	/// See [`Fs::note_change`].
+	pub fn note_change(&self, path: impl AsRef<Path>) {
+		self.fs.note_change(path);
+	}
+
 	/// See [`Fs::mount_file`].
 	pub fn mount_file(&self, path: impl Into<PathBuf>, file: File) -> Self {
 		Self { fs: self.fs.mount_file(path, file), runtime: self.runtime.clone() }
@@ -1156,7 +1603,7 @@ impl BlockingFs {
 	pub fn open_with(&self, path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
 		let path = path.as_ref();
 		match self.fs.route(path)? {
-			Route::Native => native_open(&self.fs.scope, path, options),
+			Route::Native => native_open_scoped(&self.fs.scope, path, options),
 			Route::Provider(provider) => {
 				Ok(self.run(provider.open(path, options))?.bind(&self.fs.scope))
 			},
@@ -1217,7 +1664,7 @@ impl BlockingFs {
 	pub fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 		let path = path.as_ref();
 		match self.fs.route(path)? {
-			Route::Native => std::fs::read(path),
+			Route::Native => native_read(&self.fs.scope, path),
 			Route::Provider(provider) => self.run(provider.read(path)),
 			Route::Mounted(file) => {
 				let mut contents = Vec::new();
@@ -1235,7 +1682,10 @@ impl BlockingFs {
 	pub fn write(&self, path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
 		let (path, contents) = (path.as_ref(), contents.as_ref());
 		match self.fs.route(path)? {
-			Route::Native => std::fs::write(path, contents),
+			Route::Native => {
+				self.fs.scope.changes.touch(path);
+				std::fs::write(path, contents)
+			},
 			Route::Provider(provider) => self.run(provider.write(path, contents)),
 			Route::Mounted(file) => {
 				io::Write::write_all(&mut mount_open(file, &create_options())?, contents)
@@ -1348,7 +1798,10 @@ impl BlockingFs {
 	pub fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
 		let path = path.as_ref();
 		match self.fs.route(path)? {
-			Route::Native => std::fs::remove_file(path),
+			Route::Native => {
+				self.fs.scope.changes.touch(path);
+				std::fs::remove_file(path)
+			},
 			Route::Provider(provider) => self.run(provider.remove_file(path)),
 			Route::Mounted(_) => Err(not_permitted()),
 		}
@@ -1366,7 +1819,10 @@ impl BlockingFs {
 	pub fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
 		let path = path.as_ref();
 		match self.fs.route(path)? {
-			Route::Native => std::fs::remove_dir_all(path),
+			Route::Native => {
+				self.fs.scope.changes.touch(path);
+				std::fs::remove_dir_all(path)
+			},
 			Route::Provider(provider) => self.run(provider.remove_dir_all(path)),
 			Route::Mounted(_) => Err(not_permitted()),
 		}
@@ -1376,7 +1832,11 @@ impl BlockingFs {
 	pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 		let (from, to) = (from.as_ref(), to.as_ref());
 		match self.fs.route_pair(from, to)? {
-			PairRoute::Native => std::fs::rename(from, to),
+			PairRoute::Native => {
+				self.fs.scope.changes.touch(from);
+				self.fs.scope.changes.touch(to);
+				std::fs::rename(from, to)
+			},
 			PairRoute::Provider(provider) => self.run(provider.rename(from, to)),
 		}
 	}
@@ -1385,7 +1845,10 @@ impl BlockingFs {
 	pub fn copy(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
 		let (from, to) = (from.as_ref(), to.as_ref());
 		match (self.fs.route(from)?, self.fs.route(to)?) {
-			(Route::Native, Route::Native) => std::fs::copy(from, to),
+			(Route::Native, Route::Native) => {
+				self.fs.scope.changes.touch(to);
+				std::fs::copy(from, to)
+			},
 			(Route::Mounted(_), _) | (_, Route::Mounted(_)) => {
 				let source = self.open(from)?;
 				let target = self.create(to)?;
@@ -1402,7 +1865,10 @@ impl BlockingFs {
 	pub fn hard_link(&self, original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
 		let (original, link) = (original.as_ref(), link.as_ref());
 		match self.fs.route_pair(original, link)? {
-			PairRoute::Native => std::fs::hard_link(original, link),
+			PairRoute::Native => {
+				self.fs.scope.changes.touch(link);
+				std::fs::hard_link(original, link)
+			},
 			PairRoute::Provider(provider) => self.run(provider.hard_link(original, link)),
 		}
 	}

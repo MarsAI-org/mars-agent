@@ -15,10 +15,10 @@ import { removeWithRetries } from "@marsai-org/utils";
 
 const MARS_AGENT_MD = [
 	"---",
-	"name: mars-test-agent",
-	"description: Mars-native test agent.",
+	"name: omp-test-agent",
+	"description: OMP-native test agent.",
 	"---",
-	"You are an Mars task agent.",
+	"You are an OMP task agent.",
 ].join("\n");
 
 const MARS_PLUGIN_AGENT_MD = [
@@ -41,17 +41,17 @@ const CLAUDE_AGENT_MD = [
 ].join("\n");
 
 async function writeOmpPluginAgent(home: string): Promise<void> {
-	const userPluginsRoot = path.join(home, ".mars", "plugins");
+	const userPluginsRoot = path.join(home, ".omp", "plugins");
 	const pluginRoot = path.join(userPluginsRoot, "node_modules", "loom");
 	await fs.mkdir(path.join(pluginRoot, "agents"), { recursive: true });
 	await fs.writeFile(
 		path.join(pluginRoot, "package.json"),
-		JSON.stringify({ name: "loom", version: "1.0.0", mars: { version: "1.0.0" } }),
+		JSON.stringify({ name: "loom", version: "1.0.0", omp: { version: "1.0.0" } }),
 	);
 	await fs.writeFile(
 		path.join(userPluginsRoot, "package.json"),
 		JSON.stringify({
-			name: "mars-plugins-root",
+			name: "omp-plugins-root",
 			version: "0.0.0",
 			dependencies: { loom: "1.0.0" },
 		}),
@@ -59,37 +59,41 @@ async function writeOmpPluginAgent(home: string): Promise<void> {
 	await fs.writeFile(path.join(pluginRoot, "agents", "loom-verify-spec.md"), MARS_PLUGIN_AGENT_MD);
 }
 
-function agentMd(name: string, model: string): string {
-	return ["---", `name: ${name}`, `description: ${name} probe.`, `model: ${model}`, "---", `body ${name}`].join("\n");
+function agentMd(name: string, model: string, tools?: string): string {
+	const lines = ["---", `name: ${name}`, `description: ${name} probe.`, `model: ${model}`];
+	if (tools) lines.push(`tools: ${tools}`);
+	lines.push("---", `body ${name}`);
+	return lines.join("\n");
 }
 
-// Register a mars-installed marketplace plugin via the Mars plugin registry
-// (`~/.mars/plugins/installed_plugins.json`), the path listClaudePluginRoots
-// reads as origin "mars" — distinct from the node_modules path above. `manifest`
-// controls the declared plugin dialect: `.mars-plugin/plugin.json` (Mars-native),
-// `.claude-plugin/plugin.json` (Claude Code), `both` (Mars wins by precedence),
+// Register an omp-installed marketplace plugin via the OMP plugin registry
+// (`~/.omp/plugins/installed_plugins.json`), the path listClaudePluginRoots
+// reads as origin "omp" — distinct from the node_modules path above. `manifest`
+// controls the declared plugin dialect: `.omp-plugin/plugin.json` (OMP-native),
+// `.claude-plugin/plugin.json` (Claude Code), `both` (OMP wins by precedence),
 // or `none` (bare directory).
 async function writeOmpMarketplacePlugin(
 	home: string,
 	options: {
 		agentName: string;
 		model: string;
-		manifest: "mars" | "claude" | "both" | "none";
+		manifest: "omp" | "claude" | "both" | "none";
+		tools?: string;
 	},
 ): Promise<void> {
 	const pluginRoot = path.join(home, "marketplace-cache", options.agentName);
 	await fs.mkdir(path.join(pluginRoot, "agents"), { recursive: true });
 	await fs.writeFile(
 		path.join(pluginRoot, "agents", `${options.agentName}.md`),
-		agentMd(options.agentName, options.model),
+		agentMd(options.agentName, options.model, options.tools),
 	);
 
-	const wantsOmp = options.manifest === "mars" || options.manifest === "both";
+	const wantsOmp = options.manifest === "omp" || options.manifest === "both";
 	const wantsClaude = options.manifest === "claude" || options.manifest === "both";
 	if (wantsOmp) {
-		await fs.mkdir(path.join(pluginRoot, ".mars-plugin"), { recursive: true });
+		await fs.mkdir(path.join(pluginRoot, ".omp-plugin"), { recursive: true });
 		await fs.writeFile(
-			path.join(pluginRoot, ".mars-plugin", "plugin.json"),
+			path.join(pluginRoot, ".omp-plugin", "plugin.json"),
 			JSON.stringify({ name: options.agentName }),
 		);
 	}
@@ -101,7 +105,7 @@ async function writeOmpMarketplacePlugin(
 		);
 	}
 
-	const registryDir = path.join(home, ".mars", "plugins");
+	const registryDir = path.join(home, ".omp", "plugins");
 	await fs.mkdir(registryDir, { recursive: true });
 	await fs.writeFile(
 		path.join(registryDir, "installed_plugins.json"),
@@ -121,13 +125,13 @@ describe("discoverAgents", () => {
 	let projectDir: string;
 
 	beforeEach(async () => {
-		tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "mars-task-agent-discovery-"));
+		tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "omp-task-agent-discovery-"));
 		projectDir = path.join(tempHome, "project");
 		await fs.mkdir(projectDir, { recursive: true });
 	});
 
 	afterEach(async () => {
-		enableProvider("mars-plugins");
+		enableProvider("omp-plugins");
 		clearOmpExtensionCliRoots();
 		await injectPluginDirRoots(tempHome, []);
 		clearClaudePluginRootsCache();
@@ -136,9 +140,9 @@ describe("discoverAgents", () => {
 		await removeWithRetries(tempHome);
 	});
 
-	test("loads Mars agents but skips Claude Code custom agents", async () => {
-		await fs.mkdir(path.join(projectDir, ".mars", "agents"), { recursive: true });
-		await fs.writeFile(path.join(projectDir, ".mars", "agents", "mars-test-agent.md"), MARS_AGENT_MD);
+	test("loads OMP agents but skips Claude Code custom agents", async () => {
+		await fs.mkdir(path.join(projectDir, ".omp", "agents"), { recursive: true });
+		await fs.writeFile(path.join(projectDir, ".omp", "agents", "omp-test-agent.md"), MARS_AGENT_MD);
 
 		await fs.mkdir(path.join(tempHome, ".claude", "agents"), { recursive: true });
 		await fs.writeFile(path.join(tempHome, ".claude", "agents", "user-cc-test-agent.md"), CLAUDE_AGENT_MD);
@@ -148,12 +152,12 @@ describe("discoverAgents", () => {
 		const { agents, projectAgentsDir } = await discoverAgents(projectDir, tempHome);
 		const names = agents.map(agent => agent.name);
 
-		expect(names).toContain("mars-test-agent");
+		expect(names).toContain("omp-test-agent");
 		expect(names).not.toContain("cc-test-agent");
-		expect(projectAgentsDir).toBe(path.join(projectDir, ".mars", "agents"));
+		expect(projectAgentsDir).toBe(path.join(projectDir, ".omp", "agents"));
 	});
 
-	test("loads agents from Mars npm plugins under <home>/.mars/plugins/node_modules", async () => {
+	test("loads agents from OMP npm plugins under <home>/.omp/plugins/node_modules", async () => {
 		await writeOmpPluginAgent(tempHome);
 
 		const { agents } = await discoverAgents(projectDir, tempHome);
@@ -162,9 +166,9 @@ describe("discoverAgents", () => {
 		expect(names).toContain("loom-verify-spec");
 	});
 
-	test("excludes OMP npm plugin agents when mars-plugins is disabled", async () => {
+	test("excludes OMP npm plugin agents when omp-plugins is disabled", async () => {
 		await writeOmpPluginAgent(tempHome);
-		disableProvider("mars-plugins");
+		disableProvider("omp-plugins");
 
 		const { agents } = await discoverAgents(projectDir, tempHome);
 		const names = agents.map(agent => agent.name);
@@ -190,8 +194,8 @@ describe("discoverAgents", () => {
 			["---", "name: collide", "description: from-project-settings", "---", "project body"].join("\n"),
 		);
 
-		await fs.mkdir(path.join(projectDir, ".mars"), { recursive: true });
-		await fs.writeFile(path.join(projectDir, ".mars", "settings.json"), JSON.stringify({ extensions: [projectExt] }));
+		await fs.mkdir(path.join(projectDir, ".omp"), { recursive: true });
+		await fs.writeFile(path.join(projectDir, ".omp", "settings.json"), JSON.stringify({ extensions: [projectExt] }));
 		injectOmpExtensionCliRoots([cliExt], tempHome, projectDir);
 
 		const { agents } = await discoverAgents(projectDir, tempHome);
@@ -217,11 +221,8 @@ describe("discoverAgents", () => {
 				["---", `name: ${name}`, `description: ${name}`, "---", `${name} body`].join("\n"),
 			);
 		}
-		await fs.mkdir(path.join(projectDir, ".mars"), { recursive: true });
-		await fs.writeFile(
-			path.join(projectDir, ".mars", "settings.json"),
-			JSON.stringify({ extensions: [settingsExt] }),
-		);
+		await fs.mkdir(path.join(projectDir, ".omp"), { recursive: true });
+		await fs.writeFile(path.join(projectDir, ".omp", "settings.json"), JSON.stringify({ extensions: [settingsExt] }));
 		await writeOmpPluginAgent(tempHome);
 
 		injectOmpExtensionCliRoots([staleExt], tempHome, projectDir);
@@ -257,27 +258,27 @@ describe("discoverAgents", () => {
 		expect(names).toContain("plugin-dir-agent");
 	});
 
-	test("honors model frontmatter of Mars-native mars-installed marketplace plugin agents (#12028)", async () => {
-		// mars-installed marketplace plugins ride the shared plugin registry as
-		// origin "mars" roots. An Mars-native package (no Claude manifest) uses Mars
+	test("honors model frontmatter of OMP-native omp-installed marketplace plugin agents (#12028)", async () => {
+		// omp-installed marketplace plugins ride the shared plugin registry as
+		// origin "omp" roots. An OMP-native package (no Claude manifest) uses OMP
 		// model selectors, so `model:` must survive discovery.
 		enableProvider("claude-plugins");
 		await writeOmpMarketplacePlugin(tempHome, {
-			agentName: "mars-probe",
+			agentName: "omp-probe",
 			model: '["@advisor", "@smol"]',
 			manifest: "none",
 		});
 
 		const { agents } = await discoverAgents(projectDir, tempHome);
-		const agent = agents.find(candidate => candidate.name === "mars-probe");
+		const agent = agents.find(candidate => candidate.name === "omp-probe");
 
 		expect(agent).toBeDefined();
 		expect(agent?.model).toEqual(["@advisor", "@smol"]);
 	});
 
-	test("drops model frontmatter of a Claude-format plugin installed via the Mars registry (#12031 review)", async () => {
-		// origin "mars" but a `.claude-plugin` package: its `model: sonnet` is a
-		// Claude alias, not an Mars selector, so it must still be stripped.
+	test("drops model frontmatter of a Claude-format plugin installed via the OMP registry (#12031 review)", async () => {
+		// origin "omp" but a `.claude-plugin` package: its `model: sonnet` is a
+		// Claude alias, not an OMP selector, so it must still be stripped.
 		enableProvider("claude-plugins");
 		await writeOmpMarketplacePlugin(tempHome, {
 			agentName: "claude-probe",
@@ -292,9 +293,9 @@ describe("discoverAgents", () => {
 		expect(agent?.model).toBeUndefined();
 	});
 
-	test("honors model frontmatter when a plugin declares both Mars and Claude manifests (#12031 review)", async () => {
-		// `.mars-plugin/plugin.json` wins over a sibling `.claude-plugin/plugin.json`,
-		// mirroring the MCP-config precedence, so Mars selectors survive.
+	test("honors model frontmatter when a plugin declares both OMP and Claude manifests (#12031 review)", async () => {
+		// `.omp-plugin/plugin.json` wins over a sibling `.claude-plugin/plugin.json`,
+		// mirroring the MCP-config precedence, so OMP selectors survive.
 		enableProvider("claude-plugins");
 		await writeOmpMarketplacePlugin(tempHome, {
 			agentName: "hybrid-probe",
@@ -307,5 +308,44 @@ describe("discoverAgents", () => {
 
 		expect(agent).toBeDefined();
 		expect(agent?.model).toEqual(["@advisor", "@smol"]);
+	});
+
+	test("translates Claude-dialect plugin agent tools into OMP built-ins with inferred spawns", async () => {
+		// A `.claude-plugin` package lists Claude Code tool names. They must be
+		// translated (and deduplicated) instead of silently shrinking the
+		// allowlist, and `Agent` must still infer unrestricted spawns.
+		enableProvider("claude-plugins");
+		await writeOmpMarketplacePlugin(tempHome, {
+			agentName: "claude-tools-probe",
+			model: "sonnet",
+			manifest: "claude",
+			tools: "Read, WebFetch, TodoWrite, AskUserQuestion, MultiEdit, Agent",
+		});
+
+		const { agents } = await discoverAgents(projectDir, tempHome);
+		const agent = agents.find(candidate => candidate.name === "claude-tools-probe");
+
+		expect(agent?.tools).toEqual(["read", "todo", "ask", "edit", "task"]);
+		expect(agent?.spawns).toBe("*");
+		expect(agent?.model).toBeUndefined();
+	});
+
+	test("leaves Claude Code tool names untouched on an OMP-native plugin agent", async () => {
+		// Same frontmatter under `.omp-plugin/plugin.json`: OMP-native agents use
+		// OMP names, so only legacy-alias normalization applies.
+		enableProvider("claude-plugins");
+		await writeOmpMarketplacePlugin(tempHome, {
+			agentName: "omp-tools-probe",
+			model: '["@advisor"]',
+			manifest: "omp",
+			tools: "Read, WebFetch, TodoWrite, AskUserQuestion, MultiEdit, Agent",
+		});
+
+		const { agents } = await discoverAgents(projectDir, tempHome);
+		const agent = agents.find(candidate => candidate.name === "omp-tools-probe");
+
+		expect(agent?.tools).toEqual(["read", "WebFetch", "TodoWrite", "AskUserQuestion", "MultiEdit", "Agent"]);
+		expect(agent?.spawns).toBeUndefined();
+		expect(agent?.model).toEqual(["@advisor"]);
 	});
 });

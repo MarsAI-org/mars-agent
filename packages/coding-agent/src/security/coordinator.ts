@@ -3,8 +3,8 @@ import * as path from "node:path";
 import type { Model } from "@marsai-org/ai";
 import type { VcsGitRepo } from "@marsai-org/natives";
 import * as vcs from "@marsai-org/natives/vcs";
-import { logger, prompt } from "@marsai-org/utils";
-import type { AsyncJobManager } from "../async/job-manager";
+import { logger, prompt, untilAborted } from "@marsai-org/utils";
+import type { AsyncJobManagerApi } from "../async/job-manager";
 import type { ModelRegistry } from "../config/model-registry";
 import type { Settings } from "../config/settings";
 import type { ToolDefinition } from "../extensibility/extensions";
@@ -84,7 +84,7 @@ export interface SecurityCoordinatorHost {
 	activeModel?: Model;
 	sessionId?: string;
 	agentId?: string;
-	asyncJobManager?: AsyncJobManager;
+	asyncJobManager?: AsyncJobManagerApi;
 }
 
 export interface SecurityPreflightInput {
@@ -108,6 +108,11 @@ export interface SecurityScanSession {
 		options?: { expandPromptTemplates?: boolean; synthetic?: boolean; userInitiated?: boolean },
 	): Promise<boolean>;
 	waitForIdle(): Promise<void>;
+	/**
+	 * Resolves once the session's run is over: no turn is live and nothing it owns (a detached `task`
+	 * worker, a child agent) can still wake it.
+	 */
+	waitForRunEnd(): Promise<void>;
 	getSessionStats?(): {
 		tokens: {
 			input: number;
@@ -570,6 +575,7 @@ export class SecurityCoordinator {
 		const startedAt = toIsoTimestamp(this.#now);
 		let session: SecurityScanSession | undefined;
 		let publishedBundle: SecurityScanBundle | undefined;
+		const published = Promise.withResolvers<void>();
 		let executionTarget: PreparedSecurityExecutionTarget | undefined;
 		try {
 			await store.putBundle(
@@ -578,7 +584,7 @@ export class SecurityCoordinator {
 			if (signal.aborted) throw signal.reason ?? new Error("Security scan cancelled");
 			await prepareSecurityOutputDirectory(plan.output, record.snapshot.scanId);
 			this.#update(record, "preparing");
-			await reportProgress?.("Preparing Mars-native security scan");
+			await reportProgress?.("Preparing OMP-native security scan");
 			executionTarget = await prepareSecurityExecutionTarget(
 				plan,
 				store,
@@ -609,6 +615,7 @@ export class SecurityCoordinator {
 				operationId: record.snapshot.operationId,
 				onPublished: async bundle => {
 					publishedBundle = bundle;
+					published.resolve();
 					record.snapshot.findingCount = bundle.findings.length;
 					this.#update(record, "publishing");
 				},
@@ -632,13 +639,21 @@ export class SecurityCoordinator {
 			try {
 				if (signal.aborted) throw signal.reason ?? new Error("Security scan cancelled");
 				this.#update(record, "reviewing");
-				await reportProgress?.("Reviewing repository with Mars security workers");
+				await reportProgress?.("Reviewing repository with OMP security workers");
 				await session.prompt(requestText(plan, executionTarget.cwd, executionTarget.diffText), {
 					expandPromptTemplates: false,
 					synthetic: true,
 					userInitiated: false,
 				});
 				await session.waitForIdle();
+				// With `async.enabled`, `task` workers run in the background and the coordinator
+				// may end its turn awaiting them; their delivered results wake it to publish. The
+				// run ends once nothing can wake it anymore. A publication ends the wait early,
+				// but the turn that published still finishes.
+				if (!publishedBundle) {
+					await untilAborted(signal, Promise.race([session.waitForRunEnd(), published.promise]));
+					await session.waitForIdle();
+				}
 				record.snapshot.sessionFile = session.sessionFile;
 				if (publishedBundle) {
 					const stats = session.getSessionStats?.();

@@ -81,7 +81,6 @@
 		"thinkingMedium": "marsDeep",
 		"thinkingHigh": "marsCrater",
 		"thinkingXhigh": "marsOxide",
-		"thinkingMax": "#5c1a0c",
 		"bashMode": "marsDeep",
 		"statusLineBg": "surface",
 		"statusLineSep": "statusSep",
@@ -97,7 +96,8 @@
 		"statusLineOutput": "body",
 		"statusLineCost": "marsDeep",
 		"statusLineSubagents": "marsDeep",
-		"pythonMode": "yellow"
+		"pythonMode": "yellow",
+		"btwMode": "teal"
 	},
 	"export": {
 		"pageBg": "#faf8f5",

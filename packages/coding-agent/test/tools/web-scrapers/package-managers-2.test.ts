@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { scaledTimeout } from "../../test-timeout";
 import { handleChocolatey } from "@marsai-org/coding-agent/web/scrapers/chocolatey";
 import { handleDockerHub } from "@marsai-org/coding-agent/web/scrapers/dockerhub";
 import { handleHackage } from "@marsai-org/coding-agent/web/scrapers/hackage";
@@ -47,18 +46,14 @@ describe.skipIf(SKIP)("handleHackage", () => {
 		expect(result).toBeNull();
 	});
 
-	it(
-		"fetches aeson package",
-		async () => {
-			const result = await handleHackage("https://hackage.haskell.org/package/aeson", 20);
-			expect(result).not.toBeNull();
-			expect(result?.method).toBe("hackage");
-			expect(result?.content).toContain("aeson");
-			expect(result?.content).toContain("JSON");
-			expect(result?.contentType).toBe("text/markdown");
-		},
-		scaledTimeout(20000),
-	);
+	it("fetches aeson package", async () => {
+		const result = await handleHackage("https://hackage.haskell.org/package/aeson", 20);
+		expect(result).not.toBeNull();
+		expect(result?.method).toBe("hackage");
+		expect(result?.content).toContain("aeson");
+		expect(result?.content).toContain("JSON");
+		expect(result?.contentType).toBe("text/markdown");
+	}, 20000);
 });
 
 describe.skipIf(SKIP)("handleDockerHub", () => {
@@ -157,6 +152,16 @@ describe.skipIf(SKIP)("handleTerraform", () => {
 		expect(result?.content).toContain("hashicorp");
 		expect(result?.content).toContain("required_providers");
 		expect(result?.contentType).toBe("text/markdown");
+	});
+
+	it("fetches one provider resource doc instead of the provider overview", async () => {
+		const result = await handleTerraform(
+			"https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_group",
+			20,
+		);
+		expect(result?.method).toBe("terraform");
+		expect(result?.content).toContain("aws_cloudwatch_log_group");
+		expect(result?.content).not.toContain("required_providers");
 	});
 
 	it("fetches terraform-aws-modules/vpc/aws module", async () => {

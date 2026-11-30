@@ -35,33 +35,33 @@ Extension loading builds an ordered list of module entry files, imports the modu
 
 Native `extension-module` discovery comes from:
 
-- Project directory: `<cwd>/.mars/extensions`
-- User directory: the active agent directory's `extensions/` (default `~/.mars/agent/extensions`)
-- Native legacy/settings JSON entries: `<cwd>/.mars/settings.json#extensions` and the active agent directory's `settings.json#extensions`
+- Project directory: `<cwd>/.omp/extensions`
+- User directory: the active agent directory's `extensions/` (default `~/.omp/agent/extensions`)
+- Native legacy/settings JSON entries: `<cwd>/.omp/settings.json#extensions` and the active agent directory's `settings.json#extensions`
 
-The project root is the native provider's `.mars` directory (`SOURCE_PATHS.native.projectDir`), cwd-only; it does not walk ancestors. Native discovery uses its `LoadContext.agentDir` when supplied, otherwise `getAgentDir()`. With the default user config root, `mars --profile <name>` selects `~/.mars/profiles/<name>/agent/extensions`. `PI_CONFIG_DIR` changes that user config root; `PI_CODING_AGENT_DIR` overrides the agent directory only in the default profile, not named profiles. See [Profiles](./config-usage.md#profiles).
+The project root is the native provider's `.omp` directory (`SOURCE_PATHS.native.projectDir`), cwd-only; it does not walk ancestors. Native discovery uses its `LoadContext.agentDir` when supplied, otherwise `getAgentDir()`. With the default user config root, `omp --profile <name>` selects `~/.omp/profiles/<name>/agent/extensions`. `PI_CONFIG_DIR` changes that user config root; `PI_CODING_AGENT_DIR` overrides the agent directory only in the default profile, not named profiles. See [Profiles](./config-usage.md#profiles).
 
 Notes:
 
-- Native auto-discovery is currently `.mars` based.
+- Native auto-discovery is currently `.omp` based.
 - Legacy `.pi` is still accepted in package manifests (`pi.extensions`) and project override lookup, but `.pi/extensions` is not a native root here.
 
 ### 2) Discovered JS/TS hook factories
 
-After native auto-discovery, `discoverAndLoadExtensions()` also appends JS/TS hook factories from the `hook` capability — any hook whose entry path is a `.ts`/`.js` file — so they load through the same module pipeline. The native provider discovers these under `<cwd>/.mars/hooks/pre|post/` and `<agentDir>/hooks/pre|post/` only; see [Hooks: native discovery location](./hooks.md#native-discovery-location) for the required `pre/`/`post/` layout.
+After native auto-discovery, `discoverAndLoadExtensions()` also appends JS/TS hook factories from the `hook` capability — any hook whose entry path is a `.ts`/`.js` file — so they load through the same module pipeline. The native provider discovers these under `<cwd>/.omp/hooks/pre|post/` and `<agentDir>/hooks/pre|post/` only; see [Hooks: native discovery location](./hooks.md#native-discovery-location) for the required `pre/`/`post/` layout.
 
 Hook-capability loading already applies its own hook-specific disabled ids, so these paths are not additionally filtered by `disabledExtensions` extension-module names.
 
 ### 3) Installed plugin extension entries
 
-After hook discovery, `discoverAndLoadExtensions()` appends extension entry points from enabled installed plugins via `getAllPluginExtensionPaths(cwd)`.
+After hook discovery, `discoverAndLoadExtensions()` appends extension entry points from enabled installed plugins via `listPackageExtensionModules()`.
 
-Plugin extension entries come from package `mars.extensions` (or the legacy `omp.extensions`) / `pi.extensions` manifests, including enabled feature entries.
+Plugin extension entries come from package `omp.extensions` / `pi.extensions` manifests, including enabled feature entries.
 
 Installed-plugin manifest resolution accepts explicit `.ts`, `.js`, `.mjs`, and `.cjs` files. For a manifest entry that names a directory, it recognizes `index.ts`, `index.js`, `index.mjs`, or `index.cjs`; extension-directory expansion uses the same four suffixes. This is broader than native and configured-directory auto-scanning, which remains limited to `.ts` and `.js`.
 
 Installed-plugin extension directory resolution uses the directory's own
-non-empty `mars.extensions` / legacy `omp.extensions` / `pi.extensions` manifest first, then a direct index,
+non-empty `omp.extensions` / `pi.extensions` manifest first, then a direct index,
 then a sorted one-level scan. That scan skips declaration files
 (`*.d.ts`, `*.d.mts`, `*.d.cts`); explicitly declared file entries are not
 suffix-filtered.
@@ -77,29 +77,29 @@ Configured path sources in the main session startup path (`sdk.ts`):
 
 Native settings files:
 
-- User: the active agent directory's `config.yml`, with `config.yaml` as a fallback (default root `~/.mars/agent`; named profiles use `~/.mars/profiles/<name>/agent`). Agent-directory overrides follow the profile rules above.
-- Project/native settings capability: `<cwd>/.mars/config.yml` and `<cwd>/.mars/settings.json`
+- User: the active agent directory's `config.yml`, with `config.yaml` as a fallback (default root `~/.omp/agent`; named profiles use `~/.omp/profiles/<name>/agent`). Agent-directory overrides follow the profile rules above.
+- Project/native settings capability: `<cwd>/.omp/config.yml` and `<cwd>/.omp/settings.json`
 
 Other enabled settings providers and `--config` overlays can also supply the
 effective `extensions` value. See [Settings](./config-usage.md).
 
 Native extension-module discovery also reads legacy JSON extension lists from:
 
-- The active agent directory's `settings.json` (default `~/.mars/agent/settings.json`)
-- `<cwd>/.mars/settings.json`
+- The active agent directory's `settings.json` (default `~/.omp/agent/settings.json`)
+- `<cwd>/.omp/settings.json`
 
 Examples:
 
 ```yaml
-# ~/.mars/agent/config.yml
+# ~/.omp/agent/config.yml
 extensions:
-  - ~/my-exts/safety.ts
-  - ./local/ext-pack
+   - ~/my-exts/safety.ts
+   - ./local/ext-pack
 ```
 
 ```json
 {
-  "extensions": ["./.mars/extensions/my-extra"]
+	"extensions": ["./.omp/extensions/my-extra"]
 }
 ```
 
@@ -116,14 +116,14 @@ Behavior split:
 
 - SDK: when `disableExtensionDiscovery=true`, ambient extension factories are
   excluded, while `additionalExtensionPaths` are still resolved normally
-  (including package directories with `package.json#mars.extensions`).
+  (including package directories with `package.json#omp.extensions`).
 - CLI: `--no-extensions` follows the same explicit-only contract. Explicit
   `-e/--extension` and `--hook` paths still load, and only sibling capability
   roots from explicitly named extension packages remain eligible. Project/user
-  `extensions:` settings and installed Mars extension packages are excluded from
+  `extensions:` settings and installed OMP extension packages are excluded from
   that sibling surface.
 
-This flag governs extension factories and Mars extension-package sibling roots;
+This flag governs extension factories and OMP extension-package sibling roots;
 it is not a whole-process capability-isolation switch. Skills, MCP servers,
 tools, prompts, and rules owned by other discovery subsystems retain their own
 enable/disable controls.
@@ -157,23 +157,32 @@ Example:
 
 ```yaml
 disabledExtensions:
-  - extension-module:foo
+   - extension-module:foo
 ```
 
 An explicitly configured file path bypasses this name filter. Explicit-only
 sessions (`--no-extensions` / `disableExtensionDiscovery`) also omit the settings
 disable list entirely.
 
+`/extensions` lists every module this filter governs — native modules, installed-plugin
+entries, and entries expanded from configured directories (under OMP Extension
+Packages) — and toggles the same ids. Configured file paths have no row because
+the list cannot disable them.
+
 ### Live source changes
 
-In the main session, changes to `extensions` or `disabledExtensions` suspend or
-resume already-loaded, settings-governed sources: their handlers, commands,
-tools, renderers, shortcuts, flags, and file fallbacks stop or resume
-participating. A suspended override of a built-in tool restores the native tool.
-Modules are not unloaded or re-evaluated, and newly enabled modules that were
-not imported at startup require a restart. Inline and caller-preloaded sources
-outside the governed discovery set are left alone. Explicit-only sessions ignore
-these settings changes.
+In the main session, changes to `extensions` or `disabledExtensions`, and a
+change of the session's working directory (`/move`, resuming a session from
+another project), re-scope settings-governed sources. Sources that leave the
+discovered set are suspended: their handlers, commands, tools, renderers,
+shortcuts, flags, and file fallbacks stop participating, and subagents spawned
+afterwards no longer inherit them. Returning sources resume, and newly
+discovered sources are imported and join the live session (their `session_start`
+handlers run then). A suspended override of a built-in tool restores the native
+tool. Modules are never unloaded or re-evaluated. Governed sources include those
+discovered from every directory the session was scoped to. Inline and
+caller-preloaded sources outside the governed discovery set are left alone.
+Explicit-only sessions ignore these settings and directory changes.
 
 ### Disable specific items of other capabilities
 
@@ -186,7 +195,7 @@ or `project`:
 
 ```yaml
 disabledExtensions:
-  - context-file:user:CLAUDE.md
+   - context-file:user:CLAUDE.md
 ```
 
 The id carries no directory and no depth, so a `project` entry disables files of
@@ -214,13 +223,13 @@ It is used directly as a module entry candidate. Explicit `.ts`, `.js`, `.mjs`, 
 
 Resolution order:
 
-1. `package.json` in that directory with a non-empty `mars.extensions` (or legacy `pi.extensions`) array -> use declared entries
+1. `package.json` in that directory with a non-empty `omp.extensions` (or legacy `pi.extensions`) array -> use declared entries
 2. `index.ts`
 3. `index.js`
 4. Otherwise scan one level for extension entries:
    - direct `*.ts` / `*.js`
    - subdir `index.ts` / `index.js`
-   - subdir `package.json` with `mars.extensions` / `omp.extensions` / `pi.extensions`
+   - subdir `package.json` with `omp.extensions` / `pi.extensions`
 
 Rules and constraints:
 
@@ -276,13 +285,16 @@ registration remain sequential in the discovered order.
 
 Each candidate path is loaded via `loadLegacyPiModule()` (`src/extensibility/plugins/legacy-pi-compat.ts`):
 
-- the entry's realpath is resolved, then dynamically imported with a per-load `?mtime` cache-buster. On POSIX the loader uses filesystem-path specifiers, and the same tag propagates through extension-owned relative imports, package `imports` aliases (`#alias/*`), and extension-local dependencies so same-process re-imports pick up graph edits. Windows uses `file://` specifiers, whose query strings Bun currently ignores, so the same reload guarantee does not apply there. Host-resolved rewrites (pi-package specifiers and the TypeBox shim) stay untagged because they point at in-process host code
-- a scoped Bun `onLoad` hook rewrites legacy pi-package specifiers (`@mariozechner/*`, `@earendil-works/*`) and bare `@sinclair/typebox` onto the host-bundled copies before evaluation. Legacy Pi package-root imports resolve through compat shims: catalog symbols that moved to `@marsai-org/catalog/models` (`calculateCost`, `modelsAreEqual`, `getBundledProviders`, plus `getModel`/`getModels` aliases) are re-exported by the legacy pi-ai shim (`src/extensibility/legacy-pi-ai-shim.ts`), and legacy `@marsai-org/coding-agent` imports — including `DefaultResourceLoader` — resolve to the compat loader in `src/extensibility/legacy-pi-coding-agent-shim.ts`
+- the entry's realpath is resolved, then dynamically imported with a per-load `?mtime` cache-buster. The tag is a hash of the entry path followed by the number of times the process has loaded that entry, so a new process that loads unchanged files emits the same rewritten sources and reuses Bun's runtime transpiler cache instead of adding entries on every launch. The loader uses filesystem-path specifiers (on Windows without the extended-length prefix), not `file://` URLs, whose query strings Bun ignores, and the same tag propagates through extension-owned relative imports, package `imports` aliases (`#alias/*`), and extension-local dependencies so same-process re-imports pick up graph edits. Host-resolved rewrites (pi-package specifiers and the TypeBox shim) stay untagged because they point at in-process host code
+- an entry whose path, or realpath, contains `?` is refused before the import, with an error that names the path and says Bun cannot load a module from such a path (`src/extensibility/module-path.ts`): Bun reads the path cut at the `?`, whatever the specifier's form. Paths with `#`, `%`, a space or `'` load and reload. A source module (TypeScript or JavaScript) that the entry imports, whose realpath holds `?` through a link, still loads, because the graph's `onLoad` hooks serve its source; non-source modules (JSON, WASM, assets) are left to Bun's own loaders, where the limit applies. A relative specifier that spells a `?` starts a query, as in any ESM loader. The hooks, custom-commands and share-script loaders make the same check as the entry's
+- a scoped Bun `onLoad` hook rewrites legacy pi-package specifiers (`@mariozechner/*`, `@earendil-works/*`) and bare `@sinclair/typebox` onto the host-bundled copies before evaluation. Legacy Pi package-root imports resolve through compat shims: catalog symbols that moved to `@oh-my-pi/pi-catalog/models` (`calculateCost`, `modelsAreEqual`, `getBundledProviders`, plus `getModel`/`getModels` aliases) are re-exported by the legacy pi-ai shim (`src/extensibility/legacy-pi-ai-shim.ts`), and legacy `@oh-my-pi/pi-coding-agent` imports — including `DefaultResourceLoader` — resolve to the compat loader in `src/extensibility/legacy-pi-coding-agent-shim.ts`
 - graph-owned CommonJS modules use synchronous Bun `onLoad` object modules exposing runtime own-string export keys, including computed and non-enumerable names; `default` remains the complete `module.exports` value. The shared evaluator preserves cycles and `require`/import identity, while required host ESM shims are prepared before synchronous evaluation. No generated facade files or AST named-export reconstruction are needed
 - bundled host modules use Bun's native object loader. Modules exporting `theme` add a thin ESM binding bridge so the existing `theme` import follows host assignments synchronously without replacing the UI's change listener
 - package `imports` and `exports` patterns prefer the longest prefix before `*`, then the longest complete pattern; exact matches take precedence and excluded targets never fall back to broader patterns
 - factory is selected by `getExtensionFactory(module)`: the module itself if it is a function, otherwise `module.default`
 - factory must be a function (`ExtensionFactory`) and may return `void` or a promise; loading awaits it before continuing to the next path
+
+Custom tools (`docs/custom-tools.md`) load through the same function with `reload: false`: the entry and its relative imports are imported without the `?mtime` tag, so each is evaluated once per process and shared between tools and sessions, while host-package rewriting still applies.
 
 If export is not a function, that path fails with a structured error and loading continues.
 
@@ -322,6 +334,15 @@ prepared factories, not extension authority from a saved transcript. Cold
 discovery without prepared factories respects the owner's explicit-only or
 merged roots.
 
+Caller-supplied `CreateAgentSessionOptions.extensions` are recorded in
+`preparedExtensions` under synthetic `<inline-N>` source IDs and rebind only in
+in-process children. `topLevelExtensions` (`@internal`; the interactive CLI's
+Warp event bridge) and the session's own autoresearch and custom-tool factories
+stay with that session. Worker threads re-import only entries whose
+`resolvedPath` is a filesystem path; `<inline-N>` entries arrive without a
+factory, and the main thread logs one warning per inline extension naming its
+ID and factory.
+
 Extension factories still execute host code when rebound; tool restrictions are
 not an extension sandbox. Existing per-module load-failure handling is unchanged.
 
@@ -349,7 +370,7 @@ described in [Extensions](./extensions.md#background-work-ctxsetinterval--ctxset
 ### User-level
 
 ```text
-~/.mars/agent/
+~/.omp/agent/
   config.yml
   extensions/
     guardrails.ts
@@ -361,7 +382,7 @@ described in [Extensions](./extensions.md#background-work-ctxsetinterval--ctxset
 
 ```text
 <repo>/
-  .mars/
+  .omp/
     settings.json
     extensions/
       checks/
@@ -373,26 +394,18 @@ described in [Extensions](./extensions.md#background-work-ctxsetinterval--ctxset
 
 ```json
 {
-  "mars": {
-    "extensions": ["./src/check-a.ts", "./src/check-b.js"]
-  }
+	"omp": {
+		"extensions": ["./src/check-a.ts", "./src/check-b.js"]
+	}
 }
 ```
 
-Legacy manifest keys are still accepted, so existing packages keep loading unchanged:
+Legacy manifest key still accepted:
 
 ```json
 {
-  "omp": {
-    "extensions": ["./index.ts"]
-  }
-}
-```
-
-```json
-{
-  "pi": {
-    "extensions": ["./index.ts"]
-  }
+	"pi": {
+		"extensions": ["./index.ts"]
+	}
 }
 ```

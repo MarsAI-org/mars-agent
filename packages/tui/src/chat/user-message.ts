@@ -1,4 +1,5 @@
-import { applyBackgroundToLine, padding, replaceTabs, visibleWidth } from "../utils";
+import { applyBackgroundToLine, padding, replaceTabs, stripTerminalSequences, visibleWidth } from "../utils";
+import type { AnimationFrame, TranscriptPresentationTarget } from "../chrome/transcript-container";
 import { type Component, Container } from "../tui";
 import { Disclosure } from "../components/disclosure";
 import { Markdown } from "../components/markdown";
@@ -17,13 +18,13 @@ import {
 	skillChipStyle,
 } from "../prompt/composer-attachments";
 import { MODEL_MENTION_TAG_RE } from "../prompt/model-mention-syntax";
-import { expandKeyHint, fileHyperlink } from "../render";
-import { imageReferenceHyperlink } from "../prompt/image-references";
+import { expandKeyHint, fileHyperlink, fileLinkSpan } from "../render";
+import { imageLinksEnabled, imageReferenceHyperlink } from "../prompt/image-references";
 import { highlightMagicKeywords } from "../prompt/magic-keywords";
 import type { ReactionTarget } from "./reaction";
 import { card, md, node, row, span, text } from "../native/describe";
-import { base64ImageNode } from "../native/blobs";
-import { hasTranscriptActions, runTranscriptAction } from "./transcript-actions";
+import { base64ImageNode, openableImageProps } from "../native/blobs";
+import { hasTranscriptActions, runTranscriptAction, runTurnAction, turnHoldEntries } from "./transcript-actions";
 import {
 	type DescribeContext,
 	type NativeChild,
@@ -41,7 +42,7 @@ import { Memo } from "../native/memo";
 // `cursorIsAtPrompt()` permanently true and tags every subsequently painted
 // cell as `.input`. Combined with `cursor-click-to-move = true` (Ghostty's
 // default) that turns every left-click inside the pane into a burst of
-// synthesized arrow keys on mars's pty, slamming the editor caret to column 0
+// synthesized arrow keys on omp's pty, slamming the editor caret to column 0
 // (#8030, #6115).
 //
 // `133;C` is therefore emitted immediately followed by `133;D;0` at the end of
@@ -54,6 +55,19 @@ const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_COMMAND_START = "\x1b]133;C\x07";
 const OSC133_COMMAND_DONE = "\x1b]133;D;0\x07";
 const OSC133_ZONE_CLOSE = OSC133_ZONE_END + OSC133_COMMAND_START + OSC133_COMMAND_DONE;
+
+let promptZonesEnabled = true;
+
+/**
+ * Turn the OSC 133 zone marks on user bubbles on or off; bubbles pick it up on
+ * their next render. The host turns them off while a known OSC 7501 terminal
+ * holds a `working` or `blocked` record: `133;A` starts a shell prompt, which
+ * makes the terminal drop that record. A terminal may announce the drop as a
+ * finished command (#17307), once per repaint of a bubble.
+ */
+export function setPromptZonesEnabled(enabled: boolean): void {
+	promptZonesEnabled = enabled;
+}
 
 /** How a user bubble styles its prose and chips (see {@link userBubbleColor}). */
 export interface UserBubbleOptions {
@@ -124,13 +138,15 @@ export function userBubbleColor(
  * (see {@link ReactionTarget}) drawn right-aligned in the bubble's top padding row;
  * a live-steered message carries a `*` marker left-aligned in the same row.
  */
-export class UserMessageComponent extends Container implements ReactionTarget {
+export class UserMessageComponent extends Container implements ReactionTarget, TranscriptPresentationTarget {
+	#allocation = Number.POSITIVE_INFINITY;
 	// Memoized OSC 133 zone wrapping keyed on the underlying container render
-	// (same source ref ⇒ identical rows ⇒ reuse the wrapped copy). Keeps this
-	// component reference-stable for the transcript's incremental assembly and
-	// never mutates the container's cached array.
+	// (same source ref ⇒ identical rows ⇒ reuse the wrapped copy) and on whether
+	// zones were enabled. Keeps this component reference-stable for the
+	// transcript's incremental assembly and never mutates the container's cached array.
 	#zoneSource: readonly string[] | undefined;
 	#zoneLines: string[] | undefined;
+	#zoneMarked = false;
 	readonly #bgColor: (value: string) => string;
 	readonly #liveSteered: boolean;
 	readonly #synthetic: boolean;
@@ -143,8 +159,9 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 	readonly #tokens: RegExp;
 	#reaction: string | undefined;
 	#native: NativeNode | undefined;
-	/** The terminal's clock {@link #native} was described with. */
+	/** The terminal's clock and the image link policy {@link #native} was described with. */
 	#nativeHour12: boolean | undefined;
+	#nativeLinked = false;
 
 	constructor(text: string, options: UserBubbleOptions = {}) {
 		super();
@@ -177,6 +194,12 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 		this.addChild(markdown);
 	}
 
+	override releaseRenderCaches(): void {
+		this.#zoneSource = undefined;
+		this.#zoneLines = undefined;
+		super.releaseRenderCaches();
+	}
+
 	setReaction(emoji: string): void {
 		if (this.#reaction === emoji) return;
 		this.#reaction = emoji;
@@ -187,44 +210,60 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 	/**
 	 * A head-less user-toned frame with the prompt as markdown under its
 	 * attached images (titled `#N` like their chips, opening the materialized
-	 * file on click): the fill says "you". A quiet toolbar (time, Copy, Rewind) fades in on hover when the
-	 * host handles transcript actions. The live-steering marker and the
+	 * file on click): the fill says "you". A quiet footer like a turn's usage line
+	 * (`⧉ ⏪ · 09:45`: Copy, Rewind, the time sent) fades in at its bottom-left on hover when
+	 * the host handles transcript actions. The live-steering marker and the
 	 * agent's reaction are chips at the bottom-right, so a reaction landing
 	 * later updates the frame in place, even deep in scrollback.
 	 */
 	override describe(cx?: DescribeContext): NativeNode {
 		// The terminal's clock: Bun's own default locale ignores the user's.
 		const hour12 = cx?.hour12;
-		if (this.#native && this.#nativeHour12 === hour12) return this.#native;
+		// Chip marks and thumbnails carry links only under an enabled policy.
+		const linked = imageLinksEnabled();
+		if (this.#native && this.#nativeHour12 === hour12 && this.#nativeLinked === linked) return this.#native;
 		this.#nativeHour12 = hour12;
+		this.#nativeLinked = linked;
 		const children: NativeChild[] = [];
 		if (!this.#synthetic && hasTranscriptActions()) {
-			const tools: NativeChild[] = [];
+			const tools: NativeChild[] = [
+				// `copy-message`, not Tern's local `copy` (that would copy the icon's empty label).
+				node(
+					"icon",
+					{
+						name: "copy",
+						role: "omp.user.tool",
+						title: "Copy message",
+						aria: "Copy message",
+						actions: { click: "copy-message" },
+					},
+					undefined,
+					"copy",
+				),
+				node(
+					"icon",
+					{
+						name: "rewind",
+						role: "omp.user.tool",
+						title: "Rewind the conversation to an earlier message",
+						aria: "Rewind",
+						actions: { click: "rewind" },
+					},
+					undefined,
+					"rewind",
+				),
+			];
 			if (this.#timestamp !== undefined) {
 				const at = new Date(this.#timestamp);
 				tools.push(
+					node("text", { text: "·" }, undefined, "dot"),
 					text([span(at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12 }), "dim mono")], {
 						role: "omp.user.time",
 						title: at.toLocaleString([], { hour12 }),
 					}),
 				);
 			}
-			tools.push(
-				// `copy-message`, not Tern's local `copy` (that would copy the label).
-				text("Copy", {
-					role: "omp.user.tool",
-					actions: { click: "copy-message" },
-					title: "Copy message",
-					key: "copy",
-				}),
-				text("Rewind", {
-					role: "omp.user.tool",
-					actions: { click: "rewind" },
-					title: "Rewind the conversation to an earlier message",
-					key: "rewind",
-				}),
-			);
-			children.push(node("row", { gap: "xs", role: "omp.user.tools" }, tools, "tools"));
+			children.push(node("row", { gap: "xs", align: "center", role: "omp.user.tools" }, tools, "tools"));
 		}
 		// Videos keep their chip only: the native image node decodes stills.
 		const thumbs: NativeNode[] = [];
@@ -232,16 +271,14 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 			this.#images.forEach((image, i) => {
 				if (!image.mimeType.startsWith("image/")) return;
 				const label = `#${i + 1}`;
-				const link = this.#imageLinks?.[i];
-				// A click zooms the image in the terminal; the file opens from its context menu.
-				const open = link ? { href: link, actions: { menu: ["open"] } } : {};
+				const open = openableImageProps(linked ? this.#imageLinks?.[i] : undefined);
 				thumbs.push(base64ImageNode(image.data, image.mimeType, { alt: label, title: label, ...open }, label));
 			});
 		}
 		if (thumbs.length > 0) {
 			children.push(row(thumbs, { gap: "sm", wrap: true, align: "start", role: "omp.user.images" }));
 		}
-		const marks = this.#synthetic ? [] : tokenMarks(this.#text, this.#tokens);
+		const marks = this.#synthetic ? [] : tokenMarks(this.#text, this.#tokens, this.#imageLinks);
 		children.push(md(this.#text, marks.length > 0 ? { marks } : undefined));
 		const badges: NativeChild[] = [];
 		if (this.#liveSteered) {
@@ -256,36 +293,76 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 		if (this.#reaction !== undefined) badges.push(node("badge", { text: this.#reaction, role: "omp.reaction" }));
 		if (badges.length > 0)
 			children.push(node("row", { gap: "xs", justify: "end", role: "omp.user.badges" }, badges, "badges"));
+		// A phone's long press lists the turn's actions (a desktop keeps the hover toolbar): they need the
+		// prompt's timestamp to find its entry.
+		const hold =
+			!this.#synthetic && hasTranscriptActions() && this.#timestamp !== undefined
+				? {
+						actions: {
+							hold: turnHoldEntries("user", { id: "copy-message", label: "Copy message", icon: "copy" }),
+						},
+					}
+				: {};
 		this.#native = card(
-			{ role: this.#synthetic ? "omp.user.synthetic" : "omp.user", tone: this.#synthetic ? "muted" : "user" },
+			{
+				role: this.#synthetic ? "omp.user.synthetic" : "omp.user",
+				tone: this.#synthetic ? "muted" : "user",
+				...hold,
+			},
 			children,
 		);
 		return this.#native;
 	}
 
-	/** Hover toolbar clicks: mars's own copy and rewind commands. */
+	/** Hover toolbar and hold-menu choices: omp's own copy, rewind, edit, retry and fork commands. */
 	handleNativeEvent(event: NativeUiEvent): void {
 		if (event.type !== "action") return;
 		if (event.act === "copy-message") runTranscriptAction({ act: "copy", text: this.#text });
 		else if (event.act === "rewind") runTranscriptAction({ act: "rewind" });
+		else if (this.#timestamp !== undefined) runTurnAction(event.act, { role: "user", at: this.#timestamp });
 	}
 
 	/**
-	 * The top padding row: the prompt mark left-aligned, the live-steering marker
-	 * beside it, and the reaction badge right-aligned — all inside the horizontal
-	 * padding.
-	 *
-	 * The prompt mark is what makes a submitted prompt read as *yours*: without
-	 * it the bubble is an anonymous filled block, and the composer's own `❯`
-	 * gutter is the only thing in the session that names the speaker.
+	 * The top padding row: the live-steering marker left-aligned and the reaction
+	 * badge right-aligned, both inside the horizontal padding.
 	 */
 	#badgeRow(width: number): string {
-		const prompt = this.#synthetic ? "" : `${theme.fg("accent", theme.symbol("user.prompt"))} `;
 		const marker = this.#liveSteered ? theme.fg("accent", "*") : "";
 		const emoji = this.#reaction ?? "";
-		const lead = `${prompt}${marker}`;
-		const gap = Math.max(0, width - 2 - visibleWidth(lead) - visibleWidth(emoji));
-		return applyBackgroundToLine(` ${lead}${padding(gap)}${emoji}`, width, this.#bgColor);
+		const gap = Math.max(0, width - 2 - visibleWidth(marker) - visibleWidth(emoji));
+		return applyBackgroundToLine(` ${marker}${padding(gap)}${emoji}`, width, this.#bgColor);
+	}
+
+	/** Apply the transcript allocator's current viewport reservation. */
+	setTranscriptAllocation(rows: number, _frame?: AnimationFrame): void {
+		this.#allocation = Math.max(0, Math.trunc(rows));
+	}
+
+	isTranscriptBlockFinalized(): boolean {
+		return true;
+	}
+
+	/**
+	 * Single-row emergency representation for the overflow transcript layout:
+	 * renders the first content line instead of the blank top padding row, and
+	 * omits OSC 133 shell integration markers so moving live blocks across the
+	 * viewport does not leave stale prompt marks on lines it no longer occupies.
+	 */
+	renderTranscriptBlockEmergencyRow(width: number): string | undefined {
+		return this.#selectEmergencyRow(super.render(width));
+	}
+
+	#selectEmergencyRow(lines: readonly string[]): string | undefined {
+		if (lines.length === 0) return undefined;
+		if (lines.length >= 3) {
+			for (let i = 1; i < lines.length - 1; i++) {
+				if (stripTerminalSequences(lines[i]!).trim().length > 0) {
+					return lines[i];
+				}
+			}
+			return lines[1];
+		}
+		return lines[0];
 	}
 
 	override render(width: number): readonly string[] {
@@ -293,17 +370,22 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 		if (lines.length === 0) {
 			return lines;
 		}
-		if (this.#zoneSource === lines && this.#zoneLines !== undefined) {
+		if (this.#allocation === 1) {
+			const emergency = this.#selectEmergencyRow(lines);
+			if (emergency !== undefined) return [emergency];
+		}
+		if (this.#zoneSource === lines && this.#zoneLines !== undefined && this.#zoneMarked === promptZonesEnabled) {
 			return this.#zoneLines;
 		}
 		const wrapped = lines.slice();
-		// Always repaint the top row: it carries the prompt mark, not only the
-		// optional badges.
-		wrapped[0] = this.#badgeRow(width);
-		wrapped[0] = OSC133_ZONE_START + wrapped[0];
-		wrapped[wrapped.length - 1] = wrapped[wrapped.length - 1] + OSC133_ZONE_CLOSE;
+		if (this.#reaction !== undefined || this.#liveSteered) wrapped[0] = this.#badgeRow(width);
+		if (promptZonesEnabled) {
+			wrapped[0] = OSC133_ZONE_START + wrapped[0];
+			wrapped[wrapped.length - 1] = wrapped[wrapped.length - 1] + OSC133_ZONE_CLOSE;
+		}
 		this.#zoneSource = lines;
 		this.#zoneLines = wrapped;
+		this.#zoneMarked = promptZonesEnabled;
 		return wrapped;
 	}
 }
@@ -311,13 +393,13 @@ export class UserMessageComponent extends Container implements ReactionTarget {
 /**
  * The composer tokens in `text` as `md` marks, styled as the composer
  * decorates them (`CustomEditor.describeDecorations`), so a sent prompt keeps
- * its chips highlighted.
+ * its chips highlighted. Image and video chips link to their file, as in text mode.
  */
-function tokenMarks(text: string, tokens: RegExp): TspSpan[] {
+function tokenMarks(text: string, tokens: RegExp, imageLinks: readonly (string | undefined)[] | undefined): TspSpan[] {
 	// One mark per distinct token: Tern styles every occurrence of its text.
-	const styles = new Map<string, string>();
+	const marks = new Map<string, TspSpan>();
 	const mark = (s: string) => (label: string) => {
-		styles.set(label, s);
+		marks.set(label, { t: label, s });
 		return "";
 	};
 	renderPlaceholders(
@@ -326,11 +408,16 @@ function tokenMarks(text: string, tokens: RegExp): TspSpan[] {
 			renderText: () => "",
 			renderSkill: mark("customMessageLabel strong"),
 			renderMention: mark("statusLineModel strong"),
-			renderReference: mark("accent strong"),
+			renderReference: (label, kind, index) => {
+				const s = "accent strong";
+				const link = kind === "image" || kind === "video" ? imageLinks?.[index - 1] : undefined;
+				marks.set(label, link ? fileLinkSpan(link, label, s) : { t: label, s });
+				return "";
+			},
 		},
 		tokens,
 	);
-	return [...styles].map(([t, s]) => ({ t, s }));
+	return [...marks.values()];
 }
 
 /**
@@ -344,6 +431,10 @@ class SyntheticSummary implements Component {
 
 	constructor(summary: string) {
 		this.#summary = summary;
+	}
+
+	releaseRenderCaches(): void {
+		this.#cache = undefined;
 	}
 
 	invalidate(): void {
@@ -432,6 +523,10 @@ export class CollapsedSyntheticMessageComponent implements Component {
 
 	invalidate(): void {
 		this.#disclosure.invalidate();
+	}
+
+	releaseRenderCaches(): void {
+		this.#disclosure.releaseRenderCaches();
 	}
 
 	dispose(): void {

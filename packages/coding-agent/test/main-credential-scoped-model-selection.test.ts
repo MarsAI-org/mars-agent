@@ -17,6 +17,7 @@ import type { ModelSpec } from "@marsai-org/catalog/types";
 import { COPILOT_API_HEADERS } from "@marsai-org/catalog/wire/github-copilot";
 import { parseArgs } from "@marsai-org/coding-agent/cli/args";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
+import { clearOmpExtensionCliRoots } from "@marsai-org/coding-agent/discovery/omp-extension-roots";
 import { runRootCommand } from "@marsai-org/coding-agent/main";
 import type { CreateAgentSessionOptions } from "@marsai-org/coding-agent/sdk";
 import { AuthStorage } from "@marsai-org/coding-agent/session/auth-storage";
@@ -26,13 +27,16 @@ const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 let agentDirRoot: string | undefined;
 
 beforeEach(async () => {
-	agentDirRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-14075-agent-dir-"));
+	agentDirRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-14075-agent-dir-"));
 	const agentDir = path.join(agentDirRoot, "agent");
 	await fsp.mkdir(agentDir);
 	setAgentDir(agentDir);
 });
 
 afterEach(async () => {
+	// `runRootCommand` registers the CLI's extension roots (`--no-extensions` → explicit-only) process-wide.
+	clearOmpExtensionCliRoots();
+
 	if (originalAgentDir === undefined) {
 		delete process.env.PI_CODING_AGENT_DIR;
 	} else {

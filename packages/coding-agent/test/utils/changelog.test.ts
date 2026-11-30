@@ -10,7 +10,6 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { scaledTimeout } from "../test-timeout";
 import { Buffer } from "node:buffer";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -40,14 +39,6 @@ import {
 import { cfgStartupChangelogMode } from "@marsai-org/coding-agent/modes/settings";
 
 const CURRENT_VERSION = "2.0.0";
-const repoRoot = path.resolve(import.meta.dir, "..", "..", "..", "..");
-const cliEntry = path.join(repoRoot, "packages", "coding-agent", "src", "cli.ts");
-const packageDir = path.join(repoRoot, "packages", "coding-agent");
-const hasPtyHarness =
-	process.platform === "linux" &&
-	(await Bun.file("/usr/bin/script").exists()) &&
-	(await Bun.file("/usr/bin/timeout").exists());
-
 function release(major: number, minor: number, patch: number, body: string): ChangelogEntry {
 	const heading = `## [${major}.${minor}.${patch}] - 2026-07-11`;
 	const content = `${heading}\n\n${body.trimEnd()}`;
@@ -110,7 +101,7 @@ describe("parseChangelogView", () => {
 });
 
 async function withTempAgentDir<T>(callback: (agentDir: string) => Promise<T>): Promise<T> {
-	const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-changelog-marker-"));
+	const agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-changelog-marker-"));
 	try {
 		const result = await callback(agentDir);
 		return result;
@@ -261,6 +252,7 @@ describe("parseChangelog", () => {
 	test("reads current source release data and filters versions newer than the previous release", async () => {
 		const entries = await parseChangelog(undefined);
 		const latest = entries[0];
+		const previous = entries[1];
 
 		// A release with no user-facing coding-agent changes gets no changelog
 		// section (scripts/release.ts skips empty [Unreleased]), so the newest
@@ -269,10 +261,10 @@ describe("parseChangelog", () => {
 		const latestVersion = `${latest?.major}.${latest?.minor}.${latest?.patch}`;
 		expect(latest?.content).toContain(`## [${latestVersion}]`);
 		expect(getNewEntries(entries, VERSION)).toEqual([]);
+		expect(previous).toBeDefined();
 
-		// Mars starts its own changelog at 0.1.0, so an older release section may
-		// not exist yet. An older marker must still surface every entry.
-		expect(getNewEntries(entries, "0.0.0")).toEqual(entries);
+		const previousVersion = `${previous?.major}.${previous?.minor}.${previous?.patch}`;
+		expect(getNewEntries(entries, previousVersion)).toEqual([latest]);
 	});
 });
 
@@ -285,7 +277,7 @@ describe("renderChangelogEntries", () => {
 			release(1, 0, 0, `### Added\n\n- First ${largeBody}\nEND-FIRST`),
 		]);
 
-		expect(rendered.markdown.match(/## \[(\d+\.\d+\.\d+)\]/)?.[1]).toBe("1.0.0");
+		expect(rendered.markdown.match(/## \[(\d+\.\d+\.\d+)\]/)?.[1]).toBe("3.0.0");
 		expect(rendered.truncated).toBe(false);
 		expect(rendered.markdown).toContain("END-FIRST");
 		expect(rendered.markdown).toContain("END-SECOND");
@@ -314,6 +306,7 @@ describe("last changelog marker", () => {
 			const upgradeDisplay = await resolveStartupChangelogForDisplay({
 				mode: "hidden",
 				currentVersion: CURRENT_VERSION,
+				lastVersion: "1.0.0",
 				agentDir,
 			});
 
@@ -324,6 +317,7 @@ describe("last changelog marker", () => {
 			const downgradeDisplay = await resolveStartupChangelogForDisplay({
 				mode: "hidden",
 				currentVersion: CURRENT_VERSION,
+				lastVersion: "3.0.0",
 				agentDir,
 			});
 
@@ -334,7 +328,6 @@ describe("last changelog marker", () => {
 
 	test("summary mode keeps the last unseen release of a changelog that ends in a newline", async () => {
 		await withTempAgentDir(async agentDir => {
-			await writeLastChangelogVersion("1.0.0", agentDir);
 			const changelogPath = path.join(agentDir, "CHANGELOG.md");
 			const history = [release(2, 0, 0, "### Added\n\n- Newest."), release(1, 5, 0, "### Fixed\n\n- Last section.")];
 			await Bun.write(changelogPath, `# Changelog\n\n${history.map(entry => entry.content).join("\n\n")}\n`);
@@ -342,6 +335,7 @@ describe("last changelog marker", () => {
 			const selection = await resolveStartupChangelogForDisplay({
 				mode: "summary",
 				currentVersion: CURRENT_VERSION,
+				lastVersion: "1.0.0",
 				changelogPath,
 				agentDir,
 			});
@@ -351,80 +345,4 @@ describe("last changelog marker", () => {
 			expect(selection?.markdown).toContain("- Last section.");
 		});
 	});
-});
-
-describe.skipIf(!hasPtyHarness)("interactive startup changelog PTY smoke", () => {
-	/**
-	 * Run the real CLI under a PTY for a bounded window and capture what it
-	 * painted. The startup screen animates continuously, so raw byte counts are
-	 * dominated by repaints and vary run to run; callers must compare the
-	 * changelog's contribution between two runs, never an absolute ceiling.
-	 */
-	async function runStartupPty(
-		configYaml: string,
-	): Promise<{ output: string; stderr: string; exitCode: number; lastVersion: string | undefined }> {
-		return withTempAgentDir(async agentDir => {
-			const root = await fs.mkdtemp(path.join(os.tmpdir(), "mars-changelog-pty-"));
-			try {
-				await fs.mkdir(path.join(root, "xdg-config"), { recursive: true });
-				await fs.mkdir(path.join(root, "xdg-state"), { recursive: true });
-				await fs.mkdir(path.join(root, "xdg-data"), { recursive: true });
-				await Bun.write(path.join(agentDir, "config.yml"), configYaml);
-				const proc = Bun.spawn(
-					["timeout", "6s", "script", "-q", "-c", `bun ${JSON.stringify(cliEntry)}`, "/dev/null"],
-					{
-						cwd: repoRoot,
-						stdout: "pipe",
-						stderr: "pipe",
-						env: {
-							...process.env,
-							HOME: root,
-							XDG_CONFIG_HOME: path.join(root, "xdg-config"),
-							XDG_STATE_HOME: path.join(root, "xdg-state"),
-							XDG_DATA_HOME: path.join(root, "xdg-data"),
-							PI_CODING_AGENT_DIR: agentDir,
-							PI_PACKAGE_DIR: packageDir,
-							PI_NO_TITLE: "1",
-							NO_COLOR: "1",
-							TERM: "xterm-256color",
-						},
-					},
-				);
-				const [stdout, stderr, exitCode] = await Promise.all([
-					new Response(proc.stdout).arrayBuffer(),
-					new Response(proc.stderr).text(),
-					proc.exited,
-				]);
-				const output = Buffer.from(stdout).toString("utf8");
-				const lastVersion = await readLastChangelogVersion(agentDir);
-				return { output, stderr, exitCode, lastVersion };
-			} finally {
-				await removeWithRetries(root);
-			}
-		});
-	}
-
-	test(
-		"does not dump packaged changelog history on first install with uncollapsed notes",
-		async () => {
-			// Control: first install with startup notes hidden shows no changelog.
-			const hidden = await runStartupPty("setupVersion: 1\nstartup:\n  changelogMode: hidden\n");
-			// Expanded: first install with uncollapsed notes must add nothing like
-			// the changelog to the screen — a regression that dumped it would add
-			// the whole file, dwarfing the animation noise the control run carries.
-			const expanded = await runStartupPty("setupVersion: 1\ncollapseChangelog: false\n");
-
-			expect(expanded.exitCode).toBe(124);
-			expect(expanded.output).not.toContain("## [");
-			expect(expanded.output).not.toContain(STARTUP_CHANGELOG_FULL_HINT);
-			expect(expanded.stderr).not.toContain("Cannot find module");
-			expect(expanded.lastVersion).toBe(VERSION);
-			// The changelog's own bounded budget, not an absolute PTY ceiling — the
-			// animated startup repaints far more bytes than the changelog ever could.
-			expect(Buffer.byteLength(expanded.output)).toBeLessThan(
-				Buffer.byteLength(hidden.output) + STARTUP_CHANGELOG_MAX_BYTES,
-			);
-		},
-		scaledTimeout(20000),
-	);
 });

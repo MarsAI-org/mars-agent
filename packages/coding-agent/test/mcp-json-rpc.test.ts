@@ -2,7 +2,7 @@ import type { BodyInit } from "bun";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { FetchImpl } from "@marsai-org/ai";
 import { fetchExaTools } from "@marsai-org/coding-agent/exa/mcp-client";
-import { callMCP, redactUrlForLog } from "@marsai-org/coding-agent/mcp/json-rpc";
+import { callMCP } from "@marsai-org/coding-agent/mcp/json-rpc";
 import { isRecord } from "@marsai-org/utils";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 
@@ -32,19 +32,6 @@ function mockMcpFetch(createResponse: (request: PostedJsonRpcRequest) => Respons
 function sseResponse(data: BodyInit | null): Response {
 	return new Response(data, { headers: { "Content-Type": "text/event-stream" } });
 }
-
-describe("redactUrlForLog", () => {
-	it("redacts credential-bearing query params but keeps the rest", () => {
-		const redacted = redactUrlForLog("https://mcp.exa.ai/mcp?exaApiKey=sk-secret-123&foo=bar");
-		expect(redacted).not.toContain("sk-secret-123");
-		expect(redacted).toContain("foo=bar");
-		expect(redacted).toContain("https://mcp.exa.ai/mcp");
-	});
-
-	it("drops the query string entirely for unparseable URLs", () => {
-		expect(redactUrlForLog("not a url?apiKey=zzz")).toBe("not a url");
-	});
-});
 
 describe("callMCP", () => {
 	afterEach(() => {
@@ -170,14 +157,14 @@ describe("callMCP", () => {
 			"http://127.0.0.1:1/mcp",
 			"tools/call",
 			{ name: "web_search" },
-			{ fetch: fetchMock, headers: { "User-Agent": "mars/test" }, signal },
+			{ fetch: fetchMock, headers: { "User-Agent": "omp/test" }, signal },
 		);
 
 		expect(capturedUrl).toBe("http://127.0.0.1:1/mcp");
 		expect(capturedRequest?.headers).toEqual({
 			"Content-Type": "application/json",
 			Accept: "application/json, text/event-stream",
-			"User-Agent": "mars/test",
+			"User-Agent": "omp/test",
 		});
 		expect(capturedRequest?.signal).toBe(signal);
 		expect(response.result).toEqual({ ok: true });

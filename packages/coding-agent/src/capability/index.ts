@@ -47,37 +47,6 @@ let unboundEnabledProviders = new Set<string>();
 const cfgDisabledProviderSet = cfgDisabledProviders.map(ids => new Set(ids));
 const cfgEnabledProviderSet = cfgEnabledProviders.map(ids => new Set(ids));
 
-/**
- * Canonical provider id -> ids still accepted from persisted user config.
- *
- * Renaming a provider must not silently re-enable a surface the user disabled
- * under its old name, so every switch lookup consults the aliases too.
- */
-const PROVIDER_ID_ALIASES: Record<string, readonly string[]> = {
-	"mars-plugins": ["omp-plugins"],
-};
-
-/**
- * The provider id plus every id in its alias group, in both directions: a
- * caller may name either the canonical id or a legacy one.
- */
-function providerIdsFor(providerId: string): readonly string[] {
-	for (const [canonical, aliases] of Object.entries(PROVIDER_ID_ALIASES)) {
-		if (canonical === providerId || aliases.includes(providerId)) {
-			return [canonical, ...aliases];
-		}
-	}
-	return [providerId];
-}
-
-/** Whether `set` contains `providerId` or one of its accepted legacy ids. */
-function providerSetHas(set: ReadonlySet<string>, providerId: string): boolean {
-	for (const id of providerIdsFor(providerId)) {
-		if (set.has(id)) return true;
-	}
-	return false;
-}
-
 /** Foreign tools whose user-level (~/...) configs are opt-in */
 const FOREIGN_USER_PROVIDERS: Record<string, true> = {
 	cursor: true,
@@ -93,9 +62,65 @@ const FOREIGN_USER_PROVIDERS: Record<string, true> = {
 /** Outstanding {@link initializeWithSettings} holds, oldest first; the newest one is bound. */
 const settingsHolds: { settings: Settings }[] = [];
 
-/** Settings instance provider switches are read from and persisted to (the newest hold), if any. */
-function boundSettings(): Settings | undefined {
-	return settingsHolds.at(-1)?.settings;
+/** Worker thread: the main thread's bound settings (mirrored), in effect below this thread's own holds. */
+let inheritedBoundSettings: Settings | undefined;
+
+/** Observers of binding and unbound-switch changes ({@link onProviderSwitchesChange}). */
+const switchListeners = new Set<() => void>();
+
+/** Provider switches a worker thread inherits from the main thread ({@link providerSwitches}). */
+export interface ProviderSwitches {
+	/** Settings the newest hold bound; the live switches come from its `enabledProviders`/`disabledProviders`. */
+	readonly bound: Settings | null;
+	/** Switches in effect while nothing is bound. */
+	readonly unboundDisabled: readonly string[];
+	readonly unboundEnabled: readonly string[];
+}
+
+/** Current binding and unbound switches, for handing to a worker thread. */
+export function providerSwitches(): ProviderSwitches {
+	return {
+		bound: boundSettings() ?? null,
+		unboundDisabled: [...unboundDisabledProviders],
+		unboundEnabled: [...unboundEnabledProviders],
+	};
+}
+
+/** Calls `listener` after the binding or the unbound switches change; returns the unsubscribe. */
+export function onProviderSwitchesChange(listener: () => void): () => void {
+	switchListeners.add(listener);
+	return () => {
+		switchListeners.delete(listener);
+	};
+}
+
+/**
+ * Worker bootstrap only: adopt the main thread's switches. `bound` (a settings mirror) applies
+ * whenever this thread holds no binding of its own; the unbound switches replace this thread's.
+ */
+export function installProviderSwitches(switches: ProviderSwitches): void {
+	inheritedBoundSettings = switches.bound ?? undefined;
+	unboundDisabledProviders = new Set(switches.unboundDisabled);
+	unboundEnabledProviders = new Set(switches.unboundEnabled);
+}
+
+function notifySwitchListeners(): void {
+	for (const listener of Array.from(switchListeners)) {
+		try {
+			listener();
+		} catch (error) {
+			logger.warn("Capability: provider-switch listener failed", { error: String(error) });
+		}
+	}
+}
+
+/**
+ * Settings instance the newest {@link initializeWithSettings} hold bound.
+ * Unset when nothing is bound; callers must not fall back to the process
+ * singleton or tests pick up the developer's config.
+ */
+export function boundSettings(): Settings | undefined {
+	return settingsHolds.at(-1)?.settings ?? inheritedBoundSettings;
 }
 
 /** Disabled provider IDs in effect: the bound settings' live value, else the unbound set. */
@@ -221,7 +246,9 @@ async function loadImpl<T>(
 			}
 
 			const extensionId = capability.toExtensionId?.(itemWithSource);
-			const isDisabled = extensionId !== undefined && disabledExtensionIds.has(extensionId);
+			const isDisabled =
+				(extensionId !== undefined && disabledExtensionIds.has(extensionId)) ||
+				(options.includeDisabled === true && options.isSourceDisabled?.(itemWithSource._source) === true);
 			if (isDisabled && !options.includeDisabled) {
 				continue;
 			}
@@ -331,16 +358,18 @@ async function loadImpl<T>(
  * Filter providers based on options and disabled state.
  */
 function filterProviders<T>(capability: Capability<T>, options: LoadOptions<T>): Provider<T>[] {
-	const disabled = disabledProviders();
-	let providers = (capability.providers as Provider<T>[]).filter(p => !providerSetHas(disabled, p.id));
+	const disabled = options.includeDisabledProviders ? null : disabledProviders();
+	let providers = disabled
+		? (capability.providers as Provider<T>[]).filter(p => !disabled.has(p.id))
+		: (capability.providers as Provider<T>[]);
 
 	if (options.providers) {
 		const allowed = new Set(options.providers);
-		providers = providers.filter(p => providerIdsFor(p.id).some(id => allowed.has(id)));
+		providers = providers.filter(p => allowed.has(p.id));
 	}
 	if (options.excludeProviders) {
 		const excluded = new Set(options.excludeProviders);
-		providers = providers.filter(p => !providerIdsFor(p.id).some(id => excluded.has(id)));
+		providers = providers.filter(p => !excluded.has(p.id));
 	}
 
 	return providers;
@@ -382,7 +411,7 @@ export function isForeignUserProvider(providerId: string): boolean {
 
 /**
  * Check whether a user-level (~/...) config source is enabled.
- * Native (.mars) and .agents directories are enabled by default.
+ * Native (.omp) and .agents directories are enabled by default.
  * Foreign tool directories (~/.cursor, ~/.codex, ~/.claude, etc.) are opt-in
  * via `enabledProviders`. Project-level (cwd) config is unaffected; see
  * {@link isProviderEnabled} for the whole-provider switch.
@@ -420,9 +449,12 @@ export function disableUserSource(providerId: string): void {
 export function initializeWithSettings(activeSettings: Settings): () => void {
 	const hold = { settings: activeSettings };
 	settingsHolds.push(hold);
+	notifySwitchListeners();
 	return () => {
 		const index = settingsHolds.indexOf(hold);
-		if (index !== -1) settingsHolds.splice(index, 1);
+		if (index === -1) return;
+		settingsHolds.splice(index, 1);
+		notifySwitchListeners();
 	};
 }
 
@@ -437,10 +469,7 @@ export function disableProvider(providerId: string): void {
  * Enable a previously disabled provider.
  */
 export function enableProvider(providerId: string): void {
-	// Clear the legacy ids too, so enabling a renamed provider also lifts a
-	// switch the user persisted under its old name.
-	const ids = new Set(providerIdsFor(providerId));
-	setDisabledProviders([...disabledProviders()].filter(id => !ids.has(id)));
+	setDisabledProviders([...disabledProviders()].filter(id => id !== providerId));
 }
 
 /**
@@ -449,7 +478,7 @@ export function enableProvider(providerId: string): void {
  * {@link isUserSourceEnabled}.
  */
 export function isProviderEnabled(providerId: string): boolean {
-	return !providerSetHas(disabledProviders(), providerId);
+	return !disabledProviders().has(providerId);
 }
 
 /**
@@ -464,8 +493,12 @@ export function getDisabledProviders(): string[] {
  */
 export function setDisabledProviders(providerIds: string[]): void {
 	const settings = boundSettings();
-	if (settings) cfgDisabledProviders.set(settings, [...new Set(providerIds)]);
-	else unboundDisabledProviders = new Set(providerIds);
+	if (settings) {
+		cfgDisabledProviders.set(settings, [...new Set(providerIds)]);
+		return;
+	}
+	unboundDisabledProviders = new Set(providerIds);
+	notifySwitchListeners();
 }
 
 /**
@@ -480,8 +513,12 @@ export function getEnabledProviders(): string[] {
  */
 export function setEnabledProviders(providerIds: string[]): void {
 	const settings = boundSettings();
-	if (settings) cfgEnabledProviders.set(settings, [...new Set(providerIds)]);
-	else unboundEnabledProviders = new Set(providerIds);
+	if (settings) {
+		cfgEnabledProviders.set(settings, [...new Set(providerIds)]);
+		return;
+	}
+	unboundEnabledProviders = new Set(providerIds);
+	notifySwitchListeners();
 }
 
 // =============================================================================
@@ -556,7 +593,7 @@ export function getProviderInfo(providerId: string): ProviderInfo | undefined {
 		description: meta.description,
 		priority,
 		capabilities: Array.from(caps),
-		enabled: !providerSetHas(disabledProviders(), providerId),
+		enabled: !disabledProviders().has(providerId),
 	};
 }
 
@@ -595,8 +632,10 @@ export function reset(): void {
  */
 export function resetCapabilityForTests(): void {
 	settingsHolds.length = 0;
+	inheritedBoundSettings = undefined;
 	unboundDisabledProviders = new Set();
 	unboundEnabledProviders = new Set();
+	notifySwitchListeners();
 	clearFsCache();
 }
 

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolContext } from "@marsai-org/agent-core";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
-import type { EvalPreludeDefinition } from "@marsai-org/coding-agent/eval";
+import type { HostEvalPreludeDefinition } from "@marsai-org/coding-agent/eval";
 import { type ApprovalOutcome, createRatchetPrelude } from "@marsai-org/coding-agent/ratchet/prelude-definition";
 import type { ApprovalStatus, GateResult, RatchetState } from "@marsai-org/coding-agent/ratchet/ratchet";
 import type { ToolSession } from "@marsai-org/coding-agent/tools";
@@ -18,7 +18,7 @@ type Status = RatchetState & { approval_status: ApprovalStatus };
 type Row = Record<string, unknown>;
 
 interface Harness {
-	prelude: EvalPreludeDefinition;
+	prelude: HostEvalPreludeDefinition;
 	call<T>(params: Record<string, unknown>, answer?: Answer): Promise<T>;
 	approve(stage: string, answer?: Answer): Promise<ApprovalOutcome>;
 	gate(variant: string, change?: string): Promise<GateResult>;
@@ -30,7 +30,7 @@ interface Harness {
 let root: string;
 
 beforeEach(async () => {
-	root = await fs.mkdtemp(path.join(os.tmpdir(), "mars-ratchet-"));
+	root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-ratchet-"));
 	await Bun.write(path.join(root, "eval/cases.jsonl"), CASES.map(id => JSON.stringify({ id })).join("\n"));
 	await Bun.write(path.join(root, "eval/run.ts"), "// runner\n");
 	await Bun.write(path.join(root, "src/prompt.md"), "route emails\n");

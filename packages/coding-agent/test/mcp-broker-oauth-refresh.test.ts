@@ -1,7 +1,7 @@
 /**
  * End-to-end regression for broker-backed MCP OAuth refresh (issue #8933).
  *
- * Topology mirrors `mars auth-broker serve` fronting a sandboxed client:
+ * Topology mirrors `omp auth-broker serve` fronting a sandboxed client:
  *   client (RemoteAuthCredentialStore) → broker (SqliteAuthCredentialStore
  *   + refreshBrokerOAuthCredential override) → MCP token endpoint.
  *
@@ -15,7 +15,7 @@
  * token has expired can rotate through the broker repeatedly while the client
  * receives freshly minted Bearer tokens.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,7 +26,7 @@ import {
 	RemoteAuthCredentialStore,
 	startAuthBroker,
 } from "@marsai-org/ai/auth-broker";
-import { createBrokerAuthStorage } from "@marsai-org/coding-agent/cli/auth-broker-cli";
+import { createBrokerAuthStorage, refreshBrokerOAuthCredential } from "@marsai-org/coding-agent/cli/auth-broker-cli";
 import { MCPManager } from "@marsai-org/coding-agent/mcp/manager";
 import { mcpOAuthCredentialId } from "@marsai-org/coding-agent/mcp/oauth-flow";
 import type { MCPServerConfig } from "@marsai-org/coding-agent/mcp/types";
@@ -56,7 +56,7 @@ describe("broker-backed MCP OAuth refresh", () => {
 	let manager: MCPManager | undefined;
 
 	beforeEach(async () => {
-		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-broker-mcp-refresh-"));
+		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-broker-mcp-refresh-"));
 		tokenRequests = [];
 		const server = Bun.serve({
 			port: 0,
@@ -141,5 +141,31 @@ describe("broker-backed MCP OAuth refresh", () => {
 		await brokerClient!.refreshCredential(brokerCredentialId);
 		expect(tokenRequests).toHaveLength(2);
 		expect(tokenRequests[1].get("refresh_token")).toBe("rotated-refresh-1");
+	});
+});
+
+describe("broker provider refresh", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	test("hands the refresh signal to the provider's token request", async () => {
+		let tokenSignal: AbortSignal | undefined;
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			Object.assign(
+				async (_input: string | URL | Request, init?: RequestInit | BunFetchRequestInit) => {
+					tokenSignal = init?.signal ?? undefined;
+					return new Response("unavailable", { status: 503 });
+				},
+				{ preconnect: globalThis.fetch.preconnect },
+			),
+		);
+		const controller = new AbortController();
+		await refreshBrokerOAuthCredential(
+			"cursor",
+			{ type: "oauth", access: "a", refresh: "r", expires: 0, email: "dev@example.test" },
+			controller.signal,
+		).catch(() => {});
+		expect(tokenSignal).toBe(controller.signal);
 	});
 });

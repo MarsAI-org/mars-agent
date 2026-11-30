@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { generateThemeVars } from "@marsai-org/coding-agent/export/html";
-import { defaultThemes } from "@marsai-org/tui/theme/defaults";
 import { createTheme, getBuiltinThemes } from "@marsai-org/tui/theme/loader";
 import { validateThemeJson } from "@marsai-org/tui/theme/schema-validation";
 import {
@@ -15,16 +14,6 @@ import {
 } from "@marsai-org/tui/theme";
 import { Editor } from "@marsai-org/tui";
 import { getAgentDir, getCustomThemesDir, removeWithRetries, setAgentDir } from "@marsai-org/utils";
-
-/** `#rrggbb` to the three channel values an ANSI truecolor sequence carries. */
-function hexToRgb(hex: string): [number, number, number] {
-	const value = hex.replace("#", "");
-	return [
-		Number.parseInt(value.slice(0, 2), 16),
-		Number.parseInt(value.slice(2, 4), 16),
-		Number.parseInt(value.slice(4, 6), 16),
-	];
-}
 
 function createBaseThemes() {
 	const builtins = getBuiltinThemes();
@@ -68,7 +57,7 @@ describe("empty foreground contrast", () => {
 
 	it("chooses empty-token contrast from the controlled background", () => {
 		const { light } = createBaseThemes();
-		const porcelain = createTheme(defaultThemes.porcelain, { mode: "truecolor" });
+		const porcelain = createTheme(getBuiltinThemes().porcelain, { mode: "truecolor" });
 
 		expect(light.getFgOnBgAnsi("userMessageText", "userMessageBg")).toBe("\x1b[38;2;0;0;0m");
 		expect(porcelain.getFgOnBgAnsi("userMessageText", "userMessageBg")).toBe("\x1b[38;2;229;229;231m");
@@ -103,10 +92,7 @@ describe("empty foreground contrast", () => {
 			const surfaceColor = getEditorTheme().surfaceColor;
 			if (!surfaceColor) throw new Error("Editor surface color is unavailable");
 
-			// Derive the expected ANSI from the theme instead of pinning the palette,
-			// so a brand refresh does not fail a behaviour test.
-			const [r, g, b] = hexToRgb(light.getBgHex("userMessageBg"));
-			expect(surfaceColor("typed")).toContain(`\x1b[48;2;${r};${g};${b}m\x1b[38;2;0;0;0mtyped`);
+			expect(surfaceColor("typed")).toContain("\x1b[48;2;232;232;232m\x1b[38;2;0;0;0mtyped");
 		} finally {
 			setThemeInstance(dark);
 		}
@@ -133,7 +119,7 @@ describe("empty foreground contrast", () => {
 	it("keeps filled composer text contrasted against its painted surface", () => {
 		const { dark } = createBaseThemes();
 		try {
-			setThemeInstance(createTheme(defaultThemes.porcelain, { mode: "truecolor" }));
+			setThemeInstance(createTheme(getBuiltinThemes().porcelain, { mode: "truecolor" }));
 			const editor = new Editor(getEditorTheme());
 			editor.setBorderStyle("field");
 			editor.setText("typed");
@@ -152,9 +138,8 @@ describe("empty foreground contrast", () => {
 			if (!surfaceColor) throw new Error("Editor surface color is unavailable");
 
 			const styled = surfaceColor("before\x1b[39mafter-default\x1b[0mafter-full");
-			const [r, g, b] = hexToRgb(light.getBgHex("userMessageBg"));
 			expect(styled).toContain("\x1b[39m\x1b[38;2;0;0;0mafter-default");
-			expect(styled).toContain(`\x1b[0m\x1b[48;2;${r};${g};${b}m\x1b[38;2;0;0;0mafter-full`);
+			expect(styled).toContain("\x1b[0m\x1b[48;2;232;232;232m\x1b[38;2;0;0;0mafter-full");
 		} finally {
 			setThemeInstance(dark);
 		}
@@ -260,10 +245,10 @@ describe("getResolvedThemeColors HTML export defaults", () => {
 	it("uses light text when a light-status custom theme derives dark export surfaces from userMessageBg", async () => {
 		originalAgentDir = getAgentDir();
 		originalAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
-		tempAgentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-theme-export-"));
+		tempAgentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-theme-export-"));
 		setAgentDir(tempAgentDir);
 
-		const { export: _ignoredExport, ...themeWithoutExport } = defaultThemes.porcelain;
+		const { export: _ignoredExport, ...themeWithoutExport } = getBuiltinThemes().porcelain;
 		const customThemeName = "light-status-dark-export-derived";
 		await Bun.write(
 			path.join(getCustomThemesDir(), `${customThemeName}.json`),

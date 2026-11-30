@@ -7,10 +7,13 @@ import * as registry from "@marsai-org/coding-agent/collab/registry";
 import { CollabSocket } from "@marsai-org/coding-agent/collab/relay-client";
 import { KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
+import { getBundledModel } from "@marsai-org/catalog/models";
 import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
 import * as pluginHelpers from "@marsai-org/coding-agent/discovery/helpers";
+import { clearOmpExtensionCliRoots } from "@marsai-org/coding-agent/discovery/omp-extension-roots";
 import { runRootCommand } from "@marsai-org/coding-agent/main";
 import { Composer, type ComposerPreferences } from "@marsai-org/tui/prompt/composer";
+import * as composerCache from "@marsai-org/tui/prompt/composer-cache";
 import { InteractiveMode } from "@marsai-org/coding-agent/modes/interactive-mode";
 import {
 	applyStartupComposerPreferences,
@@ -22,9 +25,10 @@ import {
 import { initTheme } from "@marsai-org/tui/theme";
 import { AgentLifecycleManager } from "@marsai-org/coding-agent/registry/agent-lifecycle";
 import { AuthStorage } from "@marsai-org/coding-agent/session/auth-storage";
-import { getProjectDir, setProjectDir } from "@marsai-org/utils";
+import { getProjectDir, isInteractiveHost, setInteractiveHost, setProjectDir } from "@marsai-org/utils";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal";
 import { installInMemoryRelay, uninstallInMemoryRelay } from "./collab/helpers/in-memory-relay";
+import { cfgTierOpenai } from "@marsai-org/coding-agent/session/settings";
 import { createTestSession } from "./utilities";
 
 import {
@@ -59,6 +63,14 @@ class CountingTerminal extends VirtualTerminal {
 	}
 }
 
+class WriteTrackingTerminal extends CountingTerminal {
+	written = "";
+	override write(data: string): void {
+		this.written += data;
+		super.write(data);
+	}
+}
+
 class ThrowingStartTerminal extends CountingTerminal {
 	override start(): void {
 		this.starts += 1;
@@ -82,6 +94,17 @@ class InputTrackingTerminal extends CountingTerminal {
 		this.inputEnables += 1;
 	}
 }
+
+let savedInteractiveHost: boolean;
+beforeEach(() => {
+	savedInteractiveHost = isInteractiveHost();
+});
+
+// `runRootCommand` registers the CLI's extension roots (`--no-extensions` → explicit-only) process-wide.
+afterEach(() => {
+	clearOmpExtensionCliRoots();
+	setInteractiveHost(savedInteractiveHost);
+});
 
 describe("outer startup collaboration gate", () => {
 	it.each(["completes", "fails"] as const)("keeps guest mutations gated until outer startup %s", async result => {
@@ -297,6 +320,53 @@ describe("Composer prepaint", () => {
 		resetSettingsForTest();
 	});
 
+	it.each([
+		{ configured: "priority", sessionFast: false, cachedFast: true },
+		{ configured: "none", sessionFast: true, cachedFast: false },
+	] as const)(
+		"prepaints fast mode from tier.openai=$configured, not a session-only /fast toggle",
+		async ({ configured, sessionFast, cachedFast }) => {
+			const testSession = await createTestSession();
+			const cache = composerCache.ComposerCache.open(path.join(testSession.tempDir, "composer.db"));
+			vi.spyOn(composerCache, "sharedComposerCache").mockReturnValue(cache);
+			const anthropic = testSession.session.model;
+			const openai = getBundledModel("openai", "gpt-5.2");
+			if (!anthropic || !openai) throw new Error("Bundled test models missing");
+			testSession.session.settings.setModelRole("default", `${openai.provider}/${openai.id}`);
+			vi.spyOn(testSession.session.modelRegistry, "hasConfiguredAuth").mockReturnValue(true);
+			vi.spyOn(testSession.session.modelRegistry, "getAvailable").mockReturnValue([openai, anthropic]);
+			cfgTierOpenai.set(testSession.session.settings, configured);
+			await testSession.session.setModel(openai);
+			testSession.session.setFastMode(sessionFast);
+			expect(testSession.session.isFastModeActive()).toBe(sessionFast);
+			const composer = new Composer({ terminal: new VirtualTerminal() });
+			composer.start();
+			const mode = new InteractiveMode(
+				testSession.session,
+				"test",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				composer,
+			);
+			vi.spyOn(mode.statusLine, "watchBranch").mockImplementation(() => {});
+			try {
+				await mode.init({ suppressWelcomeIntro: true });
+				await testSession.session.setModel(anthropic);
+				mode.stop();
+				const status = cache.read(testSession.sessionManager.getCwd()).status?.statusLine;
+				expect(status?.model?.id).toBe(openai.id);
+				expect(status?.fastMode).toBe(cachedFast);
+			} finally {
+				mode.stop();
+				cache.close();
+				await testSession.cleanup();
+				vi.restoreAllMocks();
+			}
+		},
+	);
+
 	it("keeps one live editor and terminal across handoff", () => {
 		const terminal = new CountingTerminal();
 		const composer = new Composer({ preferences: config, terminal });
@@ -349,7 +419,6 @@ describe("Composer prepaint", () => {
 			mode = new InteractiveMode(
 				testSession.session,
 				"test",
-				undefined,
 				undefined,
 				undefined,
 				undefined,
@@ -407,7 +476,6 @@ describe("Composer prepaint", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			lease.composer,
 		);
 		lease.adopt();
@@ -449,6 +517,39 @@ describe("Composer prepaint", () => {
 		}
 	});
 
+	it("turns kitty enhanced paste on when the interactive mode adopts an already started composer", async () => {
+		// The prepaint composer starts the TUI before InteractiveMode wires the input
+		// controller, so enhanced paste (ESC[?5522h) cannot wait for a start event.
+		const terminal = new WriteTrackingTerminal();
+		const composer = new Composer({ preferences: config, terminal });
+		composer.start();
+		const lease = new ComposerLease(composer);
+		const testSession = await createTestSession({ inMemory: true });
+		const mode = new InteractiveMode(
+			testSession.session,
+			"test",
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			lease.composer,
+		);
+		lease.adopt();
+		vi.spyOn(mode.statusLine, "watchBranch").mockImplementation(() => {});
+
+		try {
+			expect(terminal.written).not.toContain("\x1b[?5522h");
+			await mode.init({ suppressWelcomeIntro: true });
+			expect(terminal.written.split("\x1b[?5522h")).toHaveLength(2);
+			expect(terminal.starts).toBe(1);
+		} finally {
+			mode.stop();
+			lease.dispose();
+			await testSession.cleanup();
+			vi.restoreAllMocks();
+		}
+	});
+
 	it("accepts input while the initial CLI prompt's first turn is still running", async () => {
 		const terminal = new CountingTerminal();
 		const composer = new Composer({ preferences: config, terminal });
@@ -458,7 +559,6 @@ describe("Composer prepaint", () => {
 		const mode = new InteractiveMode(
 			testSession.session,
 			"test",
-			undefined,
 			undefined,
 			undefined,
 			undefined,
@@ -473,7 +573,7 @@ describe("Composer prepaint", () => {
 		try {
 			await mode.init({ suppressWelcomeIntro: true });
 
-			// The `mars "prompt"` launch shape: the CLI message is dispatched after
+			// The `omp "prompt"` launch shape: the CLI message is dispatched after
 			// init and its first turn is still in flight when the user types. The
 			// input loop has not reached getUserInput yet.
 			prompt.mockReturnValueOnce(turn.promise);
@@ -543,7 +643,6 @@ describe("Composer prepaint", () => {
 			undefined,
 			undefined,
 			undefined,
-			undefined,
 			lease.composer,
 		);
 		lease.adopt();
@@ -555,7 +654,7 @@ describe("Composer prepaint", () => {
 			expect(mode.editor.getExpandedText()).toBe(draft);
 			expect(draft.split("\n")).toHaveLength(18);
 			expect(mode.editor.render(80).length).toBeLessThanOrEqual(4);
-			expect(terminal.getViewport().join("\n")).not.toContain("Starting Mars");
+			expect(terminal.getViewport().join("\n")).not.toContain("Starting OMP");
 		} finally {
 			mode.stop();
 			lease.dispose();
@@ -632,7 +731,7 @@ describe("Composer prepaint", () => {
 			.getViewport()
 			.map(r => Bun.stripANSI(r))
 			.join("\n");
-		expect(output).not.toContain("Starting Mars");
+		expect(output).not.toContain("Starting OMP");
 		expect(output).toContain("╰");
 		const initialEditorRow = terminal
 			.getViewport()
@@ -673,7 +772,6 @@ describe("Composer prepaint", () => {
 			mode = new InteractiveMode(
 				testSession.session,
 				"9.9.9",
-				undefined,
 				undefined,
 				undefined,
 				undefined,

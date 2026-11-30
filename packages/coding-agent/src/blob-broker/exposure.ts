@@ -10,8 +10,14 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { $which, getSafeProjectCwd, logger } from "@marsai-org/utils";
-import { credentialString, type DestinationRuntimeConfig, optionString } from "./uploader-runtime";
+import { $which, logger } from "@marsai-org/utils";
+import {
+	credentialString,
+	type DestinationProcessContext,
+	type DestinationRuntimeConfig,
+	destinationSpawnContext,
+	optionString,
+} from "./uploader-runtime";
 
 /** User-selectable exposure strategy. */
 export type ExposureKind =
@@ -45,6 +51,8 @@ export interface ExposureConfig {
 	options: DestinationRuntimeConfig["options"];
 	/** Destination credentials. Values must never be included in logs or errors. */
 	credentials: DestinationRuntimeConfig["credentials"];
+	/** Environment and cwd for tunnel children; defaults to this process. */
+	spawn?: DestinationProcessContext;
 }
 
 /** Live exposure of one local port. */
@@ -54,6 +62,8 @@ export interface ActiveExposure {
 	readonly baseUrl: string;
 	/** Resolves when the tunnel child exits; `null` for processless kinds. */
 	readonly exited: Promise<void> | null;
+	/** Pid of the current tunnel child; undefined for processless kinds. */
+	pid(): number | undefined;
 	stop(): void;
 }
 
@@ -147,8 +157,8 @@ export function parseBoreUrl(line: string, fallbackHost?: string): string | null
 	return host && port ? `http://${host}:${port}` : null;
 }
 
-function requireBinary(name: string): string {
-	const path = $which(name);
+function requireBinary(spawn: DestinationProcessContext, name: string): string {
+	const path = $which(name, { PATH: spawn.env.PATH ?? spawn.env.Path ?? "" });
 	if (!path) {
 		throw new Error(`imageUrls exposure "${name}" requires the ${name} binary on PATH`);
 	}
@@ -242,11 +252,11 @@ function removeLogFile(logPath: string): void {
 }
 
 async function spawnUrlTunnel(
+	spawn: DestinationProcessContext,
 	argv: string[],
 	extract: (line: string) => string | null,
 	readyPattern?: RegExp,
-	extraEnv?: Record<string, string>,
-): Promise<{ proc: Bun.Subprocess; baseUrl: string; logPath: string }> {
+): Promise<{ proc: Bun.Subprocess; baseUrl: string }> {
 	const logPath = path.join(
 		os.tmpdir(),
 		`mars-blob-tunnel-${Date.now().toString(36)}-${process.pid}-${crypto.randomUUID()}.log`,
@@ -254,19 +264,14 @@ async function spawnUrlTunnel(
 	const fd = fs.openSync(logPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
 	let proc: Bun.Subprocess;
 	try {
-		proc = Bun.spawn(argv, {
-			env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
-			stdin: "ignore",
-			stdout: fd,
-			stderr: fd,
-			cwd: getSafeProjectCwd(),
-		});
+		proc = Bun.spawn(argv, { env: { ...spawn.env }, stdin: "ignore", stdout: fd, stderr: fd, cwd: spawn.cwd });
 	} catch (error) {
 		fs.closeSync(fd);
 		removeLogFile(logPath);
 		throw error;
 	}
 	fs.closeSync(fd);
+	void proc.exited.then(() => removeLogFile(logPath));
 
 	const deadline = Date.now() + READY_TIMEOUT_MS;
 	let scanned = 0;
@@ -296,7 +301,7 @@ async function spawnUrlTunnel(
 			// The URL banner can precede edge registration (cloudflared prints the
 			// hostname before any connection is live); wait for the ready marker.
 			if (baseUrl !== undefined && (!readyPattern || readyPattern.test(text))) {
-				return { proc, baseUrl, logPath };
+				return { proc, baseUrl };
 			}
 		}
 		if (exitCode !== null) {
@@ -310,18 +315,14 @@ async function spawnUrlTunnel(
 	throw new Error(`${argv[0]} did not report a tunnel URL within ${READY_TIMEOUT_MS / 1000}s`);
 }
 
-function processExposure(kind: ExposureKind, baseUrl: string, proc: Bun.Subprocess, logPath?: string): ActiveExposure {
+function processExposure(kind: ExposureKind, baseUrl: string, proc: Bun.Subprocess): ActiveExposure {
 	proc.unref();
 	return {
 		kind,
 		baseUrl,
-		exited: proc.exited.then(() => {
-			if (logPath) removeLogFile(logPath);
-		}),
-		stop: () => {
-			killTunnelProcess(proc);
-			if (logPath) removeLogFile(logPath);
-		},
+		exited: proc.exited.then(() => undefined),
+		pid: () => proc.pid,
+		stop: () => killTunnelProcess(proc),
 	};
 }
 
@@ -331,30 +332,26 @@ function processExposure(kind: ExposureKind, baseUrl: string, proc: Bun.Subproce
  * restarting those would silently invalidate every already-published URL.
  */
 function restartingPinggyExposure(
+	spawn: DestinationProcessContext,
 	baseUrl: string,
 	argv: string[],
 	initialProc: Bun.Subprocess,
-	initialLogPath: string,
 ): ActiveExposure {
 	let proc = initialProc;
-	let logPath = initialLogPath;
 	let stopping = false;
 	proc.unref();
 	const exited = (async () => {
 		while (true) {
 			await proc.exited;
-			removeLogFile(logPath);
 			if (stopping) return;
 			try {
-				const restarted = await spawnUrlTunnel(argv, parsePinggyUrl);
+				const restarted = await spawnUrlTunnel(spawn, argv, parsePinggyUrl);
 				if (stopping) {
 					killTunnelProcess(restarted.proc);
 					await restarted.proc.exited;
-					removeLogFile(restarted.logPath);
 					return;
 				}
 				proc = restarted.proc;
-				logPath = restarted.logPath;
 				proc.unref();
 			} catch {
 				logger.warn("blob-broker: authenticated Pinggy tunnel failed to reconnect");
@@ -366,10 +363,10 @@ function restartingPinggyExposure(
 		kind: "pinggy",
 		baseUrl,
 		exited,
+		pid: () => proc.pid,
 		stop: () => {
 			stopping = true;
 			killTunnelProcess(proc);
-			removeLogFile(logPath);
 		},
 	};
 }
@@ -379,36 +376,40 @@ function restartingPinggyExposure(
  * misconfigured, or fails to come up; the caller degrades to inline base64.
  */
 export async function startExposure(config: ExposureConfig, port: number): Promise<ActiveExposure> {
+	const spawn = destinationSpawnContext(config.spawn);
 	switch (config.kind) {
 		case "direct": {
 			const baseUrl = normalizeBaseUrl(config.publicBaseUrl ?? `http://${config.bindHost}:${port}`);
-			return { kind: "direct", baseUrl, exited: null, stop: () => {} };
+			return { kind: "direct", baseUrl, exited: null, pid: () => undefined, stop: () => {} };
 		}
 		case "cloudflared": {
-			const binary = requireBinary("cloudflared");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
+			const binary = requireBinary(spawn, "cloudflared");
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
 				[binary, "tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`],
 				parseCloudflaredUrl,
 				/Registered tunnel connection/,
 			);
-			return processExposure("cloudflared", baseUrl, proc, logPath);
+			return processExposure("cloudflared", baseUrl, proc);
 		}
 		case "ngrok": {
-			const binary = requireBinary("ngrok");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
+			const binary = requireBinary(spawn, "ngrok");
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
 				[binary, "http", String(port), "--log", "stdout", "--log-format", "json"],
 				parseNgrokUrl,
 			);
-			return processExposure("ngrok", baseUrl, proc, logPath);
+			return processExposure("ngrok", baseUrl, proc);
 		}
 		case "tailscale": {
-			const binary = requireBinary("tailscale");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel([binary, "funnel", String(port)], parseTailscaleUrl);
-			return processExposure("tailscale", baseUrl, proc, logPath);
+			const binary = requireBinary(spawn, "tailscale");
+			const { proc, baseUrl } = await spawnUrlTunnel(spawn, [binary, "funnel", String(port)], parseTailscaleUrl);
+			return processExposure("tailscale", baseUrl, proc);
 		}
 		case "localhost-run": {
-			const binary = requireBinary("ssh");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
+			const binary = requireBinary(spawn, "ssh");
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
 				[
 					binary,
 					"-o",
@@ -430,14 +431,11 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 				],
 				parseLocalhostRunUrl,
 			);
-			return processExposure("localhost-run", baseUrl, proc, logPath);
+			return processExposure("localhost-run", baseUrl, proc);
 		}
 		case "pinggy": {
-			const binary = requireBinary("ssh");
+			const binary = requireBinary(spawn, "ssh");
 			const token = credentialString(config, "token");
-			if (token?.startsWith("-")) {
-				throw new Error('imageUrls exposure "pinggy" credentials.token must not start with "-"');
-			}
 			const argv = token
 				? [
 						binary,
@@ -449,7 +447,6 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 						"StrictHostKeyChecking=accept-new",
 						"-R",
 						`0:127.0.0.1:${port}`,
-						"--",
 						`${token}@pro.pinggy.io`,
 					]
 				: [
@@ -470,42 +467,39 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 						`0:127.0.0.1:${port}`,
 						"free.pinggy.io",
 					];
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(argv, parsePinggyUrl);
+			const { proc, baseUrl } = await spawnUrlTunnel(spawn, argv, parsePinggyUrl);
 			if (token && config.publicBaseUrl) {
-				return restartingPinggyExposure(normalizeBaseUrl(config.publicBaseUrl), argv, proc, logPath);
+				return restartingPinggyExposure(spawn, normalizeBaseUrl(config.publicBaseUrl), argv, proc);
 			}
-			return processExposure("pinggy", baseUrl, proc, logPath);
+			return processExposure("pinggy", baseUrl, proc);
 		}
 		case "devtunnel": {
-			const binary = requireBinary("devtunnel");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
+			const binary = requireBinary(spawn, "devtunnel");
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
 				[binary, "host", "-p", String(port), "--allow-anonymous", "--protocol", "http"],
 				parseDevtunnelUrl,
 			);
-			return processExposure("devtunnel", baseUrl, proc, logPath);
+			return processExposure("devtunnel", baseUrl, proc);
 		}
 		case "zrok": {
-			const binary = requireBinary("zrok");
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
+			const binary = requireBinary(spawn, "zrok");
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
 				[binary, "share", "public", `http://127.0.0.1:${port}`, "--headless", "--backend-mode", "proxy"],
 				parseZrokUrl,
 			);
-			return processExposure("zrok", baseUrl, proc, logPath);
+			return processExposure("zrok", baseUrl, proc);
 		}
 		case "bore": {
 			const server = optionString(config, "server", "bore.pub");
 			if (!server) throw new Error('imageUrls exposure "bore" requires options.server');
 			const secret = credentialString(config, "secret");
-			const binary = requireBinary("bore");
+			const binary = requireBinary(spawn, "bore");
 			const argv = [binary, "local", String(port), "--to", server];
-			const extraEnv = secret ? { BORE_SECRET: secret } : undefined;
-			const { proc, baseUrl, logPath } = await spawnUrlTunnel(
-				argv,
-				line => parseBoreUrl(line, server),
-				undefined,
-				extraEnv,
-			);
-			return processExposure("bore", baseUrl, proc, logPath);
+			if (secret) argv.push("--secret", secret);
+			const { proc, baseUrl } = await spawnUrlTunnel(spawn, argv, line => parseBoreUrl(line, server));
+			return processExposure("bore", baseUrl, proc);
 		}
 		case "named-cloudflared": {
 			if (!config.publicBaseUrl) {
@@ -513,10 +507,8 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 			}
 			const token = credentialString(config, "tunnelToken");
 			let args: string[];
-			let extraEnv: Record<string, string> | undefined;
 			if (token) {
-				args = ["tunnel", "--no-autoupdate", "run"];
-				extraEnv = { TUNNEL_TOKEN: token };
+				args = ["tunnel", "--no-autoupdate", "run", "--token", token];
 			} else {
 				const configFile = optionString(config, "configFile");
 				const tunnelName = optionString(config, "tunnelName");
@@ -527,23 +519,20 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 				}
 				args = ["tunnel", "--no-autoupdate", "--config", configFile, "run", tunnelName];
 			}
-			const argv = [requireBinary("cloudflared"), ...args];
+			const argv = [requireBinary(spawn, "cloudflared"), ...args];
 			const baseUrl = normalizeBaseUrl(config.publicBaseUrl);
-			const { proc, logPath } = await spawnUrlTunnel(
+			const { proc } = await spawnUrlTunnel(
+				spawn,
 				argv,
 				() => baseUrl,
 				/Registered tunnel connection|Connection [a-z0-9-]+ registered/i,
-				extraEnv,
 			);
-			return processExposure("named-cloudflared", baseUrl, proc, logPath);
+			return processExposure("named-cloudflared", baseUrl, proc);
 		}
 		case "ssh": {
 			if (!config.publicBaseUrl) throw new Error('imageUrls exposure "ssh" requires imageUrls.publicBaseUrl');
 			if (!config.sshTarget) throw new Error('imageUrls exposure "ssh" requires imageUrls.sshTarget');
-			if (config.sshTarget.trim().startsWith("-")) {
-				throw new Error('imageUrls exposure "ssh" sshTarget must not start with "-"');
-			}
-			const binary = requireBinary("ssh");
+			const binary = requireBinary(spawn, "ssh");
 			const remotePort = config.sshRemotePort ?? 8787;
 			const proc = Bun.spawn(
 				[
@@ -555,10 +544,15 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 					"-N",
 					"-R",
 					`${remotePort}:127.0.0.1:${port}`,
-					"--",
 					config.sshTarget,
 				],
-				{ env: process.env, stdin: "ignore", stdout: "ignore", stderr: "ignore", cwd: os.homedir() },
+				{
+					env: { ...spawn.env },
+					stdin: "ignore",
+					stdout: "ignore",
+					stderr: "ignore",
+					cwd: spawn.env.HOME ?? os.homedir(),
+				},
 			);
 			const early = await Promise.race([
 				proc.exited.then(code => code),

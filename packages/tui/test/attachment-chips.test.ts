@@ -6,6 +6,7 @@ import { getEditorTheme, initTheme } from "@marsai-org/tui/theme";
 import { ImageBudget } from "@marsai-org/tui";
 import { setKittyGraphics } from "@marsai-org/tui/kitty-graphics";
 import { getCellDimensions, ImageProtocol, setCellDimensions, TERMINAL } from "@marsai-org/tui/terminal-capabilities";
+import { getAvailableSymbolPresets, SYMBOL_PRESETS } from "@marsai-org/tui/theme/symbols";
 import { visibleWidth } from "@marsai-org/tui/utils";
 
 // 2x2 red PNG — real header so the band's dimension probe decodes 2x2.
@@ -15,19 +16,6 @@ const TINY_PNG =
 function makeBand(): { editor: CustomEditor; band: AttachmentChipsBand } {
 	const editor = new CustomEditor(getEditorTheme());
 	return { editor, band: new AttachmentChipsBand(editor, new ImageBudget(8), () => {}) };
-}
-
-/**
- * Base64 payload of one Kitty graphics transmit. Handles the tmux passthrough
- * wrapper (`\x1bPtmux;` + doubled ESCs) a tmux host injects, so the assertion
- * reads the payload rather than the wrapper's first `;`.
- */
-function kittyTransmitPayload(sequence: string): string {
-	const marker = sequence.indexOf("_G");
-	const payloadStart = marker === -1 ? -1 : sequence.indexOf(";", marker);
-	if (payloadStart === -1) return "";
-	const end = sequence.indexOf("\x1b", payloadStart);
-	return sequence.slice(payloadStart + 1, end === -1 ? undefined : end);
 }
 
 beforeAll(async () => {
@@ -164,11 +152,33 @@ describe("AttachmentChipsBand — Kitty placeholder thumbnails", () => {
 			expect(rows.some(row => row.includes("\x1b_Ga=p,U=1"))).toBe(true);
 			const transmits = budget.takeTransmits();
 			expect(transmits).toHaveLength(1);
-			expect(kittyTransmitPayload(transmits[0]!).startsWith("iVBOR")).toBe(true);
+			const payload = transmits[0]!.slice(transmits[0]!.indexOf(";") + 1);
+			expect(payload.startsWith("iVBOR")).toBe(true);
 		} finally {
 			mutable.imageProtocol = originalProtocol;
 			setKittyGraphics({ unicodePlaceholders: false });
 			setCellDimensions(originalCellDims);
+		}
+	});
+});
+
+describe("composer token glyphs", () => {
+	// Chip glyphs sit inside the editable buffer, so the hardware caret column is computed from
+	// their measured width. A text-presentation pictograph (e.g. 🖼 U+1F5BC) measures 1 cell while
+	// emoji-rendering terminals draw it 2, leaving the caret one cell behind per chip (#16270).
+	it("measure the same width whether or not the terminal renders pictographs as emoji", () => {
+		const keys = ["chip.image", "chip.video", "chip.paste", "icon.extensionSkill", "icon.model"] as const;
+		for (const preset of getAvailableSymbolPresets()) {
+			const symbols = SYMBOL_PRESETS[preset];
+			for (const key of keys) {
+				const glyph = symbols[key];
+				const asEmoji = glyph.replace(/\p{Extended_Pictographic}(?!\uFE0F)/gu, "$&\uFE0F");
+				expect({ preset, key, width: visibleWidth(glyph) }).toEqual({
+					preset,
+					key,
+					width: visibleWidth(asEmoji),
+				});
+			}
 		}
 	});
 });

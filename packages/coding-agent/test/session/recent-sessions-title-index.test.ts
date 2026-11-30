@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { getRecentSessions } from "@marsai-org/coding-agent/session/session-listing";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
-import { resetSessionIndexForTests } from "@marsai-org/coding-agent/session/session-index";
+import { closeSessionIndex } from "@marsai-org/coding-agent/session/session-index";
 import { getConfigRootDir, removeSyncWithRetries, setAgentDir } from "@marsai-org/utils";
 import { makeAssistantMessage } from "../session-manager/helpers";
 
@@ -21,15 +21,15 @@ describe("recent sessions title index", () => {
 	const fallbackAgentDir = path.join(getConfigRootDir(), "agent");
 
 	beforeEach(() => {
-		testAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mars-recent-titles-"));
+		testAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-recent-titles-"));
 		cwd = path.join(testAgentDir, "cwd");
 		fs.mkdirSync(cwd, { recursive: true });
 		setAgentDir(testAgentDir);
-		resetSessionIndexForTests();
+		closeSessionIndex();
 	});
 
 	afterEach(() => {
-		resetSessionIndexForTests();
+		closeSessionIndex();
 		if (originalAgentDir) {
 			setAgentDir(originalAgentDir);
 		} else {

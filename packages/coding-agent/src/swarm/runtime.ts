@@ -111,6 +111,7 @@ interface WorkerRecord {
 	isolationHandle?: IsolationHandle;
 	turnPromise?: Promise<void>;
 	pendingWake: boolean;
+	autoWakeCount?: number;
 }
 
 /** Allowed worker roster name: lowercase, starts with letter/digit, up to 24 chars. */
@@ -329,6 +330,8 @@ export class SwarmSessionRuntime {
 		const added: string[] = [];
 		const seqs: number[] = [];
 		const warnings: string[] = [];
+		const pendingPosts: Array<{ name: string; fullBrief: string }> = [];
+		const batchStartSeq = this.board.head;
 
 		try {
 			for (const target of targets) {
@@ -370,7 +373,7 @@ export class SwarmSessionRuntime {
 					workspace: isolationHandle ? "worktree" : "inherit",
 					cwd: workerCwd,
 					currentActivity: "Starting assignment…",
-					lastSeenSeq: this.board.head,
+					lastSeenSeq: batchStartSeq,
 					tokens: 0,
 					outputTail: [],
 					handle,
@@ -386,9 +389,11 @@ export class SwarmSessionRuntime {
 
 				this.#members.set(target.name, record);
 				added.push(target.name);
-
-				// Post assignment on the board; the board listener immediately wakes this worker in the background.
-				const posted = this.board.post(addedBy, `@${target.name} ${target.fullBrief}`);
+				pendingPosts.push({ name: target.name, fullBrief: target.fullBrief });
+			}
+			for (const post of pendingPosts) {
+				// Post assignment on the board after all batch members are registered so @all posts are never missed.
+				const posted = this.board.post(addedBy, `@${post.name} ${post.fullBrief}`);
 				seqs.push(posted.seq);
 			}
 		} catch (err) {
@@ -453,6 +458,9 @@ export class SwarmSessionRuntime {
 				await handle.abort();
 			} catch {
 				// Best-effort abort during kill.
+			}
+			if (record.turnPromise) {
+				await Promise.race([record.turnPromise.catch(() => undefined), Bun.sleep(2_000)]);
 			}
 			try {
 				await handle.dispose();
@@ -579,6 +587,14 @@ export class SwarmSessionRuntime {
 		}
 	}
 
+	/** Advance a worker's seen sequence after an in-turn `read_board` / `swarm_wait` call. */
+	markMemberSeenSeq(memberName: string, seq: number): void {
+		const record = this.#members.get(memberName.trim().toLowerCase());
+		if (record && record.role === "worker" && seq > record.lastSeenSeq) {
+			record.lastSeenSeq = seq;
+		}
+	}
+
 	#onBoardPost(message: SwarmBoardMessage): void {
 		const sender = this.#members.get(message.agent.toLowerCase());
 		if (sender) {
@@ -601,9 +617,23 @@ export class SwarmSessionRuntime {
 	}
 
 	#scheduleWorkerTurn(record: WorkerRecord): void {
-		if (this.#disposed || record.state === "killed" || !record.handle) return;
+		if (this.#disposed || record.state === "killed" || record.state === "stopped" || !record.handle) return;
 		const unread = this.board.read({ since: record.lastSeenSeq, limit: Math.max(50, this.board.head + 1) }).messages;
 		if (unread.length === 0) return;
+
+		const wakeCount = (record.autoWakeCount ?? 0) + 1;
+		if (wakeCount > 50) {
+			record.state = "stopped";
+			record.pendingWake = false;
+			record.currentActivity = "Stopped (wakeup limit)";
+			this.#pushOutputLine(record, "Stopped: exceeded 50 consecutive board wakeups");
+			this.board.post(
+				record.name,
+				"@coordinator Worker stopped automatically after 50 consecutive wakeups to prevent a mention loop.",
+			);
+			return;
+		}
+		record.autoWakeCount = wakeCount;
 
 		const nextSeenSeq = unread[unread.length - 1]?.seq ?? record.lastSeenSeq;
 		record.lastSeenSeq = nextSeenSeq;
@@ -657,7 +687,7 @@ export class SwarmSessionRuntime {
 			...(params.modelPattern ? { modelPattern: params.modelPattern } : {}),
 			appendSystemPrompt: params.systemPrompt,
 			hasUI: false,
-			cacheWarming: false,
+			cacheWarming: "off",
 			disableExtensionDiscovery: true,
 			enableMCP: false,
 			enableLsp: false,

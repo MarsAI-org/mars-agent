@@ -33,6 +33,7 @@
 import { vi } from "bun:test";
 import { isSettingsInitialized, Settings, settings } from "@marsai-org/coding-agent/config/settings";
 import type { MCPManager } from "@marsai-org/coding-agent/mcp/manager";
+import type { MCPDroppedServer } from "@marsai-org/coding-agent/mcp/transforms";
 import type { MCPServerConnection } from "@marsai-org/coding-agent/mcp/types";
 import { KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import { ServedModelTracker } from "@marsai-org/tui/chat/served-model-marker";
@@ -51,7 +52,7 @@ type AnyFn = (...args: never[]) => unknown;
 /** Partial at every depth; function members keep their exact signature. */
 export type Deep<T> = T extends AnyFn ? T : T extends object ? { [K in keyof T]?: Deep<T[K]> } : T;
 
-export type ContextOverrides = Deep<InteractiveModeContext>;
+export type ContextOverrides = Omit<Deep<InteractiveModeContext>, "viewSession"> & { viewSession?: Deep<AgentSession> };
 export type SessionOverrides = Deep<AgentSession>;
 export type McpManagerOverrides = Deep<MCPManager>;
 
@@ -123,6 +124,7 @@ export function createSessionStub(
 			metadataForProvider: () => undefined,
 		},
 		getEvalPreludes: () => [],
+		getActiveToolNames: () => [],
 		getEnabledToolNames: () => [],
 		getContextUsage: () => undefined,
 		getGoalModeState: () => undefined,
@@ -131,8 +133,10 @@ export function createSessionStub(
 		setActiveToolsByName: vi.fn(async () => {}),
 		runIdleCompaction: vi.fn(async () => {}),
 		waitForIdle: async () => {},
-		hasPendingAsyncWork: () => false,
-		settleAsyncWork: async () => {},
+		isRunActive: false,
+		wakeSources: undefined,
+		waitForRunEnd: async () => {},
+		getAsyncJobSnapshot: () => null,
 		subscribe: vi.fn(() => () => {}),
 	} satisfies SessionOverrides;
 	if (overrides) layer(stub, overrides);
@@ -166,6 +170,7 @@ export function createMcpManagerStub(overrides?: McpManagerOverrides): MCPManage
 		getConnectedServers: vi.fn(() => []),
 		getAllServerNames: vi.fn(() => []),
 		getSource: vi.fn(() => undefined),
+		getBuiltinDrops: vi.fn(() => new Map<string, MCPDroppedServer>()),
 		getServerConfig: vi.fn(() => undefined),
 		getServerResources: vi.fn(() => undefined),
 		getServerPrompts: vi.fn(() => undefined),
@@ -222,6 +227,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 		chatContainer,
 		statusContainer: new Container(),
 		editorContainer: new Container(),
+		pendingShellContainer: new Container(),
 		pendingMessagesContainer: new Container(),
 		todoContainer: new Container(),
 		editor: { getText: () => "", setText: vi.fn(), onEscape: undefined },
@@ -263,6 +269,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 		pythonComponent: undefined,
 		isBashMode: false,
 		isPythonMode: false,
+		isBtwMode: false,
 		streamingComponent: undefined,
 		streamingMessage: undefined,
 		lastAssistantUsage: undefined,
@@ -293,6 +300,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 		renderInitialMessages: vi.fn(async () => {}),
 		updatePendingMessagesDisplay: vi.fn(),
 		updateEditorBorderColor: vi.fn(),
+		syncIdleMaintenanceView: vi.fn(),
 		ensureLoadingAnimation: vi.fn(),
 		setWorkingMessage: vi.fn(),
 		syncRetryHintRow: vi.fn(),

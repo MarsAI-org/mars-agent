@@ -6,6 +6,11 @@ import type { AssistantMessage } from "@marsai-org/ai";
 import type { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
 import type { LoadExtensionsResult } from "@marsai-org/coding-agent/extensibility/extensions/types";
+import {
+	cfgLspDiagnosticsOnEdit,
+	cfgLspDiagnosticsOnWrite,
+	cfgLspFormatOnWrite,
+} from "@marsai-org/coding-agent/lsp/settings";
 import type { PlanModeState } from "@marsai-org/coding-agent/plan-mode/state";
 import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@marsai-org/coding-agent/sdk";
 import * as sdkModule from "@marsai-org/coding-agent/sdk";
@@ -111,6 +116,7 @@ function createSession(
 		settings: Settings.isolated({
 			"async.enabled": false,
 			"task.isolation.enabled": options.isolationEnabled ?? false,
+			"isolation.backend": "rcopy",
 			...(options.taskEnableLsp !== undefined ? { "task.enableLsp": options.taskEnableLsp } : {}),
 		}),
 		getSessionFile: () => options.sessionFile ?? null,
@@ -172,37 +178,44 @@ describe("subagent LSP availability", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("disables LSP for subagents by default", async () => {
+	it("gives subagents the lsp tool but no LSP checks on their edits by default", async () => {
 		mockAgents({
 			name: "task",
 			description: "Task agent",
 			systemPrompt: "Use LSP when useful.",
 			source: "bundled",
-			tools: ["lsp"],
+			tools: ["lsp", "edit", "write"],
 		});
 		const { getOptions } = mockCreateAgentSession();
 
 		const tool = await TaskTool.create(createSession());
 		await tool.execute("tool-call", TEST_TASK);
 
-		expect(getOptions()?.enableLsp).toBe(false);
+		const options = getOptions();
+		expect(options?.enableLsp).toBe(true);
+		expect(options?.toolNames).toContain("lsp");
+		const settings = options!.settings!;
+		expect(cfgLspDiagnosticsOnWrite.get(settings)).toBe(false);
+		expect(cfgLspFormatOnWrite.get(settings)).toBe(false);
+		expect(cfgLspDiagnosticsOnEdit.get(settings)).toBe(false);
 	});
 
-	it("enables subagent LSP when task.enableLsp is set", async () => {
+	it("runs LSP checks on subagent edits when task.enableLsp is set", async () => {
 		mockAgents({
 			name: "task",
 			description: "Task agent",
 			systemPrompt: "Use normal tools.",
 			source: "bundled",
-			tools: ["lsp"],
+			tools: ["lsp", "write"],
 		});
 		const { getOptions } = mockCreateAgentSession();
 
 		const tool = await TaskTool.create(createSession({ taskEnableLsp: true }));
 		await tool.execute("tool-call", TEST_TASK);
 
-		expect(getOptions()?.enableLsp).toBe(true);
-		expect(getOptions()?.toolNames).toContain("lsp");
+		const options = getOptions();
+		expect(options?.enableLsp).toBe(true);
+		expect(cfgLspDiagnosticsOnWrite.get(options!.settings!)).toBe(true);
 	});
 
 	it("keeps subagent LSP disabled when the parent session disables LSP", async () => {
@@ -221,7 +234,7 @@ describe("subagent LSP availability", () => {
 		expect(getOptions()?.enableLsp).toBe(false);
 	});
 
-	it("disables LSP for isolated subagents by default", async () => {
+	it("gives isolated subagents the lsp tool by default", async () => {
 		mockAgents({
 			name: "task",
 			description: "Task agent",
@@ -236,7 +249,7 @@ describe("subagent LSP availability", () => {
 		await tool.execute("tool-call", { ...TEST_TASK, isolated: true });
 
 		expect(getOptions()?.cwd).toBe("/tmp/isolated-subagent");
-		expect(getOptions()?.enableLsp).toBe(false);
+		expect(getOptions()?.enableLsp).toBe(true);
 	});
 
 	it("opens isolated persisted subagent sessions with the worktree cwd", async () => {
@@ -249,7 +262,7 @@ describe("subagent LSP availability", () => {
 		});
 		mockIsolation();
 		const { getOptions } = mockCreateAgentSession();
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-isolated-session-cwd-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-isolated-session-cwd-"));
 		try {
 			const parentSessionFile = path.join(tempDir, "parent.jsonl");
 			const tool = await TaskTool.create(createSession({ isolationEnabled: true, sessionFile: parentSessionFile }));

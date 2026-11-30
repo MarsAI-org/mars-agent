@@ -63,6 +63,14 @@ pub struct DesktopCapture {
 	pub displays:          Vec<DesktopDisplay>,
 	pub backend:           String,
 	pub display_server:    Option<String>,
+	/// The user session was unavailable when this frame was taken. On macOS,
+	/// a display capture shows the lock screen and a window capture its last
+	/// frame. Windows also detects disconnected sessions and secure desktops.
+	pub screen_locked:     bool,
+	/// The target window appeared fully covered around this frame, and its app
+	/// can stop drawing while covered (Chromium on Windows), so the frame may
+	/// be stale.
+	pub covered:           bool,
 }
 
 #[napi(object)]
@@ -81,13 +89,28 @@ pub struct DesktopCapabilities {
 	pub menus: bool,
 	pub held_input: bool,
 	pub spaces: bool,
-	/// Native global Escape cancellation while input/control ownership is held.
-	/// Wayland requires the host interrupt action instead.
+	/// Native global Escape cancellation of takeover input (`takeover: true`,
+	/// held control, desktop/display-level input, raises, activating launches).
+	/// Without held control, background window input never watches the user's
+	/// keys; it and Wayland stop only through the host interrupt. False on
+	/// macOS while `secureInput` holds: the Escape monitor then sees no keys.
 	pub global_escape: bool,
+	/// Secure Event Input is on (a focused password field, or a terminal's
+	/// secure keyboard entry): macOS hides every key from event monitors, so
+	/// the user's Escape and typing go unseen. Only macOS detects this.
+	pub secure_input: bool,
+	/// The app holding secure input, when macOS names its process.
+	pub secure_input_app: Option<String>,
 	pub capture_permission: String,
 	pub input_permission: String,
 	pub ax_permission: String,
 	pub display_count: u32,
+	/// The session is locked, or on Windows disconnected or on a secure
+	/// desktop. Linux reports `false`.
+	pub screen_locked: bool,
+	/// The display is asleep, so nothing can be captured until it wakes. Only
+	/// macOS detects this; other backends report `false`.
+	pub display_asleep: bool,
 }
 
 impl DesktopCapabilities {
@@ -105,10 +128,37 @@ impl DesktopCapabilities {
 			held_input: false,
 			spaces: false,
 			global_escape: false,
+			secure_input: false,
+			secure_input_app: None,
 			capture_permission: "unavailable".to_string(),
 			input_permission: "unavailable".to_string(),
 			ax_permission: "unavailable".to_string(),
 			display_count: 0,
+			screen_locked: false,
+			display_asleep: false,
+		}
+	}
+}
+
+/// Lock and display-sleep state of the user session, read live per call.
+/// macOS detects both; Windows detects lock state; Linux reports both false.
+#[napi(object, js_name = "DesktopScreenState")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScreenState {
+	#[napi(js_name = "screenLocked")]
+	pub locked:         bool,
+	pub display_asleep: bool,
+}
+
+impl ScreenState {
+	/// Sentence appended to a failure while the session is locked or the
+	/// display is asleep, so the model learns why instead of guessing.
+	pub(crate) const fn failure_note(self) -> Option<&'static str> {
+		match (self.locked, self.display_asleep) {
+			(true, true) => Some("the screen is locked and the display is asleep"),
+			(true, false) => Some("the screen is locked"),
+			(false, true) => Some("the display is asleep"),
+			(false, false) => None,
 		}
 	}
 }
@@ -116,7 +166,13 @@ impl DesktopCapabilities {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct DesktopSessionOptions {
-	pub display: Option<String>,
+	pub display:         Option<String>,
+	/// Sessions created with the same key share one physical-Escape stop
+	/// count, which `desktopEscapeStops` reads after they close.
+	pub escape_stop_key: Option<String>,
+	/// The registry id of the agent this session acts for, named to other
+	/// sessions that wait for its input/focus control.
+	pub agent_id:        Option<String>,
 }
 
 #[napi(object)]
@@ -139,24 +195,115 @@ pub struct CaptureRegion {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct PointerOptions {
-	pub button:    Option<String>,
-	pub count:     Option<u32>,
-	pub modifiers: Option<Vec<String>>,
+	pub button:       Option<String>,
+	pub count:        Option<u32>,
+	pub modifiers:    Option<Vec<String>>,
 	/// Arbitrary keys held for the duration of a drag.
-	pub keys:      Option<Vec<String>>,
+	pub keys:         Option<Vec<String>>,
 	/// Briefly activate the target window and post real input instead of the
 	/// default background delivery.
-	pub takeover:  Option<bool>,
+	pub takeover:     Option<bool>,
+	/// With `takeover`, hand focus back to the user's app even if they typed
+	/// or clicked during the action; only a third app they switched to keeps
+	/// it. The host sets this when it reruns a refused background action.
+	pub return_focus: Option<bool>,
+	/// Item path to choose in the menu a click opens, matched like a menu-bar
+	/// path, e.g. a context menu's `["Add to", "Fonts"]`; the call opens the
+	/// menu, presses the item and returns with the menu closed.
+	pub menu:         Option<Vec<String>>,
+	/// Refuse a background left click that lands on a control that opens a
+	/// menu (on macOS a menu button or popup button), or a drag that starts on
+	/// one, with `BackgroundUnavailable` before anything is sent. The host sets
+	/// this when the user refuses foreground takeover: an open menu takes their
+	/// keyboard.
+	pub refuse_menu:  Option<bool>,
 }
 
 #[napi(object)]
 #[derive(Debug, Clone)]
 pub struct HoldOptions {
 	/// Duration in seconds, from zero through 100.
-	pub duration: f64,
-	pub button:   Option<String>,
-	pub keys:     Option<Vec<String>>,
-	pub takeover: Option<bool>,
+	pub duration:     f64,
+	pub button:       Option<String>,
+	pub keys:         Option<Vec<String>>,
+	pub takeover:     Option<bool>,
+	/// With `takeover`, hand focus back to the user's app even after their
+	/// input during the hold; see `PointerOptions.returnFocus`.
+	pub return_focus: Option<bool>,
+	/// Refuse a background left hold that starts on a control that opens a
+	/// menu; see `PointerOptions.refuseMenu`.
+	pub refuse_menu:  Option<bool>,
+}
+
+/// Where focus ended after a takeover input call.
+///
+/// Input calls resolve to it on macOS and Windows when they took over, as
+/// the window server reports it; other backends and background delivery
+/// resolve to `null`.
+#[napi(object)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DesktopFocusReturn {
+	/// Whether the takeover handed the front back to the app front before it.
+	pub handed_back:  bool,
+	/// The process front before the takeover.
+	pub previous_pid: Option<u32>,
+	/// The process front once the takeover ended; absent when unreadable.
+	pub front_pid:    Option<u32>,
+	/// What a macOS takeover did with the user's keyboard; absent elsewhere and
+	/// when it did not reach the hand-back.
+	pub keyboard:     Option<DesktopKeyboardReturn>,
+}
+
+/// What a macOS takeover did to give the user back their keyboard. Nothing
+/// outside an app can see which of its windows is key, so these name what was
+/// sent, not a key state that was observed.
+#[napi(string_enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopKeyboardReturn {
+	/// The window that was key when the takeover began was made key again.
+	#[napi(value = "handedBack")]
+	HandedBack,
+	/// The user clicked, used a shortcut or switched during the takeover, so
+	/// nothing was sent over their choice.
+	#[napi(value = "leftAsChosen")]
+	LeftAsChosen,
+	/// The user's app never left the front (the target was another of its
+	/// windows) and still reported its key window, so nothing was sent.
+	#[napi(value = "kept")]
+	Kept,
+	/// The user's app showed no window: only its front status came back.
+	#[napi(value = "frontOnly")]
+	FrontOnly,
+	/// macOS refused the hand-back or the user's last input was still being
+	/// read, so their window was not made key.
+	#[napi(value = "notSent")]
+	NotSent,
+}
+
+/// What a drag call did: made a text selection, or posted input.
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct DesktopDragResult {
+	/// The selection a macOS background left drag across the text of one
+	/// native text element made through accessibility, read back; absent when
+	/// the drag was posted as input.
+	pub selection:    Option<AxTextSelection>,
+	/// Where focus ended when the drag ran in takeover; see
+	/// [`DesktopFocusReturn`].
+	pub focus_return: Option<DesktopFocusReturn>,
+}
+
+/// What a typing call did.
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct DesktopTypeResult {
+	/// Why the text was sent but the target was not seen reading it before
+	/// focus went back; absent when it was, or the backend does not wait for
+	/// it (only Windows takeover typing does).
+	pub unconfirmed:  Option<String>,
+	/// Where focus ended when typing ran in takeover; see
+	/// [`DesktopFocusReturn`].
+	pub focus_return: Option<DesktopFocusReturn>,
 }
 
 #[napi(object)]
@@ -204,6 +351,10 @@ pub struct AxSnapshot {
 	pub text:       String,
 	pub node_count: u32,
 	pub truncated:  bool,
+	/// The window appeared fully covered around the read, and its app can stop
+	/// updating its tree while covered (Chromium on Windows), so the tree may
+	/// be stale.
+	pub covered:    bool,
 }
 
 #[napi(object)]
@@ -221,6 +372,31 @@ pub struct AxQuery {
 	pub title: Option<String>,
 	pub value: Option<String>,
 	pub limit: Option<u32>,
+}
+
+/// Where `axSelectText` looks for its text and what it selects there.
+#[napi(object)]
+#[derive(Debug, Clone, Default)]
+pub struct AxSelectTextOptions {
+	/// Text that must directly precede the match.
+	pub prefix: Option<String>,
+	/// Text that must directly follow the match.
+	pub suffix: Option<String>,
+	/// `text` (default) selects the match; `start` and `end` place a caret.
+	pub select: Option<String>,
+}
+
+/// The selection read back after `axSelectText`, in UTF-16 code units.
+#[napi(object)]
+#[derive(Debug, Clone)]
+pub struct AxTextSelection {
+	pub start:   u32,
+	pub length:  u32,
+	/// The selected text, empty for a caret.
+	pub text:    String,
+	/// Whether the element is focused in its app: typing and AX insertion
+	/// act on the focused element.
+	pub focused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

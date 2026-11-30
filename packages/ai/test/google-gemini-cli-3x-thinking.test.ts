@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import * as compatAuth from "@marsai-org/catalog/compat/auth";
 import { Effort, type FetchImpl } from "@marsai-org/ai";
 import { streamSimple } from "@marsai-org/ai/stream";
 import type { Context, Model } from "@marsai-org/ai/types";
@@ -45,6 +46,10 @@ function extractThinking(bodyText: string | undefined): GeminiCliThinkingConfig 
 }
 
 describe("google-gemini-cli Gemini 3.x thinking mapping", () => {
+	// Antigravity is paused in its auth rules; its transport stays for when it is turned back on.
+	beforeEach(() => vi.spyOn(compatAuth, "providerDisabledReason").mockReturnValue(undefined));
+	afterEach(() => vi.restoreAllMocks());
+
 	const createFetchMock =
 		(capture: (body: string | undefined) => void): FetchImpl =>
 		(_input, init) => {

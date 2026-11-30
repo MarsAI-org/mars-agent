@@ -18,7 +18,7 @@ export type HangulCompatibilityJamoWidth = "platform" | "unicode" | 1 | 2;
 
 let hangulCompatibilityJamoWidth: HangulCompatibilityJamoWidth = "platform";
 
-// Wire encoding for the native override (see crates/pi-natives text.rs):
+// Wire encoding for the native override (see crates/natives text.rs):
 // 0 = platform default, 1 = narrow, 2 = wide, 3 = unicode (no correction).
 function nativeHangulCompatibilityJamoOverride(width: HangulCompatibilityJamoWidth): number {
 	if (width === "unicode") return 3;
@@ -173,6 +173,77 @@ export function wrapLiteralLine(line: string, width: number): string[] {
 	return rows;
 }
 
+const SGR_SEQUENCE = /\x1b\[([0-9:;]*)m/g;
+const SGR_RESET = "\x1b[0m";
+
+function ellipsisText(kind: Ellipsis): string {
+	switch (kind) {
+		case Ellipsis.Ascii:
+			return "...";
+		case Ellipsis.Omit:
+			return "";
+		default:
+			return "…";
+	}
+}
+
+/**
+ * Background SGR active at the end of `prefix`, or undefined when the row has
+ * no background. Native truncation resets every attribute before its ellipsis,
+ * so only the background needs restoring there.
+ */
+function activeBackground(prefix: string): string | undefined {
+	let background: string | undefined;
+	for (const match of prefix.matchAll(SGR_SEQUENCE)) {
+		const params = match[1]!.split(";");
+		for (let i = 0; i < params.length; i++) {
+			const raw = params[i]!;
+			if (raw.includes(":")) {
+				if (raw.startsWith("48:")) background = `\x1b[${raw}m`;
+				continue;
+			}
+			const code = Number(raw);
+			if (raw === "" || code === 0 || code === 49) {
+				background = undefined;
+			} else if (code === 38 || code === 48) {
+				const mode = params[i + 1];
+				const extra = mode === "5" ? 2 : mode === "2" ? 4 : 0;
+				if (extra > 0 && i + extra < params.length) {
+					if (code === 48) {
+						background = `\x1b[${params.slice(i, i + extra + 1).join(";")}m`;
+					}
+					i += extra;
+				}
+			} else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+				background = `\x1b[${code}m`;
+			}
+		}
+	}
+	return background;
+}
+
+/**
+ * Native truncation closes styling with a full reset before its ellipsis. On a
+ * tinted row that reset also drops the background, so the ellipsis and native
+ * padding lose the row's fill. Re-open the background after the reset and keep
+ * it through the padding.
+ */
+function preserveTruncatedBackground(text: string, truncated: string, kind: Ellipsis): string {
+	// The native fast path returns the original row plus plain padding when it
+	// fits; any reset/ellipsis in it came from the caller, not truncation.
+	if (truncated.startsWith(text) || !text.includes("\x1b")) return truncated;
+	const ellipsis = ellipsisText(kind);
+	const marker = `${SGR_RESET}${ellipsis}`;
+	const at = truncated.lastIndexOf(marker);
+	if (at < 0) return truncated;
+	const suffix = truncated.slice(at + marker.length);
+	if (!/^ *$/.test(suffix)) return truncated;
+	const prefix = truncated.slice(0, at);
+	const background = activeBackground(prefix);
+	if (background === undefined) return truncated;
+	return `${prefix}${SGR_RESET}${background}${ellipsis}${suffix}\x1b[49m`;
+}
+
 export function truncateToWidth(
 	text: string,
 	maxWidth: number,
@@ -180,18 +251,16 @@ export function truncateToWidth(
 	pad?: boolean | null,
 ): string {
 	maxWidth = Math.max(0, maxWidth | 0);
-	// Fast path: every UTF-16 unit is at most 3 cells wide, so a string whose
-	// `length * 3` already fits within `safeWidth` cannot need truncation.
-	if (!pad && text.length * 3 <= maxWidth) {
+	// Fast path: every UTF-16 unit is at most 3 cells wide, so a plain string
+	// whose `length * 3` already fits within `maxWidth` cannot need truncation.
+	// OSC 66 spans are excluded because their display width is metadata-driven,
+	// not proportional to their UTF-16 length.
+	if (!pad && !text.includes("\x1b]66") && text.length * 3 <= maxWidth) {
 		return text;
 	}
-	return nativeTruncateToWidth(
-		text,
-		maxWidth,
-		(typeof ellipsisKind === "string" ? Ellipsis.Omit : ellipsisKind) ?? Ellipsis.Unicode,
-		pad ?? false,
-		DEFAULT_TAB_WIDTH,
-	);
+	const kind = (typeof ellipsisKind === "string" ? Ellipsis.Omit : ellipsisKind) ?? Ellipsis.Unicode;
+	const truncated = nativeTruncateToWidth(text, maxWidth, kind, pad ?? false, DEFAULT_TAB_WIDTH);
+	return preserveTruncatedBackground(text, truncated, kind);
 }
 
 export function wrapTextWithAnsi(text: string, width: number): string[] {
@@ -217,6 +286,16 @@ const TAB_SPACES = " ".repeat(DEFAULT_TAB_WIDTH);
  */
 export function replaceTabs(text: string): string {
 	return text.replaceAll("\t", TAB_SPACES);
+}
+
+/** Tabs expanded and line breaks collapsed to spaces, for text confined to one rendered row. */
+export function singleLine(text: string): string {
+	return replaceTabs(text).replace(/[\r\n]+/g, " ");
+}
+
+/** A non-negative integer cell width; non-finite input becomes `fallback`. */
+export function finiteWidth(width: number, fallback = 0): number {
+	return Number.isFinite(width) ? Math.max(0, Math.trunc(width)) : fallback;
 }
 
 /**

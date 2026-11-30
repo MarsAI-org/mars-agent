@@ -7,7 +7,6 @@
  * spawned subagent.
  */
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
-import { scaledTimeout } from "../test-timeout";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -24,6 +23,7 @@ import type { AgentSession } from "@marsai-org/coding-agent/session/agent-sessio
 import { runSubprocess } from "@marsai-org/coding-agent/task/executor";
 import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@marsai-org/utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
+import { localSession } from "../helpers/local-session";
 
 const AGENT_ID = "ParkedRelease";
 const MOCK_API_SOURCE = "test/parked-subagent-session-release";
@@ -50,12 +50,12 @@ function restoreEnvValue(key: string, value: string | undefined): void {
 
 beforeEach(async () => {
 	savedEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
-	root = await fs.mkdtemp(path.join(os.tmpdir(), "mars-parked-release-"));
+	root = await fs.mkdtemp(path.join(os.tmpdir(), "omp-parked-release-"));
 	const home = path.join(root, "home");
 	await fs.mkdir(home, { recursive: true });
 	restoreEnvValue("HOME", home);
 	vi.spyOn(os, "homedir").mockReturnValue(home);
-	setAgentDir(path.join(home, ".mars", "agent"));
+	setAgentDir(path.join(home, ".omp", "agent"));
 	AgentRegistry.resetGlobalForTests();
 	AgentLifecycleManager.resetGlobalForTests();
 	registerMockApi(MOCK_API_SOURCE);
@@ -79,7 +79,7 @@ afterEach(async () => {
 function weakRefToLiveSession(id: string): WeakRef<AgentSession> {
 	const session = AgentRegistry.global().get(id)?.session;
 	if (!session) throw new Error(`subagent ${id} has no live session to observe`);
-	return new WeakRef(session);
+	return new WeakRef(localSession(session));
 }
 
 async function collected(ref: WeakRef<object>, deadlineMs: number): Promise<boolean> {
@@ -94,8 +94,7 @@ async function collected(ref: WeakRef<object>, deadlineMs: number): Promise<bool
 
 /** Makes a settings write in the live session's own overlay, then observes the overlay weakly (outside the test body). */
 function writeAndObserveLiveSettings(id: string): WeakRef<Settings> {
-	const session = AgentRegistry.global().get(id)?.session;
-	if (!session) throw new Error(`subagent ${id} has no live session to observe`);
+	const session = localSession(AgentRegistry.global().get(id)?.session);
 	cfgContextPromotionEnabled.set(session, true);
 	return new WeakRef(session.settings);
 }
@@ -104,7 +103,7 @@ function writeAndObserveLiveSettings(id: string): WeakRef<Settings> {
 async function runKeptAliveSubagent(): Promise<{ release(): void; close(): void }> {
 	// Under the isolated HOME: project discovery walks up from cwd and stops at os.homedir(). On Windows
 	// os.tmpdir() lives under the real home, so a cwd outside the fake HOME would walk into the real
-	// ~/.mars and load the developer's installed plugins as project plugins.
+	// ~/.omp and load the developer's installed plugins as project plugins.
 	const cwd = path.join(root, "home", "work");
 	const artifactsDir = path.join(root, "artifacts");
 	await fs.mkdir(cwd, { recursive: true });
@@ -164,46 +163,38 @@ async function runKeptAliveSubagent(): Promise<{ release(): void; close(): void 
 	};
 }
 
-it(
-	"releases a parked keep-alive subagent's session while the agent stays revivable",
-	async () => {
-		const run = await runKeptAliveSubagent();
-		try {
-			const sessionRef = weakRefToLiveSession(AGENT_ID);
-			await AgentLifecycleManager.global().park(AGENT_ID);
-			expect(AgentRegistry.global().get(AGENT_ID)).toMatchObject({ status: "parked", session: null });
-			expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
+it("releases a parked keep-alive subagent's session while the agent stays revivable", async () => {
+	const run = await runKeptAliveSubagent();
+	try {
+		const sessionRef = weakRefToLiveSession(AGENT_ID);
+		await AgentLifecycleManager.global().park(AGENT_ID);
+		expect(AgentRegistry.global().get(AGENT_ID)).toMatchObject({ status: "parked", session: null });
+		expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
 
-			run.release();
-			expect(await collected(sessionRef, COLLECT_DEADLINE_MS)).toBe(true);
-			// Still adopted after collection: the release did not come from dropping the reviver.
-			expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
-		} finally {
-			run.close();
-		}
-	},
-	scaledTimeout(30000),
-);
+		run.release();
+		expect(await collected(sessionRef, COLLECT_DEADLINE_MS)).toBe(true);
+		// Still adopted after collection: the release did not come from dropping the reviver.
+		expect(AgentLifecycleManager.global().has(AGENT_ID)).toBe(true);
+	} finally {
+		run.close();
+	}
+}, 30_000);
 
-it(
-	"parks without retaining the run's settings overlay and revives with the settings it wrote",
-	async () => {
-		const run = await runKeptAliveSubagent();
-		try {
-			// A write the subagent made to its own settings during the run.
-			const settingsRef = writeAndObserveLiveSettings(AGENT_ID);
+it("parks without retaining the run's settings overlay and revives with the settings it wrote", async () => {
+	const run = await runKeptAliveSubagent();
+	try {
+		// A write the subagent made to its own settings during the run.
+		const settingsRef = writeAndObserveLiveSettings(AGENT_ID);
 
-			await AgentLifecycleManager.global().park(AGENT_ID);
-			run.release();
-			// The reviver held the run's whole overlay — merged view, memoized values, listener buckets —
-			// for as long as the parked agent stayed adopted.
-			expect(await collected(settingsRef, COLLECT_DEADLINE_MS)).toBe(true);
+		await AgentLifecycleManager.global().park(AGENT_ID);
+		run.release();
+		// The reviver held the run's whole overlay — merged view, memoized values, listener buckets —
+		// for as long as the parked agent stayed adopted.
+		expect(await collected(settingsRef, COLLECT_DEADLINE_MS)).toBe(true);
 
-			const revived = await AgentLifecycleManager.global().ensureLive(AGENT_ID);
-			expect(cfgContextPromotionEnabled.get(revived)).toBe(true);
-		} finally {
-			run.close();
-		}
-	},
-	scaledTimeout(30000),
-);
+		const revived = localSession(await AgentLifecycleManager.global().ensureLive(AGENT_ID));
+		expect(cfgContextPromotionEnabled.get(revived)).toBe(true);
+	} finally {
+		run.close();
+	}
+}, 30_000);

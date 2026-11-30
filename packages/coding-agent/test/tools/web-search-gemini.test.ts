@@ -4,7 +4,7 @@ import { ThinkingLevel } from "@marsai-org/agent-core";
 import { AuthStorage, type FetchImpl, type Model, SqliteAuthCredentialStore } from "@marsai-org/ai";
 import { buildModel } from "@marsai-org/catalog/build";
 import { getBundledModel } from "@marsai-org/catalog/models";
-import { serializeCloudflareAiGatewayCredential } from "@marsai-org/catalog/wire/cloudflare-ai-gateway";
+import { serializeCloudflareCredential } from "@marsai-org/catalog/wire/cloudflare";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
 import { GeminiProvider, searchGemini } from "@marsai-org/coding-agent/web/search/providers/gemini";
 
@@ -183,7 +183,7 @@ describe("searchGemini tools serialization", () => {
 		const gatewayAuthStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
 		gatewayAuthStorage.keys.setRuntime(
 			"cloudflare-ai-gateway",
-			serializeCloudflareAiGatewayCredential("test-cloudflare-key", "account", "gateway"),
+			serializeCloudflareCredential({ token: "test-cloudflare-key", accountId: "account", gatewayId: "gateway" }),
 		);
 		const gatewayRegistry = new ModelRegistry(gatewayAuthStorage);
 		const gatewayModel = geminiDeveloperModel(
@@ -412,5 +412,16 @@ describe("searchGemini tools serialization", () => {
 				fetch: mockGeminiFetch("data: {}\n\n"),
 			}),
 		).rejects.toThrow("Gemini API returned an empty grounded response");
+	});
+
+	it("does not tag Antigravity search requests with the requestType that draws false 429 quota errors", async () => {
+		const fetchMock = mockGeminiFetch();
+		await searchGemini({
+			...makeParams("antigravity search", getBundledModel("google-antigravity", "gemini-3.8-flash")),
+			fetch: fetchMock,
+		});
+
+		expect(capturedRequest?.body?.userAgent).toBe("antigravity");
+		expect(capturedRequest?.body?.requestType).toBeUndefined();
 	});
 });

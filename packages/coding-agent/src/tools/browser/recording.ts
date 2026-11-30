@@ -13,6 +13,7 @@ import {
 	buildChangedFrameContactSheetPng,
 	requireMediaBinary,
 	runFfmpeg,
+	selectH264Encoder,
 } from "../../utils/video";
 import { resolveToCwd } from "../path-utils";
 import { readPageViewport } from "./launch";
@@ -250,14 +251,14 @@ export function installCursorOverlay(): void {
 		if (document.getElementById("__omp_recording_cursor__")) return;
 		root = document.createElement("div");
 		root.id = "__omp_recording_cursor__";
-		root.setAttribute("aria-label", "Mars recording cursor overlay");
+		root.setAttribute("aria-label", "OMP recording cursor overlay");
 		root.setAttribute("aria-hidden", "true");
 		root.setAttribute("inert", "");
 		root.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none;overflow:hidden";
 		const shadow = root.attachShadow({ mode: "open" });
 		const style = document.createElement("style");
 		style.textContent =
-			".pointer{position:absolute;left:0;top:0;width:0;height:0;border-left:8px solid white;border-top:14px solid black;border-right:4px solid transparent;filter:drop-shadow(0 0 1px white);transform:translate(-100px,-100px);transform-origin:0 0}.ripple{position:absolute;width:8px;height:8px;margin:-4px;border:2px solid #fff;border-radius:999px;box-shadow:0 0 0 1px #000;animation:mars-recording-ripple .45s ease-out forwards}@keyframes mars-recording-ripple{to{width:34px;height:34px;margin:-17px;opacity:0}}";
+			".pointer{position:absolute;left:0;top:0;width:0;height:0;border-left:8px solid white;border-top:14px solid black;border-right:4px solid transparent;filter:drop-shadow(0 0 1px white);transform:translate(-100px,-100px);transform-origin:0 0}.ripple{position:absolute;width:8px;height:8px;margin:-4px;border:2px solid #fff;border-radius:999px;box-shadow:0 0 0 1px #000;animation:omp-recording-ripple .45s ease-out forwards}@keyframes omp-recording-ripple{to{width:34px;height:34px;margin:-17px;opacity:0}}";
 		pointer = document.createElement("div");
 		pointer.className = "pointer";
 		shadow.append(style, pointer);
@@ -402,33 +403,34 @@ async function encodeRecording(active: ActiveRecording, durationMs: number, sign
 	const fpsFilter = `fps=${active.options.fps}`;
 	const extension = path.extname(active.path).toLowerCase();
 	if (extension === ".mp4") {
-		const input = [
-			"-f",
-			"concat",
-			"-safe",
-			"0",
-			"-i",
-			absoluteConcatFile,
-			"-an",
-			"-vf",
-			`${fpsFilter},scale=trunc(iw/2)*2:trunc(ih/2)*2`,
-		];
-		const crf = String(Math.round(((100 - quality) * 51) / 100));
-		const output = ["-pix_fmt", "yuv420p", "-movflags", "+faststart", active.path];
-		const encoders = await availableH264Encoders();
-		let lastError: unknown;
-		for (const encoder of encoders) {
-			try {
-				await runFfmpeg([...input, "-c:v", encoder, "-crf", crf, ...output], signal);
-				return;
-			} catch (error) {
-				// A crash, not an encoder-selection failure: retrying another
-				// encoder would obscure the real cause.
-				if (signal?.aborted) throw error;
-				lastError = error;
-			}
-		}
-		throw lastError;
+		// Probe the H.264 encoders this ffmpeg advertises: `libx264` is missing from
+		// distro builds that link OpenH264 (and macOS adds VideoToolbox), where a
+		// hard-coded encoder made the recording fail with "Unknown encoder".
+		const encoder = selectH264Encoder(await availableH264Encoders()) ?? "libx264";
+		await runFfmpeg(
+			[
+				"-f",
+				"concat",
+				"-safe",
+				"0",
+				"-i",
+				absoluteConcatFile,
+				"-an",
+				"-vf",
+				`${fpsFilter},scale=trunc(iw/2)*2:trunc(ih/2)*2`,
+				"-c:v",
+				encoder,
+				"-crf",
+				String(Math.round(((100 - quality) * 51) / 100)),
+				"-pix_fmt",
+				"yuv420p",
+				"-movflags",
+				"+faststart",
+				active.path,
+			],
+			signal,
+		);
+		return;
 	}
 	const input = ["-f", "concat", "-safe", "0", "-i", absoluteConcatFile, "-an", "-vf", fpsFilter];
 	try {
@@ -499,7 +501,7 @@ export class RecordingController {
 		this.#starting = true;
 		let spool: TempDir | undefined;
 		try {
-			spool = await TempDir.create("mars-browser-recording-");
+			spool = await TempDir.create("@omp-browser-recording-");
 			if (validated.cursor) await source.installCursor(signal);
 			const viewport = await source.viewport(signal);
 			const active: ActiveRecording = {

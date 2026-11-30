@@ -166,7 +166,7 @@ ${chalk.bold("Options:")}
   --no-gitignore        Include files excluded by .gitignore
 
 ${chalk.bold("Environment:")}
-  MARS_WALK_WORKERS=N   Set filesystem walker workers (default 4, 0 = auto)
+  MARS_WALK_WORKERS=N   Walker threads (default: 4 on macOS, 8 on Linux; 0 = default)
 
 ${chalk.bold("Examples:")}
   ${APP_NAME} grep "import" src/

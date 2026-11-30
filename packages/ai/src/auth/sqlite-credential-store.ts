@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { authPolicyFor } from "@marsai-org/catalog/compat/auth";
 import { parseAlibabaTokenPlanCredential } from "@marsai-org/catalog/wire/alibaba-token-plan";
-import { parseCloudflareAiGatewayCredential } from "@marsai-org/catalog/wire/cloudflare-ai-gateway";
+import { parseCloudflareCredential } from "@marsai-org/catalog/wire/cloudflare";
 import {
 	getAgentDbPath,
 	getDbBusyTimeoutMs,
@@ -18,7 +18,7 @@ import {
 	logger,
 	openSqliteDatabase,
 } from "@marsai-org/utils";
-import type { AuthCredentialStore, CredentialRefreshLeaseFence } from "./store";
+import type { AuthCredentialStore, CredentialRefreshLeaseFence, CredentialRefreshLeaseHolder } from "./store";
 import type {
 	AuthCredential,
 	DisabledCredentialSummary,
@@ -235,7 +235,11 @@ function resolveRowCredentialIdentityKey(provider: string, row: AuthRow): string
 	return credential?.type === "oauth" ? resolveCredentialIdentityKey(provider, credential) : null;
 }
 
-function matchesReplacementCredential(
+/**
+ * Whether upserting `incoming` replaces the active row holding `existing` (stored
+ * under `existingIdentityKey`) instead of inserting a new row beside it.
+ */
+export function matchesReplacementCredential(
 	provider: string,
 	existing: AuthCredential | null,
 	existingIdentityKey: string | null,
@@ -250,9 +254,9 @@ function matchesReplacementCredential(
 			const incomingToken = parseAlibabaTokenPlanCredential(incoming.key)?.token;
 			return existingToken !== undefined && existingToken === incomingToken;
 		}
-		if (provider === "cloudflare-ai-gateway") {
-			const existingToken = parseCloudflareAiGatewayCredential(existing.key)?.token;
-			const incomingToken = parseCloudflareAiGatewayCredential(incoming.key)?.token;
+		if (provider === "cloudflare-ai-gateway" || provider === "cloudflare-workers-ai") {
+			const existingToken = parseCloudflareCredential(existing.key)?.token;
+			const incomingToken = parseCloudflareCredential(incoming.key)?.token;
 			return existingToken !== undefined && existingToken === incomingToken;
 		}
 		return false;
@@ -304,6 +308,23 @@ function matchesReplacementCredential(
 		if (existingIdentifiers?.includes(identifier)) return true;
 	}
 	return false;
+}
+
+/**
+ * Whether two OAuth credentials belong to the same account of the same organization,
+ * whichever identity key each is stored under. The email decides when both carry one;
+ * otherwise a matching account id does, unless it is the organization's own id (a
+ * ChatGPT workspace id shared by every member). Project ids are shared between users
+ * (every consumer Antigravity login has the same one) and never count.
+ */
+export function isSameOAuthAccount(a: OAuthCredential, b: OAuthCredential): boolean {
+	const orgId = normalizeStoredAccountId(a.orgId);
+	if (orgId !== normalizeStoredAccountId(b.orgId)) return false;
+	const emailA = normalizeStoredEmail(a.email);
+	const emailB = normalizeStoredEmail(b.email);
+	if (emailA !== null && emailB !== null) return emailA === emailB;
+	const accountId = normalizeStoredAccountId(a.accountId);
+	return accountId !== null && accountId !== orgId && accountId === normalizeStoredAccountId(b.accountId);
 }
 
 function extractOAuthCredentialIdentifiers(credential: OAuthCredential): string[] {
@@ -408,6 +429,8 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#lastCredentialBlockSweepMs = Number.NEGATIVE_INFINITY;
 	#acquireCredentialRefreshLeaseStmt: Statement;
 	#getCredentialRefreshLeaseStmt: Statement;
+	#getCredentialRefreshLeaseHolderStmt: Statement;
+	#handBackCredentialRefreshLeaseStmt: Statement;
 	#renewCredentialRefreshLeaseStmt: Statement;
 	#releaseCredentialRefreshLeaseStmt: Statement;
 	#getCredentialStateStmt: Statement;
@@ -529,6 +552,12 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#getCredentialRefreshLeaseStmt = this.#db.prepare(
 			"SELECT expires_at_ms FROM auth_credential_refresh_leases WHERE credential_id = ?",
 		);
+		this.#getCredentialRefreshLeaseHolderStmt = this.#db.prepare(
+			"SELECT owner, expires_at_ms FROM auth_credential_refresh_leases WHERE credential_id = ?",
+		);
+		this.#handBackCredentialRefreshLeaseStmt = this.#db.prepare(
+			`UPDATE auth_credential_refresh_leases SET owner = ?, expires_at_ms = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE credential_id = ? AND owner = ?`,
+		);
 		this.#renewCredentialRefreshLeaseStmt = this.#db.prepare(
 			`UPDATE auth_credential_refresh_leases SET expires_at_ms = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE credential_id = ? AND owner = ?`,
 		);
@@ -597,7 +626,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	 * Install the per-connection busy handler so lock-taking statements wait for
 	 * a contended writer instead of failing immediately (Bun defaults
 	 * `busy_timeout` to 0). MUST run before the first lock-taking statement on
-	 * the connection: concurrent mars startups race WAL recovery and the leases
+	 * the connection: concurrent omp startups race WAL recovery and the leases
 	 * DDL. Uses the centralized timeout so headless hosts keep their bounded
 	 * busy wait instead of the interactive 5s value. See issues #2421, #7298.
 	 */
@@ -608,7 +637,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#initializeSchema(): void {
 		// Install the busy handler BEFORE any lock-taking statement (incl.
 		// `PRAGMA journal_mode=WAL`, which acquires an exclusive lock during WAL
-		// recovery). Without this, concurrent mars startups can crash here with
+		// recovery). Without this, concurrent omp startups can crash here with
 		// `SQLITE_BUSY` / `SQLITE_BUSY_RECOVERY`. Re-setting when opened via
 		// `open()` (which already installed it) is idempotent. See issue #2421.
 		SqliteAuthCredentialStore.#installBusyTimeout(this.#db);
@@ -625,6 +654,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 				expires_at INTEGER NOT NULL
 			);
 			CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at);
+			CREATE TABLE IF NOT EXISTS auth_broker_local_providers (
+				provider TEXT PRIMARY KEY,
+				created_at INTEGER NOT NULL
+			);
 			CREATE TABLE IF NOT EXISTS usage_history (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				recorded_at INTEGER NOT NULL,
@@ -1764,6 +1797,24 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		return result.changes === 1;
 	}
 
+	getCredentialRefreshLeaseHolder(credentialId: number): CredentialRefreshLeaseHolder | undefined {
+		const row = this.#getCredentialRefreshLeaseHolderStmt.get(credentialId) as
+			| { owner?: string; expires_at_ms?: number }
+			| undefined;
+		if (typeof row?.owner !== "string" || typeof row.expires_at_ms !== "number") return undefined;
+		return { owner: row.owner, expiresAtMs: row.expires_at_ms };
+	}
+
+	handBackCredentialRefreshLease(credentialId: number, owner: string, holder: CredentialRefreshLeaseHolder): boolean {
+		const result = this.#handBackCredentialRefreshLeaseStmt.run(
+			holder.owner,
+			holder.expiresAtMs,
+			credentialId,
+			owner,
+		) as { changes: number };
+		return result.changes === 1;
+	}
+
 	releaseCredentialRefreshLease(credentialId: number, owner: string): void {
 		try {
 			this.#releaseCredentialRefreshLeaseStmt.run(credentialId, owner);
@@ -2037,6 +2088,30 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	}
 
 	/**
+	 * Providers whose logins this machine keeps although an auth broker is
+	 * configured: the broker stored them but would not serve them back.
+	 * Maintained by `HybridAuthCredentialStore`.
+	 */
+	listBrokerLocalProviders(): string[] {
+		const rows = this.#db.query<{ provider: string }, []>("SELECT provider FROM auth_broker_local_providers").all();
+		return rows.map(row => row.provider);
+	}
+
+	/** Record `provider` in {@link listBrokerLocalProviders}; a no-op when already listed. */
+	markBrokerLocalProvider(provider: string): void {
+		this.#db
+			.query(
+				`INSERT OR IGNORE INTO auth_broker_local_providers (provider, created_at) VALUES (?, ${SQLITE_NOW_EPOCH})`,
+			)
+			.run(provider);
+	}
+
+	/** Drop `provider` from {@link listBrokerLocalProviders}, so its next login tries the broker again. */
+	unmarkBrokerLocalProvider(provider: string): void {
+		this.#db.query("DELETE FROM auth_broker_local_providers WHERE provider = ?").run(provider);
+	}
+
+	/**
 	 * SQLite increments `data_version` when another connection commits. Own
 	 * writes leave it unchanged and already notify AuthStorage directly.
 	 */
@@ -2114,6 +2189,8 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#deleteCachePrefixStmt.finalize();
 		this.#acquireCredentialRefreshLeaseStmt.finalize();
 		this.#getCredentialRefreshLeaseStmt.finalize();
+		this.#getCredentialRefreshLeaseHolderStmt.finalize();
+		this.#handBackCredentialRefreshLeaseStmt.finalize();
 		this.#renewCredentialRefreshLeaseStmt.finalize();
 		this.#releaseCredentialRefreshLeaseStmt.finalize();
 		this.#getCredentialStateStmt.finalize();

@@ -1,7 +1,7 @@
 /**
  * Skillshare install manifest (`skills.json`) and lockfile (`skills.lock.json`).
  *
- * Project files live in the active project's `.mars/` directory (the same root
+ * Project files live in the active project's `.omp/` directory (the same root
  * the plugin registry uses); user-global files live in the agent dir. Unpacked
  * packages live in a shared store: `<config root>/skillshare/@scope/name/<version>/`.
  */
@@ -62,22 +62,22 @@ export function parseSkillId(id: string): { scope: string; name: string } | null
 	return { scope: id.slice(1, slash), name: id.slice(slash + 1) };
 }
 
-/** Manifest + lock paths for the user-global install (`~/.mars/agent/`). */
+/** Manifest + lock paths for the user-global install (`~/.omp/agent/`). */
 export function getGlobalSkillsInstallPaths(): SkillsInstallPaths {
 	return installPathsIn(getAgentDir());
 }
 
 /**
- * Manifest + lock paths for a project: the nearest `.mars/` walking up from
- * `cwd`, else the git root's `.mars/`, else `<cwd>/.mars/`. Throws when `cwd` is
- * the home directory, whose `.mars/` is the user config root, not a project.
+ * Manifest + lock paths for a project: the nearest `.omp/` walking up from
+ * `cwd`, else the git root's `.omp/`, else `<cwd>/.omp/`. Throws when `cwd` is
+ * a discovery ceiling or a user config root rather than a project root.
  */
 export async function getProjectSkillsInstallPaths(cwd: string): Promise<SkillsInstallPaths> {
 	const registryPath = await resolveOrDefaultProjectRegistryPath(cwd);
 	if (!registryPath) {
-		throw new Error("The home directory is not a project; pass --global to install for your user.");
+		throw new Error("This directory is not a project root; pass --global to install for your user.");
 	}
-	// `<root>/.mars/plugins/installed_plugins.json` → `<root>/.mars`
+	// `<root>/.omp/plugins/installed_plugins.json` → `<root>/.omp`
 	return installPathsIn(path.dirname(path.dirname(registryPath)));
 }
 

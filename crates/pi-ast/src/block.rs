@@ -7,8 +7,13 @@
 //! line that opens an `if` / `function` / `struct` resolves to that construct's
 //! full span; pointing at a continuation line or a lone closing delimiter
 //! resolves to nothing.
+//!
+//! The first outer attribute of a Rust item, `#[...]` or a `///` / `/** */`
+//! doc comment, resolves through the item, as the first decorator line does
+//! in grammars that nest decorators inside the declaration. Any other outer
+//! attribute resolves to its first line only, whatever its height.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -59,18 +64,51 @@ fn first_content_column(code: &str, row: usize) -> Option<usize> {
 /// node begins on that line, or the resolved subtree contains a syntax error.
 pub fn block_range_at(options: BlockRangeOptions) -> Result<Option<BlockRange>> {
 	let BlockRangeOptions { code, lang, path, line } = options;
+	Ok(resolve_block(&code, lang.as_deref(), path.as_deref(), line)?.map(|(lines, _)| lines))
+}
+
+/// Byte range of the complete lines of the multiline block starting on `line`.
+///
+/// Excludes the block's terminal newline. Rejects a shared closing line so
+/// moving or deleting the block cannot take a neighbouring statement with it.
+pub fn standalone_block_at(code: &str, path: &str, line: u32) -> Result<Option<Range<usize>>> {
+	let Some((lines, bytes)) = resolve_block(code, None, Some(path), line)? else {
+		return Ok(None);
+	};
+	if lines.start_line != line || lines.end_line <= line {
+		return Ok(None);
+	}
+	let start = code[..bytes.start].rfind('\n').map_or(0, |at| at + 1);
+	let node_end = code[..bytes.end]
+		.strip_suffix('\n')
+		.map_or(bytes.end, str::len);
+	let end = code[node_end..]
+		.find('\n')
+		.map_or(code.len(), |at| node_end + at);
+	if !code[start..bytes.start].trim().is_empty() || !code[node_end..end].trim().is_empty() {
+		return Ok(None);
+	}
+	Ok(Some(start..end))
+}
+
+fn resolve_block(
+	code: &str,
+	lang: Option<&str>,
+	path: Option<&str>,
+	line: u32,
+) -> Result<Option<(BlockRange, Range<usize>)>> {
 	if line == 0 || code.is_empty() {
 		return Ok(None);
 	}
-	let Some(language) = resolve_language(lang.as_deref(), path.as_deref()) else {
+	let Some(language) = resolve_language(lang, path) else {
 		return Ok(None);
 	};
 	let row = (line - 1) as usize;
-	let Some(col) = first_content_column(&code, row) else {
+	let Some(col) = first_content_column(code, row) else {
 		return Ok(None);
 	};
 
-	let Some(tree) = parse_cached(&code, language)? else {
+	let Some(tree) = parse_cached(code, language, path)? else {
 		return Ok(None);
 	};
 	let root = tree.root_node();
@@ -122,10 +160,74 @@ pub fn block_range_at(options: BlockRangeOptions) -> Result<Option<BlockRange>> 
 	if node.has_error() {
 		return Ok(None);
 	}
-	Ok(Some(BlockRange {
-		start_line: node_start_line(node),
-		end_line:   node_content_end_line(node),
-	}))
+	let Some((end_line, end_byte)) = block_end(node) else {
+		return Ok(None);
+	};
+	Ok(Some((
+		BlockRange { start_line: node_start_line(node), end_line },
+		node.start_byte()..end_byte,
+	)))
+}
+
+/// The last line of the block that `node` opens: the last line of `node`
+/// itself, or of the item that `node` annotates when it is the first outer
+/// attribute of a Rust item.
+///
+/// tree-sitter-rust keeps an outer attribute (`#[...]`) as an `attribute_item`
+/// beside the item it annotates, and an outer doc comment (`///`, `/** */`),
+/// which Rust reads as a `#[doc]` attribute, as a comment beside it. The
+/// Python, TypeScript and Java grammars instead nest decorators and
+/// annotations inside the declaration, which therefore begins on the first
+/// decorator line. Skipping further attributes and comments reaches the
+/// annotated item, so the first outer attribute opens the same construct the
+/// first decorator does. Any other outer attribute, a later one of the same
+/// item or one with no item after it, ends on its own first line whatever
+/// its height, so a block edit refuses it like a one-line node, as it
+/// refuses a later decorator. Plain comments, inner doc comments and inner
+/// attributes (`inner_attribute_item`) keep their own span. Returns `None`
+/// when a skipped attribute or the item carries a syntax error, for the same
+/// reason the caller refuses an error inside `node`.
+fn block_end(node: Node<'_>) -> Option<(u32, usize)> {
+	if !is_outer_attribute(node) {
+		return Some((node_content_end_line(node), node.end_byte()));
+	}
+	if is_first_outer_attribute(node) {
+		let mut next = node.next_named_sibling();
+		while let Some(sibling) = next {
+			if sibling.has_error() {
+				return None;
+			}
+			if !sibling.is_extra() && sibling.kind() != "attribute_item" {
+				return Some((node_content_end_line(sibling), sibling.end_byte()));
+			}
+			next = sibling.next_named_sibling();
+		}
+	}
+	Some((node_start_line(node), node.end_byte()))
+}
+
+/// Is `node` an outer attribute of the Rust item after it: an
+/// `attribute_item`, or a comment with an outer doc marker (`///`, `/** */`)?
+fn is_outer_attribute(node: Node<'_>) -> bool {
+	node.kind() == "attribute_item"
+		|| (node.is_extra() && node.child_by_field_name("outer").is_some())
+}
+
+/// Is no outer attribute of the same item above `node`? Plain comments
+/// between outer attributes do not end the group, and anything else above
+/// (an earlier item, an inner attribute, the container's opening line) does.
+fn is_first_outer_attribute(node: Node<'_>) -> bool {
+	let mut prev = node.prev_named_sibling();
+	while let Some(sibling) = prev {
+		if is_outer_attribute(sibling) {
+			return false;
+		}
+		if !sibling.is_extra() {
+			return true;
+		}
+		prev = sibling.prev_named_sibling();
+	}
+	true
 }
 
 /// Is `parent` a statement-sequence container that `node` merely opens? These
@@ -314,7 +416,7 @@ pub fn enclosing_block_boundaries(options: EnclosingBoundaryOptions) -> Result<O
 	let Some(language) = resolve_language(lang.as_deref(), path.as_deref()) else {
 		return Ok(None);
 	};
-	let Some(tree) = parse_cached(&code, language)? else {
+	let Some(tree) = parse_cached(&code, language, path.as_deref())? else {
 		return Ok(None);
 	};
 	let root = tree.root_node();
@@ -344,14 +446,15 @@ pub struct NodeSpan {
 ///
 /// The next block query over the same source and language is then a cache
 /// hit. Does nothing for empty source or an unrecognized language, where the
-/// queries never parse either, nor for a source the cache will not retain
-/// (the tree would be discarded and parsed again by the query).
+/// queries never parse either, nor for a source over
+/// [`MAX_ENTRY_SOURCE_BYTES`], where a typical tree would not fit the cache's
+/// memory budget (it would be discarded and parsed again by the query).
 pub fn warm_parse(code: &str, lang: Option<&str>, path: Option<&str>) -> Result<()> {
 	if !code.is_empty()
 		&& code.len() <= MAX_ENTRY_SOURCE_BYTES
 		&& let Some(language) = resolve_language(lang, path)
 	{
-		parse_cached(code, language)?;
+		parse_cached(code, language, path)?;
 	}
 	Ok(())
 }
@@ -383,7 +486,7 @@ pub fn node_chain_at(options: BlockRangeOptions) -> Result<Option<Vec<NodeSpan>>
 	let Some(col) = first_content_column(&code, row) else {
 		return Ok(None);
 	};
-	let Some(tree) = parse_cached(&code, language)? else {
+	let Some(tree) = parse_cached(&code, language, path.as_deref())? else {
 		return Ok(None);
 	};
 	let root = tree.root_node();
@@ -690,6 +793,120 @@ mod tests {
 	fn resolves_rust_struct_block() {
 		let code = "struct A;\nstruct B {\n    x: u32,\n}\n";
 		assert_eq!(resolve(code, "r.rs", 2), Some(BlockRange { start_line: 2, end_line: 4 }));
+	}
+
+	/// tree-sitter-rust keeps an outer attribute beside the item it
+	/// annotates, so the attribute line alone is a one-line node. A block
+	/// anchored on the first attribute of an item must run through the item,
+	/// as it does from the first Python decorator or Java annotation, and stop
+	/// before the next item.
+	#[test]
+	fn rust_outer_attribute_resolves_through_the_annotated_item() {
+		assert_eq!(
+			resolve(RUST_ANNOTATED, "x.rs", 3),
+			Some(BlockRange { start_line: 3, end_line: 6 })
+		);
+		// Stacked attributes with a doc comment between them: the first one
+		// opens the whole run.
+		let stacked = "#[derive(Debug)]\n/// Docs.\n#[serde(default)]\nstruct S {\n    x: \
+		               u32,\n}\n\nfn next() {}\n";
+		assert_eq!(resolve(stacked, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 6 }));
+		// An attribute that spans several lines runs on through the item too,
+		// rather than ending at its own closing line.
+		let multi_line = "#[cfg(all(\n    unix,\n    feature = \"x\"\n))]\nfn f() {}\n";
+		assert_eq!(resolve(multi_line, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 5 }));
+		// An earlier item and a plain comment above do not make an attribute a
+		// later one: only attributes and doc comments of the same item do.
+		let after_item = "fn g() {}\n// note\n#[test]\nfn f() {\n}\n";
+		assert_eq!(resolve(after_item, "x.rs", 3), Some(BlockRange { start_line: 3, end_line: 5 }));
+	}
+
+	/// Rust reads an outer doc comment as a `#[doc]` attribute, and
+	/// tree-sitter-rust keeps it beside the item as a comment. The first one of
+	/// an item opens the item like the first attribute does, past any
+	/// attributes below it.
+	#[test]
+	fn rust_outer_doc_comment_resolves_through_the_documented_item() {
+		let documented = "/// Docs.\n#[derive(Debug)]\n#[serde(default)]\nstruct S {\n    x: \
+		                  u32,\n}\n\nfn next() {}\n";
+		assert_eq!(resolve(documented, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 6 }));
+		let block_doc = "/**\n * Docs.\n */\nfn f() {\n    work();\n}\n";
+		assert_eq!(resolve(block_doc, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 6 }));
+	}
+
+	/// A line that annotates no following item resolves to a single line,
+	/// which the edit layer refuses as a block: an outer attribute or doc
+	/// comment with nothing after it (its first line, whatever its height), an
+	/// inner attribute or inner doc comment (they belong to the enclosing
+	/// module), and a plain comment.
+	#[test]
+	fn rust_line_that_annotates_no_item_stays_one_line() {
+		let cases = [
+			("impl S {\n    fn f() {}\n    #[allow(dead_code)]\n    // note\n}\n", 3),
+			("impl S {\n    fn f() {}\n    #[cfg(all(\n        unix,\n    ))]\n}\n", 3),
+			("impl S {\n    fn f() {}\n    /// Dangling docs.\n}\n", 3),
+			("#![allow(dead_code)]\nfn f() {\n    work();\n}\n", 1),
+			("//! Crate docs.\nfn f() {\n    work();\n}\n", 1),
+			("// Note.\nfn f() {\n    work();\n}\n", 1),
+		];
+		for (code, line) in cases {
+			assert_eq!(
+				resolve(code, "x.rs", line),
+				Some(BlockRange { start_line: line, end_line: line }),
+				"{code:?}"
+			);
+		}
+	}
+
+	/// Only the first outer attribute or doc comment of an item opens it, as
+	/// only the first decorator does in Python, TypeScript and Java. A later
+	/// one of the same item, also across a plain comment, resolves to its
+	/// first line only, whatever its height, which the edit layer refuses as a
+	/// block.
+	#[test]
+	fn rust_later_attribute_or_doc_comment_of_an_item_stays_one_line() {
+		let cases = [
+			("#[derive(Debug)]\n#[serde(default)]\nstruct S {\n    x: u32,\n}\n", 2),
+			("/// Docs.\n#[test]\nfn f() {\n}\n", 2),
+			("#[test]\n// note\n#[ignore]\nfn f() {\n}\n", 3),
+			("/// First line.\n/// Second line.\nfn f() {\n}\n", 2),
+			(
+				"#[derive(Debug)]\n#[cfg_attr(\n    feature = \"serde\",\n    \
+				 derive(Serialize)\n)]\nstruct S {\n    x: u32,\n}\n",
+				2,
+			),
+			("#[derive(Debug)]\n/**\n * Docs.\n */\nstruct S {\n    x: u32,\n}\n", 2),
+		];
+		for (code, line) in cases {
+			assert_eq!(
+				resolve(code, "x.rs", line),
+				Some(BlockRange { start_line: line, end_line: line }),
+				"{code:?}"
+			);
+		}
+	}
+
+	/// Plain and inner comments are not outer attributes: a multi-line one
+	/// keeps its own span, as it did before attribute anchors resolved
+	/// through their item.
+	#[test]
+	fn rust_multi_line_plain_or_inner_comment_keeps_its_own_span() {
+		let plain = "/* Note,\n   two lines. */\nfn f() {\n}\n";
+		assert_eq!(resolve(plain, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 2 }));
+		let inner = "/*! Crate docs,\n    two lines. */\nfn f() {\n}\n";
+		assert_eq!(resolve(inner, "x.rs", 1), Some(BlockRange { start_line: 1, end_line: 2 }));
+	}
+
+	/// A syntax error in the annotated item, or in a stacked attribute before
+	/// it, makes the attribute's block an error-recovery span. It resolves to
+	/// nothing, like an error inside any other block, instead of covering the
+	/// broken item or stopping at the attribute alone.
+	#[test]
+	fn rust_attribute_before_a_syntax_error_resolves_to_nothing() {
+		let broken_item = "#[test]\nfn broken( {\n    x();\n}\n\nfn ok() {}\n";
+		assert_eq!(resolve(broken_item, "x.rs", 1), None);
+		let broken_stack = "#[a]\n#[b = ]\nfn f() {\n}\n";
+		assert_eq!(resolve(broken_stack, "x.rs", 1), None);
 	}
 
 	#[test]
@@ -1081,7 +1298,7 @@ mod tests {
 			return Some(Vec::new());
 		}
 		let language = resolve_language(None, Some(path))?;
-		let tree = parse_cached(code, language).expect("grammar loads")?;
+		let tree = parse_cached(code, language, None).expect("grammar loads")?;
 		let root = tree.root_node();
 		if root.has_error() {
 			return None;
@@ -1132,16 +1349,30 @@ mod tests {
 	/// Repository `.ts` / `.py` / `.rs` sources, sorted for determinism. With a
 	/// budget, files are taken on a stride so the sample spans the whole tree
 	/// instead of one directory, skipping anything over 64 KiB.
-	fn repo_files(byte_budget: Option<usize>) -> Vec<PathBuf> {
+	async fn repo_files(byte_budget: Option<usize>) -> Vec<PathBuf> {
 		let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-		let mut files: Vec<PathBuf> = ignore::WalkBuilder::new(&root)
-			.build()
-			.filter_map(Result::ok)
-			.filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-			.map(ignore::DirEntry::into_path)
-			.filter(|path| {
-				matches!(path.extension().and_then(std::ffi::OsStr::to_str), Some("ts" | "py" | "rs"))
+		let opts = pi_walker::walk::Options { gitignore: true, skip_git: true, ..Default::default() };
+		let walked =
+			pi_walker::walk::collect(&pi_walker::Fs::native(), &root, &opts, false, |_, entry| {
+				let wanted = entry.file_type == pi_walker::FileType::File
+					&& matches!(
+						entry
+							.rel_path()
+							.extension()
+							.and_then(std::ffi::OsStr::to_str),
+						Some("ts" | "py" | "rs")
+					);
+				if wanted {
+					pi_walker::walk::Action::Continue
+				} else {
+					pi_walker::walk::Action::Skip
+				}
 			})
+			.await
+			.expect("repository should walk");
+		let mut files: Vec<PathBuf> = walked
+			.iter()
+			.map(|entry| root.join(entry.rel_path()))
 			.collect();
 		files.sort();
 		let Some(budget) = byte_budget else {
@@ -1181,8 +1412,8 @@ mod tests {
 		(comparisons, none_verdicts)
 	}
 
-	#[test]
-	fn pruned_walk_matches_unpruned_on_repo_corpus_sample() {
+	#[tokio::test(flavor = "multi_thread")]
+	async fn pruned_walk_matches_unpruned_on_repo_corpus_sample() {
 		// Sandboxed runners (bazel test) stage only this crate's declared inputs,
 		// so the repository corpus this sweep samples is absent (or a symlink
 		// farm the walker cannot see through). Both surface as an empty scan —
@@ -1193,7 +1424,7 @@ mod tests {
 			eprintln!("skipping: repository corpus unavailable at {}", root.display());
 			return;
 		}
-		let files = repo_files(Some(768 * 1024));
+		let files = repo_files(Some(768 * 1024)).await;
 		if files.is_empty() {
 			eprintln!("skipping: repository corpus scan found no sources at {}", root.display());
 			return;
@@ -1203,11 +1434,11 @@ mod tests {
 		assert!(comparisons > 300, "expected a broad sweep, got {comparisons} comparisons");
 	}
 
-	#[test]
+	#[tokio::test(flavor = "multi_thread")]
 	#[ignore = "full repository sweep; run with `cargo nextest run --release -p pi-ast \
 	            --run-ignored ignored-only`"]
-	fn pruned_walk_matches_unpruned_on_full_repo_corpus() {
-		let files = repo_files(None);
+	async fn pruned_walk_matches_unpruned_on_full_repo_corpus() {
+		let files = repo_files(None).await;
 		assert!(files.len() > 3000, "expected the whole corpus, got {}", files.len());
 		let (comparisons, _) = sweep_corpus(&files);
 		println!("full corpus: {} files, {comparisons} comparisons", files.len());
@@ -1305,7 +1536,7 @@ mod tests {
 	/// i.e. nodes ending immediately after a newline.
 	fn nodes_with_content_end_before_raw_end(code: &str, path: &str) -> usize {
 		let language = resolve_language(None, Some(path)).expect("known language");
-		let tree = parse_cached(code, language)
+		let tree = parse_cached(code, language, None)
 			.expect("grammar loads")
 			.expect("tree");
 		let mut count = 0;

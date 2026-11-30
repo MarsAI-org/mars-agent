@@ -1,9 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import {
-	getOpenAICodexTransportDetails,
-	streamOpenAICodexResponses,
-} from "@marsai-org/ai/providers/openai-codex-responses";
+import { streamOpenAICodexResponses } from "@marsai-org/ai/providers/openai-codex-responses";
+import { getOpenAICodexTransportDetails } from "@marsai-org/ai/providers/openai-codex-state";
 import type { Message, Model, ProviderSessionState } from "@marsai-org/ai/types";
 import { createCodexModel } from "./helpers";
 

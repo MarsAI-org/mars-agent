@@ -13,10 +13,9 @@ use memchr::memchr2;
 use thiserror::Error;
 use uucore::{display::Quotable, fast_inc::fast_inc_one};
 
-use brush_core::{ShellExtensions, builtins::Registration};
 use pi_vfs::BlockingFs;
 
-use crate::host::{Host, Utility, format_usage, matches_parser, strip_errno, util};
+use crate::host::{Host, Utility, format_usage, matches_parser, strip_errno};
 
 const LINE_NUMBER_BUF_SIZE: usize = 32;
 
@@ -145,7 +144,6 @@ enum InputType {
 	BlockDevice,
 	#[cfg(unix)]
 	CharacterDevice,
-	#[cfg(unix)]
 	Fifo,
 	#[cfg(unix)]
 	Socket,
@@ -402,7 +400,6 @@ fn get_input_type(fs: &BlockingFs, path: &OsString, resolved: &Path) -> CatResul
 		file_type if file_type.is_block_device() => Ok(InputType::BlockDevice),
 		#[cfg(unix)]
 		file_type if file_type.is_char_device() => Ok(InputType::CharacterDevice),
-		#[cfg(unix)]
 		file_type if file_type.is_fifo() => Ok(InputType::Fifo),
 		#[cfg(unix)]
 		file_type if file_type.is_socket() => Ok(InputType::Socket),
@@ -597,11 +594,6 @@ fn write_end_of_line<W: Write>(
 		writer.flush()?;
 	}
 	Ok(())
-}
-
-/// Creates the `cat` builtin registration.
-pub(crate) fn cat_builtin<SE: ShellExtensions>() -> Registration<SE> {
-	util::<Cat, SE>()
 }
 
 #[cfg(test)]

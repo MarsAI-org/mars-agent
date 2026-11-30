@@ -1,7 +1,8 @@
 import * as path from "node:path";
 import type { AgentMessage } from "@marsai-org/agent-core";
 import { writeTerminalSequence } from "@marsai-org/tui/terminal";
-import { isInsideTmux, wrapTmuxPassthrough } from "@marsai-org/tui/terminal-capabilities";
+import { hasTerminalMultiplexerSession } from "@marsai-org/tui/terminal-multiplexer";
+import { wrapTmuxPassthrough } from "@marsai-org/tui/terminal-capabilities";
 import { VERSION } from "@marsai-org/utils/dirs";
 import type { ExtensionContext, ExtensionFactory } from "../extensibility/extensions/types";
 import { isSilentAbort, isUserInterruptAbort, SKILL_PROMPT_MESSAGE_TYPE } from "../session/messages";
@@ -43,8 +44,9 @@ export interface WarpEventEmitter {
 /**
  * Creates the Warp event transport for a top-level interactive TUI session.
  * The caller MUST enforce that install-site invariant; the sole production
- * caller is gated by `isInteractive`, so ACP, RPC, print, headless, and
- * subagent sessions never construct an emitter.
+ * caller is the event bridge below, which the CLI installs only for interactive
+ * sessions and as a `topLevelExtensions` entry, so ACP, RPC, print, headless,
+ * and subagent sessions never construct an emitter.
  */
 export function createWarpEventEmitter(options: WarpEventEmitterOptions): WarpEventEmitter | undefined {
 	if (!isWarpCliAgentProtocolActive()) {
@@ -57,15 +59,15 @@ export function createWarpEventEmitter(options: WarpEventEmitterOptions): WarpEv
 			const body = {
 				...event,
 				v: WARP_CLI_AGENT_PROTOCOL_VERSION,
-				// Warp resolves this via CLIAgent.command_prefix(); OhMyPi is "mars".
-				agent: "mars",
+				// Warp resolves this via CLIAgent.command_prefix(); OhMyPi is "omp".
+				agent: "omp",
 				session_id: options.sessionId,
 				cwd,
 				project: path.basename(cwd),
 				plugin_version: VERSION,
 			};
 			const osc = `\x1b]777;notify;${WARP_CLI_AGENT_SENTINEL};${JSON.stringify(body)}\x07`;
-			if (!isInsideTmux()) {
+			if (!hasTerminalMultiplexerSession("tmux")) {
 				writeTerminalSequence(osc);
 				return;
 			}
@@ -160,7 +162,11 @@ function messageText(content: unknown): string {
 		.join("");
 }
 
-/** Internal event bridge installed only by the top-level interactive TUI runner. */
+/**
+ * Internal event bridge installed only by the top-level interactive TUI runner,
+ * through `topLevelExtensions`: a child session rebinding it would report the
+ * child to Warp as a session of its own.
+ */
 export function createWarpEventBridgeExtension(): ExtensionFactory {
 	return api => {
 		let emitter: WarpEventEmitter | undefined;
@@ -199,7 +205,7 @@ export function createWarpEventBridgeExtension(): ExtensionFactory {
 			emitter?.emit({
 				event: "permission_request",
 				tool_name: event.toolName,
-				summary: `mars wants to run ${event.toolName}`,
+				summary: `omp wants to run ${event.toolName}`,
 			});
 		});
 

@@ -1,6 +1,6 @@
 import type { CredentialsApi, KeysApi } from "@marsai-org/ai";
 import { getOAuthProviders } from "@marsai-org/ai/oauth";
-import type { OAuthProviderId, OAuthProviderInfo } from "@marsai-org/ai/oauth/types";
+import type { OAuthProviderInfo } from "@marsai-org/ai/oauth/types";
 import {
 	Container,
 	extractPrintableText,
@@ -17,7 +17,7 @@ import { OverlayPanel } from "../chrome/overlay-box";
 import { Input } from "../components/input";
 import { MenuSelection } from "../components/menu-selection";
 import { centeredViewportRange } from "../components/scroll-viewport";
-import type { TspPickerItem, TspSpan, TspTone } from "@marsai-org/wire";
+import type { TspPickerAction, TspPickerItem, TspSpan, TspText, TspTone } from "@marsai-org/wire";
 import { node, span, text } from "../native/describe";
 import type { DescribeContext, NativeNode, NativeUiEvent } from "../native/node";
 import { CLOSE_ACTION, dockedPicker, PICKER_KEY, pickerAction, pickerEvent, pickerQuery } from "../native/picker";
@@ -30,6 +30,21 @@ const OAUTH_SELECTOR_MAX_VISIBLE = 10;
 export interface OAuthSelectorAuthSource {
 	readonly credentials: Pick<CredentialsApi, "has">;
 	readonly keys: Pick<KeysApi, "source">;
+}
+
+/**
+ * How a host other than `/login` presents the native provider sheet (the
+ * setup wizard): its heading, `role` and size, a status line docked above the
+ * action bar, and the Esc action that leaves in place of Close (the action's
+ * `id` cancels like Esc).
+ */
+export interface OAuthSelectorSheet {
+	readonly title: string;
+	readonly subtitle: TspText;
+	readonly role: string;
+	readonly size: "md" | "lg";
+	readonly status?: TspText;
+	readonly leave: { readonly id: string; readonly label: string };
 }
 
 /**
@@ -80,6 +95,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 	/** Picker rows for the whole catalogue; dropped when an auth state changes. */
 	#pickerItems: readonly TspPickerItem[] | undefined;
 	#pickerRoot: NativeNode | undefined;
+	#sheet: OAuthSelectorSheet | undefined;
 	constructor(
 		mode: "login" | "logout",
 		authStorage: OAuthSelectorAuthSource,
@@ -89,6 +105,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			disabledProviders?: readonly string[];
 			validateAuth?: (providerId: string) => Promise<boolean>;
 			requestRender?: () => void;
+			sheet?: OAuthSelectorSheet;
 		},
 	) {
 		super(mode === "login" ? "Select provider to log in" : "Select provider to log out", "omp.overlay.oauth");
@@ -98,6 +115,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 		this.#onCancelCallback = onCancel;
 		this.#validateAuthCallback = options?.validateAuth;
 		this.#requestRenderCallback = options?.requestRender;
+		this.#sheet = options?.sheet;
 		this.#menu = new MenuSelection<OAuthProviderInfo>([], {
 			getKey: provider => provider.id,
 			getSearchText: provider => this.#getProviderSearchText(provider),
@@ -115,6 +133,20 @@ export class OAuthSelectorComponent extends OverlayPanel {
 	stopValidation(): void {
 		this.#validationGeneration += 1;
 		this.#stopSpinner();
+	}
+
+	/** Replace the native sheet's presentation (a new outcome line, a relabelled leave action). */
+	setSheet(sheet: OAuthSelectorSheet): void {
+		this.#sheet = sheet;
+		this.#pickerRoot = undefined;
+	}
+
+	/** Re-read credential state after a sign-in stored one, keeping the query and selection. */
+	refreshAuth(): void {
+		this.#nativeItems = undefined;
+		this.#pickerItems = undefined;
+		this.#menu.setItems(this.#menu.items);
+		this.#updateList();
 	}
 
 	/**
@@ -152,19 +184,13 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			// stores credentials under is disabled, so alias logins (e.g.
 			// `openai-codex-device` ⇒ `openai-codex`) disappear alongside the
 			// model provider they authenticate.
-			const items = providers.filter(
-				provider =>
-					!disabled.has(provider.id) &&
-					!(provider.storeCredentialsAs && disabled.has(provider.storeCredentialsAs)),
+			this.#menu.setItems(
+				providers.filter(
+					provider =>
+						!disabled.has(provider.id) &&
+						!(provider.storeCredentialsAs && disabled.has(provider.storeCredentialsAs)),
+				),
 			);
-			this.#menu.setItems([
-				...items,
-				{
-					id: "custom" as OAuthProviderId,
-					name: "+ Custom Endpoint / Provider...",
-					available: true,
-				},
-			]);
 		}
 	}
 
@@ -175,7 +201,6 @@ export class OAuthSelectorComponent extends OverlayPanel {
 
 		let pending = 0;
 		for (const provider of this.#menu.items) {
-			if (provider.id === "custom") continue;
 			if (!this.#hasSelectableAuth(provider.id)) {
 				this.#authState.delete(provider.id);
 				continue;
@@ -245,7 +270,6 @@ export class OAuthSelectorComponent extends OverlayPanel {
 	 * the list distinguishes a real login from an env var aliasing the provider.
 	 */
 	#getSourceLabel(providerId: string): string {
-		if (providerId === "custom") return "";
 		const origin = this.#authStorage.keys.source(providerId);
 		if (!origin) return "";
 		const detail = origin.kind === "env" && origin.envVar ? `env: ${origin.envVar}` : ORIGIN_LABELS[origin.kind];
@@ -253,7 +277,6 @@ export class OAuthSelectorComponent extends OverlayPanel {
 	}
 
 	#getStatusIndicator(providerId: string): string {
-		if (providerId === "custom") return "";
 		const state = this.#authState.get(providerId);
 		const source = this.#getSourceLabel(providerId);
 		if (state === "checking") {
@@ -288,9 +311,6 @@ export class OAuthSelectorComponent extends OverlayPanel {
 	}
 
 	#getProviderSearchText(provider: OAuthProviderInfo): string {
-		if (provider.id === "custom") {
-			return `${provider.name} custom endpoint provider baseurl proxy local url`;
-		}
 		let text = `${provider.name} ${provider.id}`;
 		const origin = this.#authStorage.keys.source(provider.id);
 		if (origin) {
@@ -516,12 +536,17 @@ export class OAuthSelectorComponent extends OverlayPanel {
 		const query = this.#menu.query;
 		const login = this.#mode === "login";
 		const search = this.#shouldRenderSearchStatus() ? pickerQuery(this.#search) : pickerQuery(null);
+		const sheet = this.#sheet;
+		const leave: TspPickerAction = sheet
+			? pickerAction(sheet.leave.id, sheet.leave.label, "escape", { end: true })
+			: CLOSE_ACTION;
 		this.#pickerRoot = dockedPicker({
-			title: login ? "Sign in" : "Sign out",
-			subtitle: login ? "Pick a provider" : "Remove stored credentials",
+			...(sheet ? { role: sheet.role } : {}),
+			title: sheet?.title ?? (login ? "Sign in" : "Sign out"),
+			subtitle: sheet?.subtitle ?? (login ? "Pick a provider" : "Remove stored credentials"),
 			icon: "key-round",
 			noun: "providers",
-			size: "md",
+			size: sheet?.size ?? "md",
 			layout: "cards",
 			preview: "none",
 			...search,
@@ -532,6 +557,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			total: all.length,
 			empty: login ? "No OAuth providers available" : "No stored provider credentials to log out",
 			...(this.#statusMessage ? { message: this.#statusMessage } : {}),
+			...(sheet?.status ? { strip: { label: sheet.status, items: [] } } : {}),
 			actions: [
 				pickerAction(
 					"confirm",
@@ -539,7 +565,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 					"enter",
 					login ? { primary: true } : { primary: true, danger: true },
 				),
-				CLOSE_ACTION,
+				leave,
 			],
 		});
 		return this.#pickerRoot;
@@ -608,7 +634,7 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			else if (ev.act === "clear") {
 				this.#search.setValue("");
 				this.#syncSearchQuery();
-			} else if (ev.act === "close" || ev.act === "cancel") {
+			} else if (ev.act === "close" || ev.act === "cancel" || ev.act === this.#sheet?.leave.id) {
 				this.stopValidation();
 				this.#onCancelCallback();
 			}

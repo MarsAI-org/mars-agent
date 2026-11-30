@@ -1,4 +1,5 @@
 import type { Effort } from "@marsai-org/catalog/effort";
+import type { AuthGatewayClient } from "./clients";
 import type {
 	AssistantMessage,
 	AssistantMessageEventStream,
@@ -10,9 +11,9 @@ import type {
 } from "../types";
 
 /**
- * Wire types for the mars auth-gateway.
+ * Wire types for the omp auth-gateway.
  *
- * The gateway sits between unauthenticated clients (containerized mars,
+ * The gateway sits between unauthenticated clients (containerized omp,
  * llm-git, …) and the broker. It accepts provider-format HTTP requests
  * (OpenAI chat-completions / Anthropic messages / OpenAI Responses),
  * dispatches them through pi-ai's `streamSimple()`, and translates the
@@ -148,8 +149,14 @@ export interface AuthGatewayFormatModule {
 export interface AuthGatewayServerOptions {
 	/** Listen address. Default `127.0.0.1:4000`. */
 	bind?: string;
-	/** Accept any of these bearer tokens. Empty allows unauthenticated calls. */
+	/** Accept any of these bearer tokens. Empty allows unauthenticated calls unless `clients` is set. */
 	bearerTokens: string[];
+	/**
+	 * Scoped clients, each admitted by its own bearer and limited to its models
+	 * and accounts (see `clients.ts`). Any table, even an empty one, requires a
+	 * bearer on every request. Throws at startup when invalid.
+	 */
+	clients?: readonly AuthGatewayClient[];
 	/** Honor forwarded peer headers only when the connecting proxy is trusted. Default false. */
 	trustProxyHeaders?: boolean;
 	/** Version surfaced on `/healthz`. */
@@ -161,4 +168,11 @@ export interface AuthGatewayServerHandle {
 	port: number;
 	hostname: string;
 	close(): Promise<void>;
+	/**
+	 * Replace the scoped clients. A removed or changed token is refused from
+	 * the next request on; a request already in flight keeps the models and
+	 * accounts it was admitted with, retries included, until it finishes.
+	 * Throws, changing nothing, when the table is invalid. Turns bearer auth on.
+	 */
+	setClients(clients: readonly AuthGatewayClient[]): void;
 }

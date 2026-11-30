@@ -10,6 +10,7 @@ const COMMON_EXPORT_PALETTE = {
 	"--muted": "var(--fg-muted)",
 	"--dim": "var(--fg-faint)",
 	"--thinkingText": "var(--fg-muted)",
+	"--assistantMessageText": "var(--text)",
 	"--borderMuted": "color-mix(in srgb, var(--border) 67%, transparent)",
 	"--borderAccent": "var(--accent-strong)",
 	"--selectedBg": "var(--accent-muted)",
@@ -49,6 +50,7 @@ const COMMON_EXPORT_PALETTE = {
 	"--thinkingXhigh": "var(--thinking-xhigh)",
 	"--bashMode": "var(--bash-mode)",
 	"--pythonMode": "var(--warn)",
+	"--btwMode": "var(--accent)",
 	"--statusLineBg": "var(--bg)",
 	"--statusLineSep": "var(--fg-faint)",
 	"--statusLineModel": "var(--accent)",
@@ -131,6 +133,15 @@ export const WEB_EXPORT_PALETTES = {
 		"--syntaxType": "#2c5985",
 	},
 } as const satisfies Record<WebExportScheme, Record<string, string>>;
+
+/** Wrap export palette declarations with the shared dark, light, and auto selectors. */
+export function exportThemeStyles(dark: string, light: string): string {
+	return [
+		`:root, :root[data-theme="dark"] { color-scheme: dark; ${dark} }`,
+		`:root[data-theme="light"] { color-scheme: light; ${light} }`,
+		`@media (prefers-color-scheme: light) { :root:not([data-theme]) { color-scheme: light; ${light} } }`,
+	].join("\n");
+}
 
 /** Serialize one web color scheme as CSS custom-property declarations. */
 export function webExportThemeVars(scheme: WebExportScheme): string {

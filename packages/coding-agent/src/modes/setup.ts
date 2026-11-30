@@ -1,4 +1,4 @@
-import { CustomEndpointWizardComponent } from "@marsai-org/tui/overlays/custom-endpoint-wizard";
+import { getOAuthCredentialProvider } from "@marsai-org/ai/oauth";
 import { runProviderSetupWizard as runProviderWizard } from "@marsai-org/tui/setup/lazy";
 import type { SetupHost, SetupScene } from "@marsai-org/tui/setup/scenes/types";
 import {
@@ -8,12 +8,12 @@ import {
 	type RunSetupWizardOptions,
 	selectSetupScenes as selectScenes,
 	type SetupSceneSelectionOptions,
+	setupWizardAllowed,
 } from "@marsai-org/tui/setup/wizard";
 import type { Settings } from "../config/settings";
+import { canSelfUpdate } from "../cli/update-cli";
 import { captureBrowserSession } from "../utils/browser-session";
-import { copyToClipboard } from "../utils/clipboard";
 import { createModelBrowserSource } from "./model-browser-source";
-import { applyCustomEndpointResult, detectContextWindowsForWizard } from "./custom-endpoint-apply";
 import type { InteractiveModeContext } from "./types";
 
 import {
@@ -23,10 +23,11 @@ import {
 	cfgSymbolPreset,
 	cfgThemeDark,
 	cfgThemeLight,
+	cfgUpdateAuto,
 } from "./settings";
 import { cfgDisabledProviders, cfgModelRoleStorage } from "../config/model-settings";
 
-export { ALL_SCENES, CURRENT_SETUP_VERSION };
+export { ALL_SCENES, CURRENT_SETUP_VERSION, setupWizardAllowed };
 export type { SetupScene, SetupSceneHost } from "@marsai-org/tui/setup/scenes/types";
 export { runStartupSplash } from "@marsai-org/tui/setup/startup-splash";
 
@@ -50,13 +51,16 @@ export function createSetupHost(ctx: InteractiveModeContext): SetupHost {
 		get disabledProviders() {
 			return cfgDisabledProviders.get(ctx.settings);
 		},
+		get autoUpdate() {
+			return cfgUpdateAuto.get(ctx.settings);
+		},
 		get authStorage() {
 			return ctx.session.modelRegistry.authStorage;
 		},
 		modelSource,
 		getModels: () => ({
-			available: ctx.session.modelRegistry.getAvailable(),
-			all: ctx.session.modelRegistry.getAll(),
+			available: ctx.session.modelRegistry.getAvailable("all"),
+			all: ctx.session.modelRegistry.getAll("all"),
 			current: ctx.session.model,
 		}),
 		refreshModels: () => ctx.session.modelRegistry.refresh("online-if-uncached"),
@@ -66,7 +70,11 @@ export function createSetupHost(ctx: InteractiveModeContext): SetupHost {
 			if (projectScope) ctx.settings.setProjectModelRole("default", selector);
 			await ctx.settings.flush();
 		},
-		refreshProvider: provider => ctx.session.modelRegistry.refreshProvider(provider, "online"),
+		refreshProvider: async provider => {
+			// An OAuth alias (`openai-codex-device`) stores its credential under the base provider.
+			await ctx.session.modelRegistry.refreshProvider(getOAuthCredentialProvider(provider), "online");
+			await ctx.session.refreshScopedModels();
+		},
 		saveComposerShape: async shape => {
 			cfgComposerShape.set(ctx.settings, shape);
 			await ctx.settings.flush();
@@ -80,40 +88,12 @@ export function createSetupHost(ctx: InteractiveModeContext): SetupHost {
 		saveTheme: (mode, name) => {
 			(mode === "dark" ? cfgThemeDark : cfgThemeLight).set(ctx.settings, name);
 		},
-		openCustomEndpoint: () => {
-			// The setup wizard owns the screen, so the flow opens as an overlay on
-			// top of it rather than replacing the (absent) editor slot.
-			let handle: { hide(): void } | undefined;
-			const close = () => {
-				handle?.hide();
-				handle = undefined;
-				ctx.ui.requestRender();
-			};
-			const wizard = new CustomEndpointWizardComponent(
-				async result => {
-					close();
-					try {
-						const message = await applyCustomEndpointResult(result, {
-							settings: ctx.settings,
-							authStorage: ctx.session.modelRegistry.authStorage,
-							modelRegistry: ctx.session.modelRegistry,
-						});
-						ctx.showStatus(`✓ ${message}`);
-					} catch (error) {
-						ctx.showError(
-							`Failed to configure custom endpoint: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					}
-				},
-				close,
-				() => ctx.ui.requestRender(),
-				undefined,
-				{ detectContextWindows: detectContextWindowsForWizard },
-			);
-			handle = ctx.ui.showOverlay(wizard);
+		canAutoUpdate: () => canSelfUpdate(),
+		saveAutoUpdate: async enabled => {
+			cfgUpdateAuto.set(ctx.settings, enabled);
+			await ctx.settings.flush();
 		},
 		captureBrowserSession,
-		copyToClipboard,
 		openInBrowser: url => ctx.openInBrowser(url),
 		markComplete: version => markSetupWizardComplete(ctx.settings, version),
 		playWelcomeIntro: () => ctx.playWelcomeIntro(),

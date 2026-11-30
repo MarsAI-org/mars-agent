@@ -48,7 +48,7 @@ describe("issue-845: resolveUpdateTargetFromPath follows symlinks/junctions", ()
 	});
 
 	it("takes over a legacy bun launcher reached through a symlinked bin dir", () => {
-		const target = resolveUpdateTargetFromPath(ompPathViaLink, realBinDir);
+		const target = resolveUpdateTargetFromPath(ompPathViaLink, realBinDir, { allowPackageManagers: false });
 		expect(target).toEqual({
 			method: "binary",
 			path: ompPathViaLink,
@@ -59,7 +59,7 @@ describe("issue-845: resolveUpdateTargetFromPath follows symlinks/junctions", ()
 
 	it("takes over a legacy bun launcher at the real bin dir when bunBinDir is symlinked", () => {
 		const ompAtReal = path.join(realBinDir, "mars");
-		const target = resolveUpdateTargetFromPath(ompAtReal, linkedBinDir);
+		const target = resolveUpdateTargetFromPath(ompAtReal, linkedBinDir, { allowPackageManagers: false });
 		expect(target).toEqual({
 			method: "binary",
 			path: ompAtReal,

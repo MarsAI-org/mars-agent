@@ -1,6 +1,6 @@
 /**
  * Built-in tool renderer registry: maps tool names to their transcript renderers.
- * `ToolExecutionComponent` and the `xd://` dispatch look renderers up here;
+ * `ToolExecutionComponent` and nested tool command cards in bash results look renderers up here;
  * tools without an entry fall back to `renderDefaultToolExecution`.
  */
 import { askToolRenderer } from "./ask";
@@ -21,18 +21,20 @@ import { recallToolRenderer, reflectToolRenderer, retainToolRenderer } from "./m
 import { orchestrateToolRenderer } from "./orchestrate";
 import { readToolRenderer } from "./read";
 import type { ToolRenderer } from "./renderer";
-import { resolveRenderer } from "./resolve";
+import { proposeRenderer, rejectRenderer, resolveRenderer } from "./resolve";
+import { reportIssueRenderer } from "./report-tool-issue";
 import { taskToolRenderer } from "./task";
 import { thinkToolRenderer } from "./think";
 import { todoToolRenderer } from "./todo";
 import { createVibeToolRenderer } from "./vibe";
 import { webSearchToolRenderer } from "./web-search";
 import { writeToolRenderer } from "./write";
-import { setXdevRendererLookup } from "./xdev";
+import { yieldToolRenderer } from "./yield";
+import { setToolCommandRendererLookup } from "./tool-commands";
 
 export * from "./renderer";
 
-/** Renderers keyed by tool name (plus `apply_patch`/`reject` aliases that share a renderer). */
+/** Renderers keyed by tool name (plus the `apply_patch` alias that shares the edit renderer). */
 export const toolRenderers: Record<string, ToolRenderer> = {
 	ask: askToolRenderer,
 	ast_grep: astGrepToolRenderer,
@@ -48,11 +50,10 @@ export const toolRenderers: Record<string, ToolRenderer> = {
 	lsp: lspToolRenderer,
 	wait: waitToolRenderer,
 	read: readToolRenderer,
-	// Keyed by xd:// resolution-device names: the write dispatch delegates here
-	// by dispatch tool, and historical `resolve` tool transcripts still render
-	// through the `resolve` entry. Both devices carry the same ResolveDetails.
 	resolve: resolveRenderer,
-	reject: resolveRenderer,
+	reject: rejectRenderer,
+	propose: proposeRenderer,
+	report_issue: reportIssueRenderer,
 	retain: retainToolRenderer,
 	recall: recallToolRenderer,
 	reflect: reflectToolRenderer,
@@ -69,7 +70,8 @@ export const toolRenderers: Record<string, ToolRenderer> = {
 	vibe_kill: createVibeToolRenderer("kill"),
 	vibe_list: createVibeToolRenderer("list"),
 	write: writeToolRenderer,
+	yield: yieldToolRenderer,
 };
 
-// Wire the xd:// render delegation without the xdev module importing this registry.
-setXdevRendererLookup(name => toolRenderers[name]);
+// Wire nested tool command cards to this registry without tool-commands importing it.
+setToolCommandRendererLookup(name => toolRenderers[name]);

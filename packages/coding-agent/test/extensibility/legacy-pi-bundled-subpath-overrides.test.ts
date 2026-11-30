@@ -31,11 +31,11 @@ async function runRegistryProbe(entries: BundledPiEntry[], source: string): Prom
 // `rewriteLegacyPiImports` catch left the original specifier in place and
 // Bun's native resolver couldn't find a peer install. The build plugin now
 // derives every module key from current package exports, so subpaths route to
-// the same `mars-legacy-pi-bundled:` virtual namespace as package roots without
+// the same `omp-legacy-pi-bundled:` virtual namespace as package roots without
 // a generated registry or duplicate key list.
 describe("legacy pi compat compiled-mode subpath overrides (issue #3442)", () => {
 	it("does not evaluate unrelated host modules while loading the registry", async () => {
-		using tempDir = TempDir.createSync("@mars-legacy-pi-loaders-");
+		using tempDir = TempDir.createSync("@omp-legacy-pi-loaders-");
 		const alphaPath = path.join(tempDir.path(), "alpha.ts");
 		const betaPath = path.join(tempDir.path(), "beta.ts");
 		const registryPath = path.join(tempDir.path(), "registry.ts");
@@ -79,7 +79,61 @@ export const finalBeta = Reflect.get(globalThis, "__betaLoads") ?? 0;
 
 	it("serves @marsai-org/ai/oauth through the bundled virtual namespace in compiled mode", () => {
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
-		expect(overrides["@marsai-org/ai/oauth"]).toBe("mars-legacy-pi-bundled:@marsai-org/ai/oauth");
+		expect(overrides["@marsai-org/ai/oauth"]).toBe("omp-legacy-pi-bundled:@marsai-org/ai/oauth");
+	});
+
+	it("loads utility root-wildcard subpaths used by external image-link extensions", async () => {
+		const keys = ["@marsai-org/utils/lru", "@marsai-org/utils/marked"] as const;
+		const entries = bundledEntries.filter(entry => (keys as readonly string[]).includes(entry.key));
+		expect(entries.map(entry => entry.key).sort()).toEqual([...keys]);
+
+		const observed = await runRegistryProbe(
+			entries,
+			`const { Lexer } = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/marked"]();
+const { LRUCache } = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/lru"]();
+const cache = new LRUCache({ max: 1 });
+cache.set("image", "photo.png");
+const paragraph = Lexer.lex("[photo.png](file:///tmp/photo.png)")[0];
+export const observed = {
+	cachedImage: cache.get("image"),
+	link: paragraph.tokens.map(token => ({ type: token.type, text: token.text, href: token.href })),
+};`,
+		);
+		expect(observed).toEqual({
+			cachedImage: "photo.png",
+			link: [{ type: "link", text: "photo.png", href: "file:///tmp/photo.png" }],
+		});
+		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
+		for (const key of keys) expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
+	});
+
+	it("loads exported .js utility aliases from the same host modules", async () => {
+		const keys = [
+			"@marsai-org/utils/lru",
+			"@marsai-org/utils/lru.js",
+			"@marsai-org/utils/marked",
+			"@marsai-org/utils/marked.js",
+		];
+		const entries = bundledEntries.filter(entry => keys.includes(entry.key));
+		expect(entries.map(entry => entry.key).sort()).toEqual(keys);
+
+		const observed = await runRegistryProbe(
+			entries,
+			`const marked = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/marked"]();
+const markedJs = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/marked.js"]();
+const lru = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/lru"]();
+const lruJs = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/utils/lru.js"]();
+const cache = new lruJs.LRUCache({ max: 1 });
+cache.set("image", "photo.png");
+export const observed = {
+	sharedLexer: markedJs.Lexer === marked.Lexer,
+	sharedCache: lruJs.LRUCache === lru.LRUCache,
+	text: markedJs.Lexer.lex(cache.get("image"))[0].text,
+};`,
+		);
+		expect(observed).toEqual({ sharedLexer: true, sharedCache: true, text: "photo.png" });
+		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
+		for (const key of keys) expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
 
 	it("expands wildcard exports for concrete on-disk targets (issue #3442 follow-up)", () => {
@@ -90,7 +144,7 @@ export const finalBeta = Reflect.get(globalThis, "__betaLoads") ?? 0;
 		// fall-through. The generator now globs each wildcard's source pattern
 		// and registers every concrete `.ts` match against the virtual namespace.
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
-		expect(overrides["@marsai-org/ai/oauth/anthropic"]).toBe("mars-legacy-pi-bundled:@marsai-org/ai/oauth/anthropic");
+		expect(overrides["@marsai-org/ai/oauth/anthropic"]).toBe("omp-legacy-pi-bundled:@marsai-org/ai/oauth/anthropic");
 		// Sanity: the wildcard expansion also reaches deeper subroots so plugins
 		// pinned to e.g. `@marsai-org/ai/providers/openai` keep resolving.
 		expect(bundledModuleKeys.has("@marsai-org/ai/oauth/anthropic")).toBe(true);
@@ -118,7 +172,7 @@ export const observed = [mod.piEscapeRegexLiteral("a.b*c"), mod.piJoinPath("src"
 		).toEqual(["a\\.b\\*c", path.join("src", "*.ts")]);
 
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
-		expect(overrides[key]).toBe(`mars-legacy-pi-bundled:${key}`);
+		expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
 
 	it("loads catalog root and provider-model exports from the bundled graph", async () => {
@@ -131,7 +185,7 @@ export const observed = [mod.piEscapeRegexLiteral("a.b*c"), mod.piJoinPath("src"
 			`const catalog = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/catalog"]();
 const providers = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/catalog/provider-models"]();
 const result = await catalog.createModelManager(providers.anthropicModelManagerOptions()).refresh("offline");
-export const observed = result.models.some(model => model.id === "claude-3-5-sonnet-20240620");`,
+export const observed = result.models.some(model => model.id === "claude-fable-5");`,
 		);
 		expect(observed).toBe(true);
 	});
@@ -159,7 +213,7 @@ export const observed = buildModel({
 		);
 		expect(observed).toBe("Sample");
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
-		expect(overrides[key]).toBe(`mars-legacy-pi-bundled:${key}`);
+		expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
 
 	it("expands web search provider wildcard exports for compiled plugin imports", () => {
@@ -173,7 +227,7 @@ export const observed = buildModel({
 
 		for (const key of providerKeys) {
 			expect(bundledModuleKeys.has(key)).toBe(true);
-			expect(overrides[key]).toBe(`mars-legacy-pi-bundled:${key}`);
+			expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 		}
 	});
 
@@ -181,14 +235,16 @@ export const observed = buildModel({
 		const key = "@marsai-org/coding-agent/registry/agent-registry";
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
 		expect(bundledModuleKeys.has(key)).toBe(true);
-		expect(overrides[key]).toBe(`mars-legacy-pi-bundled:${key}`);
+		expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
 
-	it("keeps non-catalog root catch-all wildcards (./* / ./*.js) out of the bundle", () => {
-		// Other packages expose CLI entrypoints at the root; importing one from
+	it("keeps coding-agent's root catch-all wildcards (./* / ./*.js) out of the bundle", () => {
+		// coding-agent exposes CLI entrypoints at the root; importing one from
 		// the virtual registry would expand the binary entry's transitive graph.
 		expect(bundledModuleKeys.has("@marsai-org/coding-agent/cli")).toBe(false);
 		expect(bundledModuleKeys.has("@marsai-org/coding-agent/main")).toBe(false);
+		expect(bundledModuleKeys.has("@marsai-org/coding-agent/cli.js")).toBe(false);
+		expect(bundledModuleKeys.has("@marsai-org/coding-agent/main.js")).toBe(false);
 	});
 
 	it("does not bundle main-thread-unsafe worker entrypoints", () => {
@@ -214,7 +270,7 @@ export const observed = buildModel({
 				key === "typebox"
 			)
 				continue;
-			if (overrides[key] !== `mars-legacy-pi-bundled:${key}`) {
+			if (overrides[key] !== `omp-legacy-pi-bundled:${key}`) {
 				missing.push(key);
 			}
 		}
@@ -246,9 +302,6 @@ export const observed = buildModel({
 		// import resolved from source and failed inside a binary — which is how
 		// a real extension (`quota-hud.ts`) broke on this exact specifier.
 		expect(bundledModuleKeys.has("@marsai-org/coding-agent/slash-commands/helpers/active-oauth-account")).toBe(true);
-		// Directory index modules stay excluded: `./x/*` must not serve `x/y`
-		// from `y/index.ts`, which Node would not resolve either.
-		expect(bundledModuleKeys.has("@marsai-org/tui/theme/defaults/index")).toBe(false);
 	});
 
 	it("loads pi-tui native/* modules through the bundled registry in compiled mode (issue #14834)", async () => {
@@ -266,6 +319,36 @@ export const observed = { role: actionBar([actionButton("Go", "go")]).p.role, li
 		);
 		expect(observed).toEqual({ role: "omp.actions", line: "a b" });
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
-		for (const key of keys) expect(overrides[key]).toBe(`mars-legacy-pi-bundled:${key}`);
+		for (const key of keys) expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
+	});
+
+	it("serves pi-tui root-level, nested, and index spellings from the host graph (issue #15659)", async () => {
+		// pi-tui's root `./*` catch-all and `x/index` spellings used to stay out of
+		// the registry, so a compiled extension loaded those specifiers from its
+		// own node_modules and saw a second `TERMINAL` / theme record.
+		const keys = [
+			"@marsai-org/tui/terminal-capabilities",
+			"@marsai-org/tui/chat/svg-figure",
+			"@marsai-org/tui/theme",
+			"@marsai-org/tui/theme/index",
+		] as const;
+		const entries = bundledEntries.filter(entry => (keys as readonly string[]).includes(entry.key));
+		expect(entries.map(entry => entry.key).sort()).toEqual([...keys].sort());
+
+		const observed = await runRegistryProbe(
+			entries,
+			`const theme = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/tui/theme"]();
+const themeIndex = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/tui/theme/index"]();
+const svg = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/tui/chat/svg-figure"]();
+const caps = await BUNDLED_PI_MODULE_LOADERS["@marsai-org/tui/terminal-capabilities"]();
+export const observed = {
+	theme: theme.setThemeInstance === themeIndex.setThemeInstance,
+	svg: typeof svg.svgFigurePalette,
+	caps: typeof caps.setTerminalImageProtocol,
+};`,
+		);
+		expect(observed).toEqual({ theme: true, svg: "function", caps: "function" });
+		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
+		for (const key of keys) expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
 });

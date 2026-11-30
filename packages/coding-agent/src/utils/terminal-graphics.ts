@@ -1,7 +1,8 @@
 import { inflateSync } from "node:zlib";
 import type { ImageContent } from "@marsai-org/ai";
 import { decodeSixelToPngAsync } from "@marsai-org/natives";
-import { MAX_IMAGE_INPUT_BYTES, convertImageToPng } from "@marsai-org/tui/chat/image-loading";
+import { MAX_IMAGE_INPUT_BYTES } from "@marsai-org/tui/chat/image-loading";
+import { convertImageToPng } from "@marsai-org/tui/png-conversion";
 import { encodeRawPng, PNG_SIGNATURE } from "./png-encode";
 
 const ESC = "\x1b";

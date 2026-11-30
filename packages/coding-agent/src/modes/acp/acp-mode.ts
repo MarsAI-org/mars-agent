@@ -1,6 +1,6 @@
 import * as stream from "node:stream";
 import { inspect } from "node:util";
-import { postmortem } from "@marsai-org/utils";
+import { getLogsDir, postmortem } from "@marsai-org/utils";
 import { AgentSideConnection, ndJsonStream, type Stream } from "@marsai-org/utils/acp";
 import type { ExtensionUIContext } from "../../extensibility/extensions/types";
 import type { AgentSession } from "../../session/agent-session";
@@ -72,15 +72,15 @@ function formatConsoleArgs(args: unknown[]): string {
 
 /** Serves ACP over stdio until the peer disconnects, then awaits session teardown before exit. */
 export async function runAcpMode(createSession: AcpSessionFactory, initialSession?: AgentSession): Promise<void> {
-	// Humans who run `mars acp` by hand see a silent process and assume it is
+	// Humans who run `omp acp` by hand see a silent process and assume it is
 	// broken (stdout is the JSON-RPC transport, so nothing may be printed
 	// there). When stdin is a TTY no ACP client is attached — say so on stderr
 	// before the transport starts.
 	if (process.stdin.isTTY) {
 		process.stderr.write(
-			"mars acp: ACP server speaking JSON-RPC over stdio.\n" +
+			"omp acp: ACP server speaking JSON-RPC over stdio.\n" +
 				'This command is meant to be spawned by an ACP client (e.g. Zed\'s "agent_servers" config), not run directly.\n' +
-				"Waiting for protocol frames on stdin; logs: ~/.mars/logs/\n",
+				`Waiting for protocol frames on stdin; logs: ${getLogsDir()}\n`,
 		);
 	}
 	let agent: AcpAgent | undefined;

@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { scaledTimeout } from "./test-timeout";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -8,6 +7,8 @@ import { closeModelCache } from "@marsai-org/catalog/model-cache";
 import { getBundledModel } from "@marsai-org/catalog/models";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
+import { MCPManager } from "@marsai-org/coding-agent/mcp/manager";
+import type { MCPStdioServerConfig } from "@marsai-org/coding-agent/mcp/types";
 import { createAgentSession } from "@marsai-org/coding-agent/sdk";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
 import { removeSyncWithRetries, Snowflake } from "@marsai-org/utils";
@@ -30,22 +31,30 @@ import {
 // instructions and the installed Context Mode server's absent instructions.
 const FIXTURE_PATH = path.join(import.meta.dir, "fixtures", "instructions-mcp.ts");
 const MCP_TOOL_NAME = "mcp__instr_do_thing";
-const MCP_ROUTE_SECTION = "## MCP Tool Routes";
-const CONTEXT_MODE_ROUTE = '- "ctx_execute" → `xd://mcp__context_mode_ctx_execute`';
+/** Route line for the fixture's backtick-named tool: escaped label, normalized mount path. */
+const DO_THING_ROUTE = '- "do\\u0060thing" → `mcp__instr_do_thing`';
+const MCP_ROUTE_SECTION = "## MCP Tool Commands";
+const CONTEXT_MODE_ROUTE = '- "ctx_execute" → `mcp__context_mode_ctx_execute`';
 const CONTEXT_MODE_MCP_TOOL_NAME = "mcp__context_mode_ctx_execute";
 /** Sentinel proving the user's append prompt stays a block of its own. */
 const USER_APPEND_MARKER = "USER_APPEND_SENTINEL_7d13f2: prefer Bun APIs over Node APIs.";
 /** Heading that opens the user's append section, asserted literally rather than imported. */
 const USER_APPEND_SECTION_HEADING = "## User Instructions";
-/** The route section's instruction to read an `xd://` path before first use. */
-const READ_FIRST_CLAUSE = "for docs + JSON schema before first use";
 
-/** The rendered `## MCP Tool Routes` section, up to the next heading. */
-function routeSection(prompt: string): string {
-	const start = prompt.indexOf(MCP_ROUTE_SECTION);
-	if (start === -1) return "";
-	const end = prompt.indexOf("\n#", start + MCP_ROUTE_SECTION.length);
-	return prompt.slice(start, end === -1 ? undefined : end);
+/**
+ * Polls `read` every 10ms until `done` accepts its value or 12s elapse, returning
+ * the last value. Deferred discovery is a real child-process handshake with no
+ * completion signal, so fake timers cannot drive it. A server's instructions land
+ * on connect, before its tools mount, so callers wait on the exact state they assert.
+ */
+async function eventually<T>(read: () => T, done: (value: T) => boolean): Promise<T> {
+	const deadline = Date.now() + 12_000;
+	let value = read();
+	while (!done(value) && Date.now() < deadline) {
+		await Bun.sleep(10);
+		value = read();
+	}
+	return value;
 }
 
 describe("createAgentSession MCP server instructions (deferred UI)", () => {
@@ -62,7 +71,7 @@ describe("createAgentSession MCP server instructions (deferred UI)", () => {
 	beforeAll(async () => {
 		isolatedHome = path.join(os.tmpdir(), `pi-sdk-mcp-instr-home-${Snowflake.next()}`);
 		fs.mkdirSync(isolatedHome, { recursive: true });
-		isolatedAgentDir = path.join(isolatedHome, ".mars", "agent");
+		isolatedAgentDir = path.join(isolatedHome, ".omp", "agent");
 		fs.mkdirSync(isolatedAgentDir, { recursive: true });
 		originalAgentDir = getAgentDir();
 		setAgentDir(isolatedAgentDir);
@@ -104,530 +113,532 @@ describe("createAgentSession MCP server instructions (deferred UI)", () => {
 		mock.restore();
 	});
 
-	it(
-		"omits an opted-out server's instructions and the empty heading, and keeps its tools",
-		async () => {
-			await Bun.write(
-				path.join(tempDir, ".mcp.json"),
-				JSON.stringify({
-					mcpServers: {
-						instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH], instructions: false },
-					},
-				}),
+	it("omits an opted-out server's instructions and the empty heading, and keeps its tools", async () => {
+		await Bun.write(
+			path.join(tempDir, ".mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH], instructions: false },
+				},
+			}),
+		);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({ "mcp.startupTimeoutMs": 0 }),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+		});
+		try {
+			const prompt = session.systemPrompt.join("\n");
+			expect(prompt).not.toContain(SERVER_INSTRUCTIONS);
+			expect(prompt).not.toContain("## MCP Server Instructions");
+			const result = await session.getToolByName(MCP_TOOL_NAME)?.execute("opted-out-instructions-call", {});
+			expect(result?.content.find(part => part.type === "text")?.text).toBe(TOOL_RESULT);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("keeps other servers' instructions when one server opts out", async () => {
+		await Bun.write(
+			path.join(tempDir, ".mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH], instructions: false },
+					other: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH, "--other"] },
+				},
+			}),
+		);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({ "mcp.startupTimeoutMs": 0 }),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+		});
+		try {
+			const prompt = session.systemPrompt.join("\n");
+			expect(prompt).toContain(`### other\n${SERVER_INSTRUCTIONS}`);
+			expect(prompt).not.toContain("### instr");
+			expect(prompt.split(SERVER_INSTRUCTIONS)).toHaveLength(2);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("folds server instructions into the prompt once deferred discovery connects", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+		});
+		try {
+			// First paint: discovery is still in flight, so the server's
+			// instructions are not yet present.
+			expect(session.systemPrompt.join("\n")).not.toContain(SERVER_INSTRUCTIONS);
+
+			// Background connect + `refreshMCPTools` rebuild must surface the
+			// instructions and the mounted tool's route.
+			const prompt = await eventually(
+				() => session.systemPrompt.join("\n"),
+				text => text.includes(SERVER_INSTRUCTIONS) && text.includes(DO_THING_ROUTE),
 			);
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({ "mcp.startupTimeoutMs": 0 }),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-			});
-			try {
-				const prompt = session.systemPrompt.join("\n");
-				expect(prompt).not.toContain(SERVER_INSTRUCTIONS);
-				expect(prompt).not.toContain("## MCP Server Instructions");
-				const result = await session.getToolByName(MCP_TOOL_NAME)?.execute("opted-out-instructions-call", {});
-				expect(result?.content.find(part => part.type === "text")?.text).toBe(TOOL_RESULT);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
 
-	it(
-		"keeps other servers' instructions when one server opts out",
-		async () => {
-			await Bun.write(
-				path.join(tempDir, ".mcp.json"),
-				JSON.stringify({
-					mcpServers: {
-						instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH], instructions: false },
-						other: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH, "--other"] },
+			expect(prompt).toContain(SERVER_INSTRUCTIONS);
+			// The instructions are framed under the MCP section, and guidance keeps
+			// the escaped original tool name while routing through the exact command
+			// name the tool is mounted under.
+			expect(prompt).toContain(DO_THING_ROUTE);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("keeps the user append prompt out of the MCP instructions section", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({ "mcp.startupTimeoutMs": 0 }),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			appendSystemPrompt: USER_APPEND_MARKER,
+		});
+		try {
+			// Without `hasUI`, MCP discovery is not deferred, and a zero startup window
+			// waits for the fixture to connect during session creation (the default
+			// window can end first on a loaded host), so the first prompt already
+			// carries both the server instructions and the user's append prompt.
+			const prompt = session.systemPrompt.join("\n");
+
+			expect(prompt).toContain(SERVER_INSTRUCTIONS);
+			// The user's append prompt is its own block, never the trailing
+			// paragraph of the server-controlled section above it.
+			const boundary = prompt.indexOf(`\n${USER_APPEND_SECTION_HEADING}\n\n`);
+			expect(boundary).toBeGreaterThan(prompt.indexOf(SERVER_INSTRUCTIONS));
+			expect(prompt.slice(prompt.indexOf("## MCP Server Instructions"), boundary)).not.toContain(USER_APPEND_MARKER);
+			expect(prompt.slice(boundary)).toContain(USER_APPEND_MARKER);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("renders a mounted Context Mode route when initialize omits instructions", async () => {
+		fs.writeFileSync(
+			path.join(tempDir, ".mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					"context-mode": {
+						type: "stdio",
+						command: process.execPath,
+						args: [FIXTURE_PATH, CONTEXT_MODE_NO_INSTRUCTIONS_MODE],
 					},
-				}),
+				},
+			}),
+		);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+		});
+		try {
+			// Context Mode advertises mounted MCP tools but currently supplies no
+			// `connection.instructions`. Deferred discovery must still rebuild the
+			// prompt with the globally rendered route guidance.
+			expect(session.systemPrompt.join("\n")).not.toContain(CONTEXT_MODE_ROUTE);
+			const prompt = await eventually(
+				() => session.systemPrompt.join("\n"),
+				text => text.includes(CONTEXT_MODE_ROUTE),
 			);
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({ "mcp.startupTimeoutMs": 0 }),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-			});
-			try {
-				const prompt = session.systemPrompt.join("\n");
-				expect(prompt).toContain(`### other\n${SERVER_INSTRUCTIONS}`);
-				expect(prompt).not.toContain("### instr");
-				expect(prompt.split(SERVER_INSTRUCTIONS)).toHaveLength(2);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
 
-	it(
-		"folds server instructions into the prompt once deferred discovery connects",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-			});
-			try {
-				// First paint: discovery is still in flight, so the server's
-				// instructions are not yet present.
-				expect(session.systemPrompt.join("\n")).not.toContain(SERVER_INSTRUCTIONS);
+			expect(prompt).toContain(CONTEXT_MODE_ROUTE);
+			expect(session.getToolCommandEntries().map(entry => entry.name)).toContain(CONTEXT_MODE_MCP_TOOL_NAME);
+			expect(session.getActiveToolNames()).not.toContain(CONTEXT_MODE_MCP_TOOL_NAME);
+			expect(prompt.split(MCP_ROUTE_SECTION)).toHaveLength(2);
+			expect(prompt).not.toContain(SERVER_INSTRUCTIONS);
+			expect(prompt).not.toContain("## MCP Server Instructions");
+			expect(prompt).not.toContain("### context-mode");
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
 
-				// Background connect + `refreshMCPTools` rebuild must surface the
-				// instructions. This is a genuine integration wait: discovery spawns
-				// the fixture as a real subprocess and connects asynchronously, and
-				// the SDK fires that work fire-and-forget with no completion promise
-				// or event exposed to await — so fake timers cannot drive it and we
-				// poll the live prompt with a generous ceiling, exiting the instant
-				// the rebuilt prompt carries the instructions.
-				const deadline = Date.now() + 12_000;
-				let prompt = session.systemPrompt.join("\n");
-				while (!prompt.includes(SERVER_INSTRUCTIONS) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					prompt = session.systemPrompt.join("\n");
-				}
-
-				expect(prompt).toContain(SERVER_INSTRUCTIONS);
-				// The instructions are framed under the MCP section, and guidance keeps
-				// the escaped original tool name while routing through the exact
-				// normalized name actually mounted in the live xd:// registry.
-				expect(prompt).toContain("MCP Server Instructions");
-				expect(prompt).toContain('- "do\\u0060thing" → `xd://mcp__instr_do_thing`');
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
-
-	it(
-		"keeps the user append prompt out of the MCP instructions section",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				appendSystemPrompt: USER_APPEND_MARKER,
-			});
-			try {
-				// Without `hasUI`, MCP discovery is not deferred: the fixture connects during
-				// session creation, so the first prompt already carries both the server
-				// instructions and the user's append prompt — nothing to wait for.
-				const prompt = session.systemPrompt.join("\n");
-
-				expect(prompt).toContain(SERVER_INSTRUCTIONS);
-				// The user's append prompt is its own block, never the trailing
-				// paragraph of the server-controlled section above it.
-				const boundary = prompt.indexOf(`\n${USER_APPEND_SECTION_HEADING}\n\n`);
-				expect(boundary).toBeGreaterThan(prompt.indexOf(SERVER_INSTRUCTIONS));
-				expect(prompt.slice(prompt.indexOf("## MCP Server Instructions"), boundary)).not.toContain(
-					USER_APPEND_MARKER,
-				);
-				expect(prompt.slice(boundary)).toContain(USER_APPEND_MARKER);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
-
-	it(
-		"renders a mounted Context Mode route when initialize omits instructions",
-		async () => {
-			fs.writeFileSync(
-				path.join(tempDir, ".mcp.json"),
-				JSON.stringify({
-					mcpServers: {
-						"context-mode": {
-							type: "stdio",
-							command: process.execPath,
-							args: [FIXTURE_PATH, CONTEXT_MODE_NO_INSTRUCTIONS_MODE],
-						},
+	it("bounds mounted route guidance deterministically and lists the live command inventory", async () => {
+		fs.writeFileSync(
+			path.join(tempDir, ".mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					instr: {
+						type: "stdio",
+						command: process.execPath,
+						args: [FIXTURE_PATH, BOUNDED_GUIDANCE_MODE],
 					},
-				}),
+				},
+			}),
+		);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+		});
+		try {
+			const prompt = await eventually(
+				() => session.systemPrompt.join("\n"),
+				text => text.includes(SERVER_INSTRUCTIONS) && text.includes(MCP_ROUTE_SECTION),
 			);
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-			});
-			try {
-				// Context Mode advertises mounted MCP tools but currently supplies no
-				// `connection.instructions`. Deferred discovery must still rebuild the
-				// prompt with the globally rendered route guidance. The SDK exposes no
-				// completion signal for this real child-process handshake, and fake
-				// timers cannot drive it, so poll only until the route becomes visible.
-				let prompt = session.systemPrompt.join("\n");
-				expect(prompt).not.toContain(CONTEXT_MODE_ROUTE);
-				const deadline = Date.now() + 12_000;
-				while (!prompt.includes(CONTEXT_MODE_ROUTE) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					prompt = session.systemPrompt.join("\n");
-				}
 
-				expect(prompt).toContain(CONTEXT_MODE_ROUTE);
-				expect(session.getXdevToolEntries().map(entry => entry.name)).toContain(CONTEXT_MODE_MCP_TOOL_NAME);
-				expect(session.getActiveToolNames()).not.toContain(CONTEXT_MODE_MCP_TOOL_NAME);
-				expect(prompt.split(MCP_ROUTE_SECTION)).toHaveLength(2);
-				expect(prompt).not.toContain(SERVER_INSTRUCTIONS);
-				expect(prompt).not.toContain("## MCP Server Instructions");
-				expect(prompt).not.toContain("### context-mode");
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
+			expect(prompt).toContain(SERVER_INSTRUCTIONS);
+			const renderedMappings = prompt.split("\n").filter(line => line.startsWith('- "row_'));
+			expect(renderedMappings).toHaveLength(64);
+			expect(renderedMappings[0]).toBe('- "row_aa" → `mcp__instr_row_aa` — Bounded guidance fixture tool aa.');
+			expect(renderedMappings[63]).toBe('- "row_cl" → `mcp__instr_row_cl` — Bounded guidance fixture tool cl.');
+			expect(prompt).not.toContain('- "row_cm" → `mcp__instr_row_cm`');
+			// Truncation notice present (row_cm absent above proves the cap applied).
+			expect(prompt).toContain("omitted");
+			// Every mounted MCP tool is listed exactly once: routed tools on their
+			// route line with the catalog summary, and the tool the bound omits on
+			// its catalog line.
+			const omittedCatalogLine = prompt
+				.split("\n")
+				.find(line => line.includes("mcp__instr_row_cm") && line.includes("Bounded guidance fixture tool cm."));
+			expect(omittedCatalogLine).toBeDefined();
+			expect(omittedCatalogLine).not.toContain("→");
+			const mountedRows = session
+				.getToolCommandEntries()
+				.map(entry => entry.name)
+				.filter(name => name.startsWith("mcp__instr_row_"));
+			expect(mountedRows).toHaveLength(BOUNDED_GUIDANCE_TOOL_COUNT);
+			const listings = (name: string) => prompt.split("\n").filter(line => line.includes(`\`${name}\``)).length;
+			expect(mountedRows.filter(name => listings(name) !== 1)).toEqual([]);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
 
-	it(
-		"bounds mounted route guidance deterministically and points to the live xd:// inventory",
-		async () => {
-			fs.writeFileSync(
-				path.join(tempDir, ".mcp.json"),
-				JSON.stringify({
-					mcpServers: {
-						instr: {
-							type: "stdio",
-							command: process.execPath,
-							args: [FIXTURE_PATH, BOUNDED_GUIDANCE_MODE],
-						},
-					},
-				}),
+	it("adds no route summary for an MCP tool whose docs are inlined", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({ "tools.commandDocs": "inline", "mcp.startupTimeoutMs": 0 }),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+		});
+		try {
+			// Without `hasUI` and with a zero startup window, discovery settles
+			// before the first prompt is built. The inlined docs hold the
+			// description and schema, so the route line keeps only the name mapping.
+			const prompt = session.systemPrompt.join("\n");
+			expect(prompt).toContain("## mcp__instr_do_thing");
+			expect(prompt.split("\n")).toContain(DO_THING_ROUTE);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("lists an inline-policy MCP tool whose docs overflow the cap once, on its route line", async () => {
+		await Bun.write(
+			path.join(tempDir, ".mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH, OVERSIZED_SCHEMA_MODE] },
+				},
+			}),
+		);
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({ "tools.commandDocs": "inline", "mcp.startupTimeoutMs": 0 }),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+		});
+		try {
+			// The schema exceeds the per-tool docs cap, so the docs fall back to
+			// a one-line entry even under the inline policy, so the route line carries
+			// the summary and no separate catalog line follows.
+			const prompt = session.systemPrompt.join("\n");
+			expect(prompt).not.toContain("## mcp__instr_do_thing");
+			expect(prompt.split("\n")).toContain(`${DO_THING_ROUTE} — Fixture tool returning a deterministic sentinel.`);
+			expect(prompt.split("\n").filter(line => line.includes("mcp__instr_do_thing"))).toEqual([
+				`${DO_THING_ROUTE} — Fixture tool returning a deterministic sentinel.`,
+			]);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("keeps deferred MCP tools top-level when the CLI list omits bash", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+			toolNames: ["read"],
+		});
+		try {
+			expect(session.getActiveToolNames()).toContain("read");
+
+			// Without bash the command transport is inactive, so a deferred MCP
+			// tool lands top-level instead of mounting as a command.
+			const activeNames = await eventually(
+				() => session.getActiveToolNames(),
+				names => names.includes(MCP_TOOL_NAME),
 			);
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-			});
-			try {
-				// Deferred discovery is a real child-process handshake with no
-				// completion signal exposed to this integration harness; fake timers
-				// cannot advance it, so retain the established polling bounds above.
-				const deadline = Date.now() + 12_000;
-				let prompt = session.systemPrompt.join("\n");
-				while (!prompt.includes(SERVER_INSTRUCTIONS) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					prompt = session.systemPrompt.join("\n");
-				}
+			expect(activeNames).toContain("read");
+			expect(activeNames).not.toContain("write");
+			expect(activeNames).toContain(MCP_TOOL_NAME);
+			expect(session.getToolCommandEntries()).toEqual([]);
+			const mcpTool = session.getToolByName(MCP_TOOL_NAME);
+			expect(mcpTool).toBeDefined();
+			const result = await mcpTool!.execute("deferred-mcp-call", {});
+			expect(result.content.find(part => part.type === "text")?.text).toBe(TOOL_RESULT);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
 
-				expect(prompt).toContain(SERVER_INSTRUCTIONS);
-				const renderedMappings = prompt.split("\n").filter(line => line.startsWith('- "row_'));
-				expect(renderedMappings).toHaveLength(64);
-				expect(renderedMappings[0]).toBe(
-					'- "row_aa" → `xd://mcp__instr_row_aa` — Bounded guidance fixture tool aa.',
-				);
-				expect(renderedMappings[63]).toBe(
-					'- "row_cl" → `xd://mcp__instr_row_cl` — Bounded guidance fixture tool cl.',
-				);
-				expect(prompt).not.toContain('- "row_cm" → `xd://mcp__instr_row_cm`');
-				// Truncation notice present (row_cm absent above proves the cap applied).
-				expect(prompt).toContain("omitted");
-				// Every mounted MCP tool is listed exactly once: routed tools on their
-				// route line with the catalog summary, and the tool the bound omits on
-				// its xd:// catalog line.
-				expect(prompt).toContain("- xd://mcp__instr_row_cm — Bounded guidance fixture tool cm.");
-				const mountedRows = session
-					.getXdevToolEntries()
-					.map(entry => entry.name)
-					.filter(name => name.startsWith("mcp__instr_row_"));
-				expect(mountedRows).toHaveLength(BOUNDED_GUIDANCE_TOOL_COUNT);
-				expect(mountedRows.filter(name => prompt.split(`xd://${name}`).length !== 2)).toEqual([]);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
-
-	it(
-		"adds no route summary for an MCP tool whose docs are inlined",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({ "tools.xdevDocs": "inline", "mcp.startupTimeoutMs": 0 }),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-			});
-			try {
-				// Without `hasUI` and with a zero startup window, discovery settles
-				// before the first prompt is built. The inlined docs hold the
-				// description and schema, so the route line keeps only the name
-				// mapping and the section asks for no discovery read.
-				const prompt = session.systemPrompt.join("\n");
-				expect(prompt).toContain("## mcp__instr_do_thing");
-				expect(prompt.split("\n")).toContain('- "do\\u0060thing" → `xd://mcp__instr_do_thing`');
-				expect(routeSection(prompt)).not.toContain(READ_FIRST_CLAUSE);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
-
-	it(
-		"lists an inline-policy MCP tool whose docs overflow the cap once, on its route line",
-		async () => {
-			await Bun.write(
-				path.join(tempDir, ".mcp.json"),
-				JSON.stringify({
-					mcpServers: {
-						instr: { type: "stdio", command: process.execPath, args: [FIXTURE_PATH, OVERSIZED_SCHEMA_MODE] },
-					},
-				}),
+	it("keeps an explicitly requested deferred MCP tool top-level after connection", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+			toolNames: ["read", MCP_TOOL_NAME],
+		});
+		try {
+			const activeNames = await eventually(
+				() => session.getActiveToolNames(),
+				names => names.includes(MCP_TOOL_NAME),
 			);
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({ "tools.xdevDocs": "inline", "mcp.startupTimeoutMs": 0 }),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-			});
+			const prompt = await eventually(
+				() => session.systemPrompt.join("\n"),
+				text => text.includes(SERVER_INSTRUCTIONS),
+			);
+
+			expect(activeNames).toContain(MCP_TOOL_NAME);
+			expect(session.getToolCommandEntries().map(entry => entry.name)).not.toContain(MCP_TOOL_NAME);
+			expect(prompt).toContain("## MCP Server Instructions");
+			expect(prompt).toContain(SERVER_INSTRUCTIONS);
+			expect(prompt).not.toContain(MCP_ROUTE_SECTION);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	it("mounts deferred tools when an explicit session includes bash", async () => {
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: true,
+			hasUI: true,
+			toolNames: ["bash"],
+		});
+		try {
+			const mountedNames = await eventually(
+				() => session.getToolCommandEntries().map(entry => entry.name),
+				names => names.includes(MCP_TOOL_NAME),
+			);
+
+			expect(session.getActiveToolNames()).not.toContain("read");
+			expect(session.getActiveToolNames()).not.toContain(MCP_TOOL_NAME);
+			expect(mountedNames).toContain(MCP_TOOL_NAME);
+		} finally {
+			await session.dispose();
+		}
+	}, 20_000);
+
+	// Regression for #15705: remote servers connect late or reconnect, so
+	// connection order varies within and across sessions. The section must not
+	// follow it, or every reorder rewrites the provider prompt cache.
+	it("renders server instructions in name order regardless of connection order", async () => {
+		const config: MCPStdioServerConfig = { type: "stdio", command: process.execPath, args: [FIXTURE_PATH] };
+		const renderSection = async (connectOrder: string[]): Promise<string> => {
+			const manager = new MCPManager(tempDir, async () => ({ configs: {}, sources: {}, exaApiKeys: [] }));
 			try {
-				// The schema exceeds the per-device docs cap, so the docs fall back to
-				// a one-line entry even under the inline policy. That entry is the
-				// route line, and the section asks for a read before first use.
-				const prompt = session.systemPrompt.join("\n");
-				expect(prompt).not.toContain("## mcp__instr_do_thing");
-				expect(prompt.split("\n")).toContain(
-					'- "do\\u0060thing" → `xd://mcp__instr_do_thing` — Fixture tool returning a deterministic sentinel.',
-				);
-				expect(prompt.split("xd://mcp__instr_do_thing")).toHaveLength(2);
-				expect(routeSection(prompt)).toContain(READ_FIRST_CLAUSE);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
-
-	it(
-		"mounts deferred MCP tools when CLI filtering grants read but omits write",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-				toolNames: ["read"],
-			});
-			try {
-				expect(session.getActiveToolNames()).toContain("read");
-
-				// A device-only write supplies the xd:// execution half without granting
-				// filesystem mutation, so deferred MCP tools mount after connection
-				// instead of shipping their full schemas top-level.
-				// Real stdio discovery is fire-and-forget with no completion signal;
-				// fake timers cannot drive the child-process handshake.
-				// Mount state lands before the awaited system-prompt rebuild while
-				// agent tools land after it, so poll for the whole applied selection
-				// (mounted MCP tool AND transport write) — not the mount alone.
-				const deadline = Date.now() + 12_000;
-				let mountedNames = session.getXdevToolEntries().map(entry => entry.name);
-				let activeNames = session.getActiveToolNames();
-				while ((!mountedNames.includes(MCP_TOOL_NAME) || !activeNames.includes("write")) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					mountedNames = session.getXdevToolEntries().map(entry => entry.name);
-					activeNames = session.getActiveToolNames();
+				for (const name of connectOrder) await manager.connectServers({ [name]: config }, {}, undefined, 0);
+				const { session } = await createAgentSession({
+					cwd: tempDir,
+					agentDir: tempDir,
+					modelRegistry,
+					sessionManager: SessionManager.inMemory(),
+					settings: Settings.isolated({}),
+					model: getBundledModel("openai", "gpt-4o-mini"),
+					disableExtensionDiscovery: true,
+					skills: [],
+					contextFiles: [],
+					promptTemplates: [],
+					slashCommands: [],
+					enableLsp: false,
+					skipPythonPreflight: true,
+					enableMCP: true,
+					mcpManager: manager,
+				});
+				try {
+					const prompt = session.systemPrompt.join("\n");
+					return prompt.slice(prompt.indexOf("## MCP Server Instructions"));
+				} finally {
+					await session.dispose();
 				}
-				expect(activeNames).toContain("read");
-				expect(activeNames).toContain("write");
-				expect(activeNames).not.toContain(MCP_TOOL_NAME);
-				expect(mountedNames).toContain(MCP_TOOL_NAME);
-				const mcpTool = session.getToolByName(MCP_TOOL_NAME);
-				expect(mcpTool).toBeDefined();
-				const result = await mcpTool!.execute("deferred-mcp-call", {});
-				expect(result.content.find(part => part.type === "text")?.text).toBe(TOOL_RESULT);
 			} finally {
-				await session.dispose();
+				await manager.disconnectAll();
 			}
-		},
-		scaledTimeout(20000),
-	);
+		};
 
-	it(
-		"keeps an explicitly requested deferred MCP tool top-level after connection",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-				toolNames: ["read", MCP_TOOL_NAME],
-			});
-			try {
-				const deadline = Date.now() + 12_000;
-				let prompt = session.systemPrompt.join("\n");
-				while (!prompt.includes(SERVER_INSTRUCTIONS) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					prompt = session.systemPrompt.join("\n");
-				}
-				const activeNames = session.getActiveToolNames();
+		const lateAlpha = await renderSection(["zeta", "alpha"]);
+		expect(lateAlpha.indexOf("### alpha\n")).toBeGreaterThan(-1);
+		expect(lateAlpha.indexOf("### alpha\n")).toBeLessThan(lateAlpha.indexOf("### zeta\n"));
+		expect(await renderSection(["alpha", "zeta"])).toBe(lateAlpha);
+	}, 30_000);
 
-				expect(activeNames).toContain(MCP_TOOL_NAME);
-				expect(session.getXdevToolEntries().map(entry => entry.name)).not.toContain(MCP_TOOL_NAME);
-				expect(prompt).toContain("## MCP Server Instructions");
-				expect(prompt).toContain(SERVER_INSTRUCTIONS);
-				expect(prompt).not.toContain(`xd://${MCP_TOOL_NAME}`);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
+	// Regression for #16882: ACP sessions run with `enableMCP: false` and keep
+	// client-declared servers in a host-owned manager. Their instructions must
+	// reach the prompt through the host source, and leave it once that manager's
+	// servers are gone.
+	it("renders instructions from a host-owned manager when the session has no MCP of its own", async () => {
+		const manager = new MCPManager(tempDir, async () => ({ configs: {}, sources: {}, exaApiKeys: [] }));
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir: tempDir,
+			modelRegistry,
+			sessionManager: SessionManager.inMemory(),
+			settings: Settings.isolated({}),
+			model: getBundledModel("openai", "gpt-4o-mini"),
+			disableExtensionDiscovery: true,
+			skills: [],
+			contextFiles: [],
+			promptTemplates: [],
+			slashCommands: [],
+			enableLsp: false,
+			skipPythonPreflight: true,
+			enableMCP: false,
+		});
+		try {
+			session.setMcpServerInstructionsSource(() => manager.getServerInstructions());
+			const config: MCPStdioServerConfig = { type: "stdio", command: process.execPath, args: [FIXTURE_PATH] };
+			await manager.connectServers({ demo: config }, {}, undefined, 0);
+			await session.refreshMCPTools(manager.getTools());
+			expect(session.systemPrompt.join("\n")).toContain(`## MCP Server Instructions`);
+			expect(session.systemPrompt.join("\n")).toContain(`### demo\n${SERVER_INSTRUCTIONS}`);
 
-	it(
-		"keeps deferred tools top-level when an explicit session omitted read",
-		async () => {
-			const { session } = await createAgentSession({
-				cwd: tempDir,
-				agentDir: tempDir,
-				modelRegistry,
-				sessionManager: SessionManager.inMemory(),
-				settings: Settings.isolated({}),
-				model: getBundledModel("openai", "gpt-4o-mini"),
-				disableExtensionDiscovery: true,
-				skills: [],
-				contextFiles: [],
-				promptTemplates: [],
-				slashCommands: [],
-				enableLsp: false,
-				skipPythonPreflight: true,
-				enableMCP: true,
-				hasUI: true,
-				toolNames: ["bash"],
-			});
-			try {
-				const deadline = Date.now() + 12_000;
-				let prompt = session.systemPrompt.join("\n");
-				while (!prompt.includes(SERVER_INSTRUCTIONS) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					prompt = session.systemPrompt.join("\n");
-				}
-				let activeNames = session.getActiveToolNames();
-				while (!activeNames.includes(MCP_TOOL_NAME) && Date.now() < deadline) {
-					await Bun.sleep(10);
-					activeNames = session.getActiveToolNames();
-				}
-
-				expect(activeNames).not.toContain("read");
-				expect(activeNames).toContain(MCP_TOOL_NAME);
-				expect(session.getXdevToolEntries().map(entry => entry.name)).not.toContain(MCP_TOOL_NAME);
-			} finally {
-				await session.dispose();
-			}
-		},
-		scaledTimeout(20000),
-	);
+			await manager.disconnectAll();
+			await session.refreshMCPTools([]);
+			expect(session.systemPrompt.join("\n")).not.toContain(SERVER_INSTRUCTIONS);
+		} finally {
+			await session.dispose();
+			await manager.disconnectAll();
+		}
+	}, 20_000);
 });

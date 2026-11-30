@@ -1,13 +1,16 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { buildModel } from "@marsai-org/catalog/build";
+import { Effort } from "@marsai-org/catalog/effort";
 import { KeybindingsManager as AppKeybindingsManager, setKeyHintPlatform } from "@marsai-org/tui/app-keybindings";
 import type { ModelBrowserItem } from "@marsai-org/tui/overlays/model-browser";
 import { setInternalUrlCompletionHost } from "@marsai-org/tui/prompt/internal-url-autocomplete";
+import { Editor } from "@marsai-org/tui/components/editor";
 import { createPromptActionAutocompleteProvider } from "@marsai-org/tui/prompt/prompt-action-autocomplete";
 import { getSelectListTheme, initTheme, theme } from "@marsai-org/tui/theme";
+import { defaultEditorTheme } from "./test-themes";
 import { KeybindingsManager, SelectList, setKeybindings, TUI_KEYBINDINGS } from "@marsai-org/tui";
 
-function modelMentionItem(provider: string, id: string, name: string): ModelBrowserItem {
+function modelMentionItem(provider: string, id: string, name: string, efforts?: readonly Effort[]): ModelBrowserItem {
 	return {
 		provider,
 		id,
@@ -18,7 +21,8 @@ function modelMentionItem(provider: string, id: string, name: string): ModelBrow
 			api: "ollama-chat",
 			provider,
 			baseUrl: "https://example.com",
-			reasoning: false,
+			reasoning: efforts !== undefined,
+			...(efforts ? { thinking: { mode: "budget" as const, efforts } } : {}),
 			input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 128_000,
@@ -27,12 +31,32 @@ function modelMentionItem(provider: string, id: string, name: string): ModelBrow
 	};
 }
 
+const FIVE_LEVELS = [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max];
+
+function mentionProvider(candidates: readonly ModelBrowserItem[], retryDiscovery?: () => Promise<void> | undefined) {
+	return createPromptActionAutocompleteProvider({
+		commands: [{ name: "btw", description: "By the way", allowArgs: true }],
+		basePath: "/tmp",
+		modelMentions: Object.assign(
+			(query: string) => candidates.filter(candidate => candidate.selector.includes(query)),
+			{ retryDiscovery },
+		),
+		keybindings: AppKeybindingsManager.inMemory(),
+		copyCurrentLine: () => {},
+		copyPrompt: () => {},
+		undo: () => {},
+		moveCursorToMessageEnd: () => {},
+		moveCursorToMessageStart: () => {},
+		moveCursorToLineStart: () => {},
+		moveCursorToLineEnd: () => {},
+	});
+}
+
 describe("prompt action autocomplete", () => {
 	beforeAll(async () => {
 		await initTheme();
 		// The coding-agent internal-url router installs the real host; here a stub
-		// proves the fall-through contract without the router. The scheme stays
-		// `omp` — the omp:// internal URL scheme is kept on purpose by the rebrand.
+		// proves the fall-through contract without the router.
 		setInternalUrlCompletionHost({
 			completionSchemes: () => ["omp"],
 			resolveCompletions: async scheme => (scheme === "omp" ? [{ value: "docs", label: "docs" }] : null),
@@ -374,6 +398,24 @@ describe("prompt action autocomplete", () => {
 		expect(suggestions?.items[19]?.value).toBe("demo/model-20");
 	});
 
+	it("re-lists model mentions once a discovery retry recovers models", async () => {
+		const candidates = [modelMentionItem("a", "x", "X One")];
+		const retry = Promise.withResolvers<void>();
+		let pending: Promise<void> | undefined = retry.promise;
+		const provider = mentionProvider(candidates, () => pending);
+		const partials: string[][] = [];
+
+		const suggestions = provider.getSuggestions(["^x"], 0, 2, undefined, partial =>
+			partials.push(partial.items.map(item => item.value)),
+		);
+		candidates.unshift(modelMentionItem("b", "xx", "Recovered"));
+		pending = undefined;
+		retry.resolve();
+
+		expect((await suggestions)?.items.map(item => item.value)).toEqual(["b/xx", "a/x"]);
+		expect(partials).toEqual([["a/x"]]);
+	});
+
 	it("does not suggest a model mention without a left token boundary", async () => {
 		const provider = createPromptActionAutocompleteProvider({
 			commands: [],
@@ -412,5 +454,125 @@ describe("prompt action autocomplete", () => {
 		const suggestions = await provider.getSuggestions([line], 0, line.length);
 		expect(suggestions?.prefix).toBe("^a");
 		expect(suggestions?.items.map(item => item.value)).toEqual(["a/x"]);
+	});
+
+	it("lists the model's supported effort levels after a colon, filtered by the typed prefix", async () => {
+		const provider = mentionProvider([modelMentionItem("a", "x", "X One", FIVE_LEVELS)]);
+
+		const all = await provider.getSuggestions(["ask ^x:"], 0, 7);
+		expect(all?.items.map(item => [item.value, item.description])).toEqual([
+			["a/x:low", "X One · low"],
+			["a/x:medium", "X One · medium"],
+			["a/x:high", "X One · high"],
+			["a/x:xhigh", "X One · xhigh"],
+			["a/x:max", "X One · max"],
+		]);
+
+		const high = await provider.getSuggestions(["ask ^x:hi"], 0, 9);
+		expect(high?.items.map(item => item.value)).toEqual(["a/x:high"]);
+	});
+
+	it("lists model ids that contain the query ahead of effort rows", async () => {
+		const provider = mentionProvider([
+			modelMentionItem("a", "glm", "GLM", FIVE_LEVELS),
+			modelMentionItem("a", "glm:max", "GLM Max"),
+		]);
+
+		const suggestions = await provider.getSuggestions(["^glm:"], 0, 5);
+		expect(suggestions?.items.map(item => [item.value, item.description])).toEqual([
+			["a/glm:max", "GLM Max"],
+			["a/glm:low", "GLM · low"],
+			["a/glm:medium", "GLM · medium"],
+			["a/glm:high", "GLM · high"],
+			["a/glm:xhigh", "GLM · xhigh"],
+		]);
+	});
+
+	it("does not offer effort rows for a model without a controllable effort", async () => {
+		const provider = mentionProvider([modelMentionItem("a", "x", "X One")]);
+		expect(await provider.getSuggestions(["^x:hi"], 0, 5)).toBeNull();
+	});
+});
+
+describe("model mention effort rows in the editor", () => {
+	beforeAll(async () => {
+		await initTheme();
+	});
+
+	it("accepts the row for the text typed in the same input batch, not the list it replaced", async () => {
+		const acceptAfter = async (draft: string, typed: string) => {
+			const editor = new Editor(defaultEditorTheme);
+			editor.setAutocompleteProvider(mentionProvider([modelMentionItem("a", "x", "X One", FIVE_LEVELS)]));
+			editor.insertText(draft);
+			while (!editor.isShowingAutocomplete()) {
+				const { promise, resolve } = Promise.withResolvers<void>();
+				editor.onAutocompleteUpdate = resolve;
+				await promise;
+			}
+			editor.handleInput(typed);
+			editor.handleInput("\t");
+			return editor.getText();
+		};
+
+		expect(await acceptAfter("^x:", "h")).toBe("^a/x:high ");
+		expect(await acceptAfter("^x:", "\x7f")).toBe("^a/x ");
+	});
+
+	it("keeps a mention popup in slash-command arguments open while it refreshes", async () => {
+		const editor = new Editor(defaultEditorTheme);
+		editor.setAutocompleteProvider(mentionProvider([modelMentionItem("a", "x", "X One", FIVE_LEVELS)]));
+		const nextUpdate = () => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			editor.onAutocompleteUpdate = resolve;
+			return promise;
+		};
+		editor.insertText("/btw ^x:");
+		while (!editor.isShowingAutocomplete()) await nextUpdate();
+
+		const refreshed = nextUpdate();
+		editor.handleInput("h");
+		expect(editor.isShowingAutocomplete()).toBe(true);
+		await refreshed;
+		editor.handleInput("\t");
+
+		expect(editor.getText()).toBe("/btw ^a/x:high ");
+	});
+
+	it("rebuilds an open mention popup when a discovery retry recovers models", async () => {
+		const candidates = [modelMentionItem("a", "x", "X One")];
+		const retry = Promise.withResolvers<void>();
+		let pending: Promise<void> | undefined = retry.promise;
+		const editor = new Editor(defaultEditorTheme);
+		editor.setAutocompleteProvider(mentionProvider(candidates, () => pending));
+		const nextUpdate = () => {
+			const { promise, resolve } = Promise.withResolvers<void>();
+			editor.onAutocompleteUpdate = resolve;
+			return promise;
+		};
+		editor.handleInput("^");
+		while (!editor.isShowingAutocomplete()) await nextUpdate();
+		// Refreshes synchronously while the retry is still running.
+		editor.handleInput("x");
+
+		const rebuilt = nextUpdate();
+		candidates.unshift(modelMentionItem("b", "xx", "Recovered"));
+		pending = undefined;
+		retry.resolve();
+		await rebuilt;
+		editor.handleInput("\t");
+
+		expect(editor.getText()).toBe("^b/xx ");
+	});
+
+	it("leaves `#` tokens inside a mention to their own completions", async () => {
+		const provider = mentionProvider([modelMentionItem("a", "x", "X One", FIVE_LEVELS)]);
+
+		const action = await provider.getSuggestions(["^x#copy"], 0, 7);
+		expect(action?.prefix).toBe("#copy");
+		expect(action?.items[0]?.label).toBe("Copy current line");
+
+		const reference = await provider.getSuggestions(["^x(#12"], 0, 6);
+		expect(reference?.prefix).toBe("#12");
+		expect(reference?.items.map(item => item.value)).toEqual(["pr://12", "issue://12"]);
 	});
 });

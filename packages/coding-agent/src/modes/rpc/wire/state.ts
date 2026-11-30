@@ -17,9 +17,9 @@ export const stateDefs = {
 	CacheWarmingMode: "'off' | 'streaming' | 'idle'",
 	MessageUpdates: doc(
 		"'full' | 'delta'",
-		"`set_event_filter` projection: `delta` drops the accumulated snapshots from `message_update`.",
+		"`set_event_filter` projection: `delta` replaces the accumulated snapshots with the block a start/end event touches.",
 	),
-	TodoStatus: "'pending' | 'in_progress' | 'completed' | 'abandoned' | 'blocked'",
+	TodoStatus: "'pending' | 'in_progress' | 'completed' | 'abandoned'",
 	GoalOp: "'get' | 'create' | 'resume' | 'pause' | 'drop'",
 	GoalStatus: "'active' | 'paused' | 'budget-limited' | 'complete' | 'dropped'",
 	SlashCommandSource: "'builtin' | 'skill' | 'extension' | 'custom' | 'mcp_prompt' | 'file'",
@@ -33,14 +33,23 @@ export const stateDefs = {
 	TodoItem: {
 		content: "string",
 		status: "TodoStatus",
-		"blocker?": doc("string", "What a `blocked` task is waiting on."),
 		"details?": "string",
 		"notes?": "string[]",
 	},
 	TodoPhase: { name: "string", tasks: "TodoItem[]" },
 	ContextUsage: { tokens: "number.integer", contextWindow: "number.integer", percent: "number" },
 	QueuedMessagesState: doc(
-		{ steering: "string[]", followUp: "string[]" },
+		{
+			steering: "string[]",
+			followUp: "string[]",
+			liveSteered: absentAs(
+				doc(
+					"number.integer",
+					"Leading `steering` entries are live steering already sent into the streaming response; `remove_queued_message` cannot reach them.",
+				),
+				0,
+			),
+		},
 		"Displayable queue-chip text for pending user-authored messages; accepted verbatim by `remove_queued_message`.",
 	),
 	ToolDescriptor: { name: "string", description: "string", "parameters?": "unknown", "examples?": "unknown[]" },
@@ -95,6 +104,14 @@ export const stateDefs = {
 	SessionState: {
 		"model?": "ModelInfo",
 		"thinkingLevel?": "ThinkingLevel",
+		"configuredThinkingLevel?": doc(
+			"ConfiguredThinkingLevel",
+			"The user's thinking selector: `auto` while auto mode picks the effort, else `thinkingLevel`.",
+		),
+		"thinkingLevels?": doc(
+			"ConfiguredThinkingLevel[]",
+			"Selectors the active model accepts, as omp's thinking selector lists them: `off`, `auto`, then its efforts.",
+		),
 		isStreaming: absentAs("boolean", false),
 		isCompacting: absentAs("boolean", false),
 		steeringMode: absentAs("QueueMode", "one-at-a-time"),
@@ -120,14 +137,17 @@ export const stateDefs = {
 		messageCount: absentAs("number.integer", 0),
 		queuedMessageCount: absentAs("number.integer", 0),
 		hasPendingAsyncWork: absentAs(
-			doc("boolean", "Background jobs or deliveries can still inject a follow-up and wake the session."),
+			doc(
+				"boolean",
+				"Background jobs, their deliveries, child agents or queued peer messages can still wake the session.",
+			),
 			false,
 		),
 		isSettled: absentAs(
 			doc("boolean", "Idle with nothing queued or pending; same predicate as `session_settled`."),
 			false,
 		),
-		queuedMessages: absentAs("QueuedMessagesState", { steering: [], followUp: [] }),
+		queuedMessages: absentAs("QueuedMessagesState", { steering: [], followUp: [], liveSteered: 0 }),
 		todoPhases: absentAs("TodoPhase[]", []),
 		systemPrompt: absentAs(doc("string[]", "System prompt sections, for session dumps."), []),
 		dumpTools: absentAs("ToolDescriptor[]", []),
@@ -147,10 +167,48 @@ export const stateDefs = {
 		outputBytes: "number.integer",
 		"artifactId?": "string",
 		"artifactElidedBytes?": "number.integer",
+		"elidedBytes?": doc(
+			"number.integer",
+			"Bytes dropped from the middle of `output`, which keeps the head and tail.",
+		),
+		"elidedLines?": doc("number.integer", "Lines dropped from the middle of `output`."),
+		"columnDroppedBytes?": doc(
+			"number.integer",
+			"Bytes the per-line column cap cut from `output`, across all lines.",
+		),
+		"columnTruncatedLines?": doc(
+			"number.integer",
+			"Lines of `output` the per-line column cap cut; the artifact holds them whole.",
+		),
+		"columnTruncatedRange?": doc(
+			"LineRange",
+			"First and last lines the column cap cut, numbered as in the artifact; absent when the numbering cannot match it.",
+		),
+		"columnMax?": doc("number.integer", "The per-line column cap in UTF-8 bytes, set when it cut a line."),
 		"artifactError?": JSON_OBJECT,
+		"minimized?": JSON_OBJECT,
 		"workingDir?": "string",
 		"images?": "ImageContent[]",
+		"trace?": doc(
+			JSON_OBJECT,
+			"The embedded shell's final `ShellTrace` of the run; only when the caller asked for one.",
+		),
+		"fork?": doc(
+			"ShellForkOutcome",
+			"Set when the command overlapped another one on the session's persistent shell and ran in a fork of it.",
+		),
 	},
+	ShellForkOutcome: {
+		carried: doc(
+			"boolean",
+			"What the command set carried back into the session's shell; `false`: it stayed in the fork.",
+		),
+		jobs: doc(
+			"boolean",
+			"It left background jobs running in the fork, where later commands' `jobs`, `wait` and `%N` miss them.",
+		),
+	},
+	LineRange: { first: "number.integer", last: "number.integer" },
 	FastModeResult: { enabled: "boolean", active: "boolean" },
 	CompactionResult: {
 		summary: "string",
@@ -159,6 +217,43 @@ export const stateDefs = {
 		tokensBefore: "number.integer",
 		"details?": "unknown",
 		"preserveData?": JSON_OBJECT,
+		"providerReplayThroughEntryId?": "string",
+	},
+	ModelPickerRole: doc(
+		{
+			role: "string",
+			label: doc("string", "The role's display tag."),
+			"auto?": doc("boolean", "Auto-selected: the role has no configured model."),
+		},
+		"A role a model holds, as picker rows chip it.",
+	),
+	ModelPickerRow: doc(
+		{
+			provider: "string",
+			id: "string",
+			name: "string",
+			"role?": doc("string", "The quick role this row applies (`@` search); pass it to `set_model`."),
+			"roles?": doc("ModelPickerRole[]", "Visible roles the model holds, built-in order first."),
+			"thinking?": doc(
+				"ConfiguredThinkingLevel[]",
+				"Steps of the model's thinking slider, low to high: `auto`, `off`, then its efforts. Absent when it has no effort to pick.",
+			),
+			"thinkingLevel?": doc(
+				"ConfiguredThinkingLevel",
+				"Model rows: the session's level as this model would run it (the untouched slider). Quick-role rows: the role's explicit level, which `set_model` should carry.",
+			),
+			"overContext?": doc("boolean", "The session's context exceeds the model's window."),
+			"current?": doc("boolean", "The session runs this row: its model, or under `@` its active quick role."),
+		},
+		"One row of omp's session model picker.",
+	),
+	ModelPickerResult: {
+		rows: "ModelPickerRow[]",
+		recent: doc(
+			"number.integer",
+			"Leading rows that are recently used or role-held (the picker's Recent block); 0 when there is no such split.",
+		),
+		total: doc("number.integer", "Matching rows before `limit`."),
 	},
 	ModelCycleResult: { model: "ModelInfo", "thinkingLevel?": "ThinkingLevel", isScoped: "boolean" },
 	ThinkingLevelCycleResult: { level: "Effort" },
@@ -197,6 +292,14 @@ export const stateDefs = {
 	),
 	BranchMessage: { entryId: "string", text: "string" },
 	BranchResult: { text: "string", cancelled: "boolean" },
+	NavigateTreeResult: {
+		cancelled: "boolean",
+		"aborted?": doc("boolean", "Only ever `true`: `abort_branch_summary` stopped the summary; nothing moved."),
+		"editorText?": doc(
+			"string",
+			"The target was a user message: its text, for the editor; the leaf moved to its parent.",
+		),
+	},
 	TokenUsage: {
 		input: "number.integer",
 		output: "number.integer",
@@ -219,6 +322,7 @@ export const stateDefs = {
 		cost: "number",
 		"credits?": "SessionCredits",
 		"routedModels?": "Record<string, number>",
+		"editRejections?": doc("Record<string, number>", "Failed edits by the engine's `errorKind`."),
 		"contextUsage?": "ContextUsage",
 	},
 	MessagesPage: {
@@ -273,6 +377,7 @@ export const stateDefs = {
 	BtwHistoryTurn: doc(
 		{
 			question: "string",
+			"images?": doc("ImageContent[]", "Images attached to the question."),
 			answer: "string",
 			status: "BtwStatus",
 			createdAt: "number.integer",
@@ -284,6 +389,7 @@ export const stateDefs = {
 	BtwHistoryRecord: doc(
 		{
 			question: "string",
+			"images?": doc("ImageContent[]", "Images attached to the question."),
 			answer: "string",
 			status: "BtwStatus",
 			createdAt: "number.integer",

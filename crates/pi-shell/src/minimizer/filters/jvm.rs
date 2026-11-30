@@ -1083,7 +1083,7 @@ pub fn detect_task(command: &str) -> GradleTask {
 				|| a.contains("ktlint")
 				|| a.contains("detekt")
 				|| a == "check"
-				|| a.contains("dependencies")
+				|| is_dependencies_task(a)
 		})
 		.unwrap_or_default();
 
@@ -1103,7 +1103,7 @@ pub fn detect_task(command: &str) -> GradleTask {
 		GradleTask::Lint
 	} else if task == "check" {
 		GradleTask::Test
-	} else if task.contains("dependencies") {
+	} else if is_dependencies_task(&task) {
 		GradleTask::Dependencies
 	} else if had_tokens {
 		// Non-flag non-clean tokens existed but none were recognized →
@@ -1478,6 +1478,13 @@ const fn max_gradle_deps() -> usize {
 /// dependency tree into a per-configuration table of TOP-LEVEL deps only
 /// (transitive `|    +---` / `     \---` rows are dropped), capped at
 /// [`max_gradle_deps`].
+/// Gradle's built-in `dependencies` report task, bare or project-qualified
+/// (`:app:dependencies`). Custom tasks that merely mention dependencies
+/// (`auditJacksonDependencies`) print their own output, not the report tree.
+fn is_dependencies_task(task: &str) -> bool {
+	task.rsplit(':').next() == Some("dependencies")
+}
+
 fn filter_gradle_dependencies(input: &str) -> String {
 	if input.is_empty() {
 		return String::new();
@@ -1518,7 +1525,7 @@ fn filter_gradle_dependencies(input: &str) -> String {
 				configs.push((current_config.clone(), current_deps.clone()));
 			}
 			current_config = trimmed.split(" - ").next().unwrap_or(trimmed).to_string();
-			current_deps = Vec::new();
+			current_deps.clear();
 			continue;
 		}
 
@@ -1541,7 +1548,8 @@ fn filter_gradle_dependencies(input: &str) -> String {
 	}
 
 	if configs.is_empty() {
-		if input.contains("BUILD SUCCESSFUL") {
+		let reports_none = input.lines().any(|line| line.trim() == "No dependencies");
+		if reports_none && input.contains("BUILD SUCCESSFUL") {
 			return "ok ✓ no dependencies".to_string();
 		}
 		return input.trim().to_string();
@@ -2495,6 +2503,13 @@ mod tests {
 		assert_eq!(detect_task("gradlew :app:dependencies"), GradleTask::Dependencies);
 	}
 	#[test]
+	fn gradle_custom_dependency_task_is_not_the_dependencies_report() {
+		assert_eq!(
+			detect_task("gradlew -I audit.gradle auditJacksonDependencies"),
+			GradleTask::Other
+		);
+	}
+	#[test]
 	fn gradle_detect_boot_run_routes_to_spring() {
 		// `bootRun` routes to the dedicated Spring Boot runtime filter.
 		assert_eq!(detect_task("gradlew bootRun"), GradleTask::SpringBootRun);
@@ -2813,21 +2828,29 @@ mod tests {
 
 	#[test]
 	fn gradle_dependencies_extracts_top_level() {
-		let input =
-			"> Task :app:dependencies\n\\
-			 n------------------------------------------------------------\nProject \
-			 ':app'\n------------------------------------------------------------\n\nimplementation \
-			 - Implementation dependencies for the 'main' feature.\n+--- \
-			 org.jetbrains.kotlin:kotlin-stdlib:1.9.22\n+--- androidx.core:core-ktx:1.12.0\n+--- \
-			 androidx.appcompat:appcompat:1.6.1\n|    +--- androidx.annotation:annotation:1.3.0\n|    \
-			 +--- androidx.core:core:1.9.0\n|    \\--- \
-			 androidx.cursoradapter:cursoradapter:1.0.0\n+--- \
-			 com.google.android.material:material:1.11.0\n|    +--- \
-			 androidx.annotation:annotation:1.2.0\n\\--- com.squareup.retrofit2:retrofit:2.9.0\n     \
-			 +--- com.squareup.okhttp3:okhttp:3.14.9\n     \\--- \
-			 com.squareup.okio:okio:1.17.2\n\ntestImplementation - Test dependencies for the 'main' \
-			 feature.\n+--- junit:junit:4.13.2\n\\--- org.mockito:mockito-core:5.8.0\n\nBUILD \
-			 SUCCESSFUL in 2s\n1 actionable tasks: 1 executed";
+		let input = concat!(
+			"> Task :app:dependencies\n",
+			"\n------------------------------------------------------------\n",
+			"Project ':app'\n",
+			"------------------------------------------------------------\n",
+			"\nimplementation - Implementation dependencies for the 'main' feature.\n",
+			"+--- org.jetbrains.kotlin:kotlin-stdlib:1.9.22\n",
+			"+--- androidx.core:core-ktx:1.12.0\n",
+			"+--- androidx.appcompat:appcompat:1.6.1\n",
+			"|    +--- androidx.annotation:annotation:1.3.0\n",
+			"|    +--- androidx.core:core:1.9.0\n",
+			"|    \\--- androidx.cursoradapter:cursoradapter:1.0.0\n",
+			"+--- com.google.android.material:material:1.11.0\n",
+			"|    +--- androidx.annotation:annotation:1.2.0\n",
+			"\\--- com.squareup.retrofit2:retrofit:2.9.0\n",
+			"     +--- com.squareup.okhttp3:okhttp:3.14.9\n",
+			"     \\--- com.squareup.okio:okio:1.17.2\n",
+			"\ntestImplementation - Test dependencies for the 'main' feature.\n",
+			"+--- junit:junit:4.13.2\n",
+			"\\--- org.mockito:mockito-core:5.8.0\n",
+			"\nBUILD SUCCESSFUL in 2s\n",
+			"1 actionable tasks: 1 executed",
+		);
 		let o = filter_gradle_dependencies(input);
 		assert!(o.contains("implementation (5):"), "config with count; got:\n{o}");
 		assert!(o.contains("testImplementation (2):"), "test config; got:\n{o}");

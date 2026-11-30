@@ -1,9 +1,15 @@
-import { expect, it } from "bun:test";
+import { afterEach, expect, it } from "bun:test";
 import { discoverAuthStorage } from "@marsai-org/coding-agent/sdk";
 import { parseArgs } from "@marsai-org/coding-agent/cli/args";
 import { resetSettingsForTest } from "@marsai-org/coding-agent/config/settings";
+import { clearOmpExtensionCliRoots } from "@marsai-org/coding-agent/discovery/omp-extension-roots";
 import { runRootCommand } from "@marsai-org/coding-agent/main";
 import { getDbBusyTimeoutMs, setInteractiveHost, TempDir } from "@marsai-org/utils";
+
+// `runRootCommand` registers the CLI's extension roots (`--no-extensions` → explicit-only) process-wide.
+afterEach(() => {
+	clearOmpExtensionCliRoots();
+});
 
 it("classifies an interactive host before opening auth storage", async () => {
 	const previous = setInteractiveHost(false);
@@ -33,7 +39,7 @@ it("classifies an interactive host before opening auth storage", async () => {
 });
 
 it("standalone auth discovery routes by PI_CONFIG_FILES policy over main config", async () => {
-	using tempDir = TempDir.createSync("@mars-standalone-policy-");
+	using tempDir = TempDir.createSync("@omp-standalone-policy-");
 	const overlayPath = tempDir.join("policy.yml");
 	await Bun.write(
 		tempDir.join("config.yml"),

@@ -8,7 +8,7 @@ This page documents `packages/natives/native/loader-state.js`, the runtime betwe
 - `native/desktop.js`, `native/clipboard.js`, `native/path.js`, and `native/vcs.js` defer native loading. Desktop, path, and VCS wrappers cache their selected class/bindings; clipboard calls `loadNative()` on each invocation. Path helpers return their input unchanged without loading on non-Windows platforms.
 - Pure loader helpers are exported for focused tests and do not perform detection or filesystem probing until `loadNative()` or `initLoaderContext()` is called.
 
-A successful call is not memoized by JS. Repeated calls rely on the runtime's `require(...)` module cache, while post-load setup is idempotent or best-effort.
+A successful call is not memoized by JS. Repeated calls rely on `openNativeAddon`'s cache: it opens each `.node` path once with `process.dlopen` and returns the same exports on every later call, as `require`'s module cache did (a second `dlopen` would run the addon's init again and make new classes). Post-load setup is idempotent or best-effort.
 
 ## Loader context
 
@@ -86,8 +86,7 @@ A successfully selected embedded candidate is prepended. Windows staging is disa
 `embedded-addon.js` is always `embeddedAddon = null` on disk, including the published core. Standalone binary builds replace it in memory with a manifest from `scripts/embed-native.ts` containing:
 
 - `platformTag` and package `version`;
-- a gzip-compressed tar archive reference;
-- `files[]` with `variant`, basename-only `filename`, and `size`.
+- `files[]` with `variant`, basename-only `filename`, decompressed `size`, and `zstdPath`, the embedded `<filename>.zst` zstd frame holding that addon.
 
 Extraction runs only for compiled mode with matching platform and version and a selectable file. Selection is:
 
@@ -95,7 +94,7 @@ Extraction runs only for compiled mode with matching platform and version and a 
 - modern x64: `modern`, then `baseline`;
 - baseline x64: `baseline` only.
 
-The loader creates `versionedDir`. If every manifest file that needs extraction is already a regular file with the declared size, it reuses them. Otherwise it gunzips and parses the tar archive, rejecting unsafe names and non-regular entries, validating sizes for pending manifest files, and writing those files through a temporary file plus rename. Safe regular entries not pending in the manifest are ignored. Missing, truncated, unsafe, wrong-type, and wrong-size entries are errors. Older manifests without an archive can still provide per-file `filePath` metadata.
+The loader creates `versionedDir` and rejects any manifest filename that is not a bare basename. Each manifest file that is already a regular file with the declared size is reused; every other one is decompressed from its zstd frame, checked against the declared size, and written through a temporary file plus rename. Unreadable frames, corrupt frames, and size mismatches are errors.
 
 Extraction errors are accumulated; the loader continues to ordinary candidates.
 
@@ -104,7 +103,7 @@ Extraction errors are accumulated; the loader continues to ordinary candidates.
 For each candidate:
 
 1. Emit a startup marker when enabled.
-2. `require(candidate)`.
+2. Open `candidate` with `openNativeAddon`, which calls `process.dlopen` once per path. Bun's `require` cannot load a module from a path that contains `?`, which a `HOME`, `PI_NATIVES_DIR` or install directory can hold; `dlopen` takes the path as it is. A failed open records `dlopen`'s reason for the candidate, caches nothing, and the next candidate is tried.
 3. Unless this is workspace development, require `__piNativesBuildVersion()` to return the package version. The build pipeline writes that version into a fixed 64-byte slot (`PI_NATIVES_VERSION_STAMP:<version>` + NUL padding) after linking (`scripts/stamp-native-version.ts`, called from every `scripts/bazel-natives.ts` install, the local cargo build, and the Nix package build), so a release bump edits no Rust input. Addons published before the stamp expose a per-release `__piNativesV<version_with_underscores>` export instead; those are still read as their release for diagnosis.
 4. Call `__ompInstallTokioRuntime()` if the addon provides it.
 5. Best-effort remove valid semantic-version cache directories older than the current version.
@@ -132,9 +131,9 @@ Compiled help lists expected cache paths, suggests deleting the versioned direct
 ```text
 entrypoint evaluates or lazy wrapper is invoked
   -> initialize loader context
-  -> extract matching embedded archive, if any
+  -> extract matching embedded addons, if any
   -> otherwise stage Windows node_modules addon, if applicable
-  -> require candidates in deterministic order
+  -> open candidates in deterministic order (process.dlopen, once per path)
        -> validate release stamp outside workspace development
        -> install optional post-load runtime; record addon identity
        -> best-effort clean older version caches

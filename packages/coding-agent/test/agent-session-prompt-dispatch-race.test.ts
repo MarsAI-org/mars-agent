@@ -4,7 +4,7 @@
  * `prompt()` checks `isStreaming` at the top, but image normalization (and the
  * vision-description call) suspend before `#promptWithMessage` increments the
  * in-flight count. Two callers that both saw an idle session — the CLI initial
- * message of an `mars "prompt"` launch and a submission typed right after the
+ * message of an `omp "prompt"` launch and a submission typed right after the
  * startup composer opens its submit gate — used to both dispatch: the loser
  * died with AgentBusyError and the prompts could land out of order. The
  * post-await re-check queues the loser as a steer into the winner's turn.
@@ -18,14 +18,17 @@ import { createMockModel } from "@marsai-org/ai/providers/mock";
 import { getBundledModel } from "@marsai-org/catalog/models";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
+import type { ExtensionAPI } from "@marsai-org/coding-agent/extensibility/extensions/types";
 import { ExtensionRuntime, loadExtensionFromFactory } from "@marsai-org/coding-agent/extensibility/extensions/loader";
 import { ExtensionRunner } from "@marsai-org/coding-agent/extensibility/extensions/runner";
+import { initializeExtensions } from "@marsai-org/coding-agent/modes/runtime-init";
 import { RpcPromptResults, reportPromptResult } from "@marsai-org/coding-agent/modes/rpc/rpc-prompt-results";
 import type { RpcPromptResultFrame } from "@marsai-org/coding-agent/modes/rpc/rpc-types";
 import { AgentSession, PromptDroppedError } from "@marsai-org/coding-agent/session/agent-session";
 import { AuthStorage } from "@marsai-org/coding-agent/session/auth-storage";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
 import { EventBus } from "@marsai-org/coding-agent/utils/event-bus";
+import * as imageLoading from "@marsai-org/coding-agent/utils/image-loading";
 import { assistantMsg } from "./utilities";
 
 interface BtwBranchResult {
@@ -85,7 +88,7 @@ describe("AgentSession concurrent prompt dispatch", () => {
 	it.each(["navigateTree", "branch", "fork", "branchFromBtw"] as const)(
 		"drops an admitted custom prompt when %s replaces its branch before dispatch",
 		async transition => {
-			sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-prompt-transition-"));
+			sessionDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-prompt-transition-"));
 			const manager = SessionManager.create(sessionDir, sessionDir);
 			const retained = manager.appendMessage({ role: "user", content: "Retained", timestamp: 1 });
 			const abandoned = manager.appendMessage({ role: "user", content: "Abandoned", timestamp: 2 });
@@ -279,6 +282,70 @@ describe("AgentSession concurrent prompt dispatch", () => {
 
 		expect(await outcome).toBeInstanceOf(PromptDroppedError);
 		expect(session.messages.some(message => message.role === "assistant")).toBe(false);
+	});
+
+	it("returns a rejection to an extension whose idle user message is aborted during setup", async () => {
+		const manager = SessionManager.inMemory();
+		const runtime = new ExtensionRuntime();
+		let send: ExtensionAPI["sendUserMessage"] | undefined;
+		const extension = await loadExtensionFromFactory(
+			api => {
+				send = api.sendUserMessage.bind(api);
+			},
+			manager.getCwd(),
+			new EventBus(),
+			runtime,
+			"send-user-message",
+		);
+		createSession(manager, new ExtensionRunner([extension], runtime, manager.getCwd(), manager, modelRegistry));
+		await initializeExtensions(session, { reportSendError: () => {}, reportRuntimeError: () => {} });
+		if (!send) throw new Error("Extension did not load");
+
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const getApiKey = modelRegistry.getApiKey.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "getApiKey").mockImplementation(async (...args) => {
+			reached.resolve();
+			await release.promise;
+			return getApiKey(...args);
+		});
+		const outcome = send("dropped extension message").then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		try {
+			await reached.promise;
+			await session.abort();
+		} finally {
+			release.resolve();
+		}
+		expect(await outcome).toBeInstanceOf(PromptDroppedError);
+		expect(manager.getEntries().some(entry => entry.type === "message" && entry.message.role === "user")).toBe(false);
+	});
+
+	it("rejects an idle user message when abort wins image normalization", async () => {
+		const manager = SessionManager.inMemory();
+		createSession(manager);
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		vi.spyOn(imageLoading, "normalizeModelContextImages").mockImplementation(async images => {
+			reached.resolve();
+			await release.promise;
+			return images;
+		});
+		const outcome = session.sendUserMessage("aborted before dispatch").then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		try {
+			await reached.promise;
+			await session.abort();
+		} finally {
+			release.resolve();
+		}
+
+		expect(await outcome).toBeInstanceOf(PromptDroppedError);
+		expect(manager.getEntries().filter(entry => entry.type === "message")).toEqual([]);
 	});
 
 	it("sends a slash-prefixed prompt to the agent without running its command when commands are disabled", async () => {

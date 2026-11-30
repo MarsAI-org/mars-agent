@@ -3,24 +3,16 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import os
 import queue
 import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import (
-    IO,
-    Any,
-    Generic,
-    Self,
-    TypeVar,
-    cast,
-)
+from typing import Any, Callable, Generic, Mapping, Sequence, TypeVar, cast
 
 from ._wire import (
     _TODO_STATUS_VALUES,
@@ -74,65 +66,9 @@ _DEFAULT_ERROR_HISTORY_LIMIT = 128
 _MAX_RPC_FRAME_BYTES = 1024 * 1024
 _MAX_RPC_REASSEMBLED_BYTES = 64 * 1024 * 1024
 _RPC_CHUNK_PAYLOAD_BYTES = 256 * 1024
-_MAX_STDERR_LINE_BYTES = 64 * 1024
-_MAX_HOST_TOOL_DISPATCH_NAMES = 1024
-_MAX_HOST_DISPATCH_WORKERS = 16
-_LINE_READ_CHUNK_CHARS = 65_536
 _RPC_MESSAGES_PAGE_BUSY_ERROR = "Cannot page messages while the session is changing"
 _RPC_MESSAGES_PAGE_STALE_ERROR = "RPC message cursor is stale"
 _RPC_MESSAGES_PAGE_FALLBACK_CODES = frozenset({"session_busy", "stale_cursor"})
-
-
-def _iter_bounded_lines(
-    stream: IO[str],
-    *,
-    max_bytes: int,
-    chunk_chars: int = _LINE_READ_CHUNK_CHARS,
-    raise_on_overflow: bool = True,
-) -> Iterator[str]:
-    """Yield newline-delimited lines from ``stream`` while capping buffered bytes per line.
-
-    Reads in bounded chunks via ``stream.readline(chunk_chars)`` so a child
-    emitting an unbounded stream without ``\\n`` cannot exhaust host memory.
-    """
-    buf: list[str] = []
-    buf_bytes = 0
-    discarding = False
-    while True:
-        chunk = stream.readline(chunk_chars)
-        if not chunk:
-            if not discarding and buf:
-                yield "".join(buf)
-            break
-        ended_line = chunk.endswith("\n")
-        if discarding:
-            if ended_line:
-                discarding = False
-            continue
-        chunk_bytes = len(chunk.encode("utf-8"))
-        if buf_bytes + chunk_bytes > max_bytes:
-            if raise_on_overflow:
-                raise RpcError(
-                    f"RPC frame exceeds maximum line size of {max_bytes} bytes"
-                )
-            remaining = max(0, max_bytes - buf_bytes)
-            prefix = "".join(buf)
-            if remaining > 0:
-                prefix += chunk.encode("utf-8")[:remaining].decode(
-                    "utf-8", errors="ignore"
-                )
-            yield f"{prefix}...[truncated]\n"
-            buf.clear()
-            buf_bytes = 0
-            if not ended_line:
-                discarding = True
-            continue
-        buf.append(chunk)
-        buf_bytes += chunk_bytes
-        if ended_line:
-            yield "".join(buf)
-            buf.clear()
-            buf_bytes = 0
 
 
 @dataclass(slots=True)
@@ -415,14 +351,15 @@ class HostToolCompletedEvent:
     """A registered host tool's `execute()` returned without raising.
 
     Emitted by `RpcClient.on_host_tool_completed` for every dispatch path —
-    top-level call, `xd://` device write, or the eval bridge — unlike
-    `tool_execution_end`, which only names the transport tool the agent
-    invoked. `tool_call_id` is the id omp dispatched with; for eval-bridged
-    calls it is synthetic and matches no `tool_execution_*` event.
+    top-level call, a tool command run inside a `bash` call, or the eval
+    bridge — unlike `tool_execution_end`, which only names the transport tool
+    the agent invoked. `tool_call_id` is the id omp dispatched with; for
+    eval-bridged calls it is synthetic and matches no `tool_execution_*` event.
     """
 
     tool_name: str
     tool_call_id: str
+
 
 
 @dataclass(slots=True, frozen=True)
@@ -588,7 +525,6 @@ class RpcClient(WireClient):
         self._survivors: list[tuple[subprocess.Popen[str], int | None]] = []
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
-        self._host_executor: ThreadPoolExecutor | None = None
         self._ready = threading.Event()
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
@@ -635,7 +571,7 @@ class RpcClient(WireClient):
         self._listener_error_listeners: list[ListenerErrorListener] = []
         self._host_tool_completed_listeners: list[HostToolCompletedListener] = []
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> RpcClient:
         return self.start()
 
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
@@ -660,12 +596,18 @@ class RpcClient(WireClient):
         with self._state_lock:
             return self._listener_errors.snapshot()
 
+    @property
+    def ready(self) -> ReadyEvent | None:
+        """The server's startup `ready` frame; `None` before `start()` receives it."""
+        return self._ready_event
+
     def start(self) -> RpcClient:
         if self._process is not None:
             raise RpcError("RPC client is already started")
 
         self._ready.clear()
         self._stopping = False
+        self._closed_error = None
         self._ready_received = False
         self._ready_event = None
         self._protocol_version = 1
@@ -678,17 +620,10 @@ class RpcClient(WireClient):
         self._session_settled_count = 0
         self._ui_requests = queue.Queue()
         with self._state_lock:
-            self._closed_error = None
             self._stderr_chunks.clear()
+        with self._state_lock:
             self._protocol_errors.clear()
             self._listener_errors.clear()
-            self._pending_host_tool_calls.clear()
-            self._host_tool_dispatch_names.clear()
-            self._pending_host_uri_requests.clear()
-        self._host_executor = ThreadPoolExecutor(
-            max_workers=_MAX_HOST_DISPATCH_WORKERS,
-            thread_name_prefix="omp-rpc-host",
-        )
 
         process = subprocess.Popen(
             list(self._build_command()),
@@ -781,34 +716,34 @@ class RpcClient(WireClient):
             return self._reap_survivors()
 
         self._stopping = True
+        for pending_call in self._pending_host_tool_calls.values():
+            pending_call.cancel_event.set()
+        for pending_uri in self._pending_host_uri_requests.values():
+            pending_uri.cancel_event.set()
+
         pgid = self._pgid
         reaped = False
-        terminated = False
         try:
-            with self._state_lock:
-                pending_calls = list(self._pending_host_tool_calls.values())
-                pending_uris = list(self._pending_host_uri_requests.values())
-            for pending_call in pending_calls:
-                pending_call.cancel_event.set()
-            for pending_uri in pending_uris:
-                pending_uri.cancel_event.set()
-
             if process.stdin is not None:
                 try:
                     process.stdin.close()
-                except Exception:  # noqa: S110, BLE001
+                except Exception:
                     # Never let a stdin-close failure skip the kill below: the
                     # finally block clears `_process`, so an escaped exception
                     # would drop the handle to a still-running child.
                     pass
 
             reaped = _terminate_process_group(process, pgid)
-            terminated = True
         finally:
-            if not terminated:
+            if process.stdout is not None:
                 try:
-                    reaped = _terminate_process_group(process, pgid)
-                except Exception:  # noqa: S110, BLE001
+                    process.stdout.close()
+                except OSError:
+                    pass
+            if process.stderr is not None:
+                try:
+                    process.stderr.close()
+                except OSError:
                     pass
             # Mark the client closed so any thread blocked in a lifecycle
             # wait raises `RpcProcessExitError` instead of
@@ -819,39 +754,9 @@ class RpcClient(WireClient):
             # closes the gap. It is idempotent: a second call (e.g. from the
             # reader's exception path) returns early.
             self._mark_closed(RpcProcessExitError("RPC process stopped"))
-            with self._state_lock:
-                self._pending_host_tool_calls.clear()
-                self._host_tool_dispatch_names.clear()
-                self._pending_host_uri_requests.clear()
-            # Join reader threads BEFORE closing stdout/stderr so we do not
-            # race stream.close() against an active TextIOWrapper read().
-            current = threading.current_thread()
-            stdout_thread = self._stdout_thread
-            stderr_thread = self._stderr_thread
-            if stdout_thread is not None and stdout_thread is not current:
-                stdout_thread.join(timeout=1.0)
-            if stderr_thread is not None and stderr_thread is not current:
-                stderr_thread.join(timeout=1.0)
-            self._stdout_thread = None
-            self._stderr_thread = None
-            if process.stdout is not None and (
-                stdout_thread is None or not stdout_thread.is_alive()
-            ):
-                try:
-                    process.stdout.close()
-                except (OSError, ValueError, RuntimeError):
-                    pass
-            if process.stderr is not None and (
-                stderr_thread is None or not stderr_thread.is_alive()
-            ):
-                try:
-                    process.stderr.close()
-                except (OSError, ValueError, RuntimeError):
-                    pass
-            executor = self._host_executor
-            self._host_executor = None
-            if executor is not None:
-                executor.shutdown(wait=False, cancel_futures=True)
+            self._pending_host_tool_calls.clear()
+            self._host_tool_dispatch_names.clear()
+            self._pending_host_uri_requests.clear()
             self._process = None
             self._pgid = None
             if not reaped:
@@ -859,6 +764,12 @@ class RpcClient(WireClient):
                 # re-kill it. Without this the child becomes unobservable and the
                 # second stop() (from the `with` exit / cancel hook) is a no-op.
                 self._survivors.append((process, pgid))
+            if self._stdout_thread is not None:
+                self._stdout_thread.join(timeout=1.0)
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=1.0)
+            self._stdout_thread = None
+            self._stderr_thread = None
         # Survivors retained before a restart are re-attempted too, so `True`
         # means no child this client spawned remains. The one just retained was
         # already escalated above; re-signalling it would only double the wait.
@@ -901,13 +812,9 @@ class RpcClient(WireClient):
                     pass
         return all(process is exclude for process, _ in self._survivors)
 
-    def on_host_tool_completed(
-        self, listener: HostToolCompletedListener
-    ) -> Callable[[], None]:
+    def on_host_tool_completed(self, listener: HostToolCompletedListener) -> Callable[[], None]:
         self._host_tool_completed_listeners.append(listener)
-        return lambda: self._remove_listener(
-            self._host_tool_completed_listeners, listener
-        )
+        return lambda: self._remove_listener(self._host_tool_completed_listeners, listener)
 
     def on_event(self, listener: AgentEventListener) -> Callable[[], None]:
         self._event_listeners.append(listener)
@@ -976,7 +883,7 @@ class RpcClient(WireClient):
             if on_request is not None:
                 try:
                     on_request(request)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     self._record_listener_error(
                         ListenerErrorEvent(
                             listener_kind="headless_ui_request",
@@ -1009,7 +916,7 @@ class RpcClient(WireClient):
                 else:
                     self.cancel_ui_request(request.id)
                 return
-            if request.method == "ask":
+            if request.method in ("ask", "form"):
                 self.cancel_ui_request(request.id)
 
         return self.on_ui_request(handle)
@@ -1047,6 +954,36 @@ class RpcClient(WireClient):
             {"type": "extension_ui_response", "id": request_id, "answers": wire_answers}
         )
 
+    def send_ui_data(self, request_id: str, data: Mapping[str, str | int | float | Sequence[str]]) -> None:
+        """Answer a `form` request with the submitted values by control `name`.
+
+        Raises `TypeError` for a `bool` (forms submit option values, never booleans),
+        a value that is neither a string, a number nor a sequence of strings (`None`,
+        a mapping, a set), or a list member that is not a string, and `ValueError` for
+        a non-finite float, which JSON cannot carry.
+        """
+        wire_data: JsonObject = {}
+        for name, value in data.items():
+            if isinstance(value, bool):
+                raise TypeError(f"form field {name!r} must be a string, a number or a list of strings, not a bool")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"form field {name!r} must be a finite number, not {value!r}")
+            if isinstance(value, (str, int, float)):
+                wire_data[name] = value
+                continue
+            if not isinstance(value, Sequence):
+                raise TypeError(
+                    f"form field {name!r} must be a string, a number or a list of strings, not {type(value).__name__}"
+                )
+            # Members are checked too: a NaN inside a list would write invalid JSON the server cannot parse.
+            members = list(value)
+            if not all(isinstance(member, str) for member in members):
+                raise TypeError(f"form field {name!r} must be a list of strings, not {members!r}")
+            wire_data[name] = members
+        self._send_notification(
+            {"type": "extension_ui_response", "id": request_id, "data": wire_data}
+        )
+
     def cancel_ui_request(self, request_id: str, *, timed_out: bool = False) -> None:
         payload: JsonObject = {
             "type": "extension_ui_response",
@@ -1066,10 +1003,7 @@ class RpcClient(WireClient):
         phases = self._normalize_todo_phases(todos)
         data = self._command("set_todos", {"phases": phases})
         return required(
-            expect_object(data, "set_todos"),
-            "todoPhases",
-            array(parse_todo_phase),
-            "set_todos",
+            expect_object(data, "set_todos"), "todoPhases", array(parse_todo_phase), "set_todos"
         )
 
     def clear_todos(self) -> tuple[TodoPhase, ...]:
@@ -1143,10 +1077,7 @@ class RpcClient(WireClient):
             definitions.append(definition)
         data = self._command("set_host_tools", {"tools": definitions})
         return required(
-            expect_object(data, "set_host_tools"),
-            "toolNames",
-            array(decode_str),
-            "set_host_tools",
+            expect_object(data, "set_host_tools"), "toolNames", array(decode_str), "set_host_tools"
         )
 
     def set_host_uris(self, host_uris: Sequence[HostUri[Any]]) -> tuple[str, ...]:
@@ -1553,8 +1484,6 @@ class RpcClient(WireClient):
 
         response_queue: queue.Queue[JsonObject | BaseException] = queue.Queue(maxsize=1)
         with self._state_lock:
-            if self._closed_error is not None:
-                raise self._closed_error
             self._pending[request_id] = _PendingRequest(
                 command=command_type, response_queue=response_queue
             )
@@ -1607,37 +1536,27 @@ class RpcClient(WireClient):
     def _normalize_host_tool_event(self, payload: JsonObject) -> None:
         """Rename transport tool events for in-flight host-tool dispatches.
 
-        With `tools.xdev` enabled, omp mounts custom tools as `xd://` devices
-        and the agent invokes them through the `write` tool, so
-        `tool_execution_update`/`tool_execution_end` events report the
-        transport tool (`write`) rather than the host tool that actually ran.
+        With `tools.commands` enabled, omp mounts custom tools as commands in
+        the embedded bash engine and the agent runs them inside a `bash` call,
+        so `tool_execution_update`/`tool_execution_end` events report the
+        transport tool (`bash`) rather than the host tool that actually ran.
         The `host_tool_call` frame carries the outer call's `toolCallId` (the
-        device dispatch forwards it verbatim), which lets events for that call
-        be renamed to the executed host tool — consumers observe the same tool
-        names regardless of transport. A top-level call (xdev off) maps the
-        name onto itself. `tool_execution_start` precedes the `host_tool_call`
-        frame on the wire, so start events keep the transport name.
+        bash run forwards it verbatim), which lets events for that call be
+        renamed to the executed host tool — consumers observe the same tool
+        names regardless of dispatch path. A top-level call (tool commands off)
+        maps the name onto itself. `tool_execution_start` precedes the
+        `host_tool_call` frame on the wire, so start events keep the transport
+        name.
         """
         tool_call_id = payload.get("toolCallId")
         if not isinstance(tool_call_id, str):
             return
-        with self._state_lock:
-            if payload.get("type") == "tool_execution_end":
-                tool_name = self._host_tool_dispatch_names.pop(tool_call_id, None)
-            else:
-                tool_name = self._host_tool_dispatch_names.get(tool_call_id)
+        if payload.get("type") == "tool_execution_end":
+            tool_name = self._host_tool_dispatch_names.pop(tool_call_id, None)
+        else:
+            tool_name = self._host_tool_dispatch_names.get(tool_call_id)
         if tool_name is not None:
             payload["toolName"] = tool_name
-
-    def _submit_host_task(self, fn: Callable[[], None]) -> bool:
-        executor = self._host_executor
-        if executor is None:
-            return False
-        try:
-            executor.submit(fn)
-        except RuntimeError:
-            return False
-        return True
 
     def _handle_host_tool_call(self, payload: JsonObject) -> None:
         request_id = payload.get("id")
@@ -1652,14 +1571,8 @@ class RpcClient(WireClient):
             return
         # Remember the dispatch so tool_execution_* events for this call id can
         # be renamed from the transport tool to the host tool that ran; see
-        # _normalize_host_tool_event. Bound the map so orphaned ids cannot grow
-        # without limit.
-        with self._state_lock:
-            self._host_tool_dispatch_names.pop(tool_call_id, None)
-            self._host_tool_dispatch_names[tool_call_id] = tool_name
-            while len(self._host_tool_dispatch_names) > _MAX_HOST_TOOL_DISPATCH_NAMES:
-                oldest = next(iter(self._host_tool_dispatch_names))
-                del self._host_tool_dispatch_names[oldest]
+        # _normalize_host_tool_event.
+        self._host_tool_dispatch_names[tool_call_id] = tool_name
         if not isinstance(raw_arguments, Mapping):
             self._send_notification(
                 {
@@ -1707,8 +1620,7 @@ class RpcClient(WireClient):
             return
 
         pending_call = _PendingHostToolCall(cancel_event=threading.Event())
-        with self._state_lock:
-            self._pending_host_tool_calls[request_id] = pending_call
+        self._pending_host_tool_calls[request_id] = pending_call
 
         def run_tool() -> None:
             try:
@@ -1729,9 +1641,7 @@ class RpcClient(WireClient):
                     "host_tool_completed",
                     tool_name,
                     self._host_tool_completed_listeners,
-                    HostToolCompletedEvent(
-                        tool_name=tool_name, tool_call_id=tool_call_id
-                    ),
+                    HostToolCompletedEvent(tool_name=tool_name, tool_call_id=tool_call_id),
                 )
                 if pending_call.cancel_event.is_set():
                     return
@@ -1742,7 +1652,7 @@ class RpcClient(WireClient):
                         "result": result,
                     }
                 )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if pending_call.cancel_event.is_set():
                     return
                 self._send_notification(
@@ -1757,19 +1667,17 @@ class RpcClient(WireClient):
                     }
                 )
             finally:
-                with self._state_lock:
-                    self._pending_host_tool_calls.pop(request_id, None)
-
-        if not self._submit_host_task(run_tool):
-            with self._state_lock:
                 self._pending_host_tool_calls.pop(request_id, None)
+
+        threading.Thread(
+            target=run_tool, name=f"omp-rpc-host-tool:{tool_name}", daemon=True
+        ).start()
 
     def _handle_host_tool_cancel(self, payload: JsonObject) -> None:
         target_id = payload.get("targetId")
         if not isinstance(target_id, str):
             return
-        with self._state_lock:
-            pending_call = self._pending_host_tool_calls.get(target_id)
+        pending_call = self._pending_host_tool_calls.get(target_id)
         if pending_call is not None:
             pending_call.cancel_event.set()
 
@@ -1825,8 +1733,7 @@ class RpcClient(WireClient):
             return
 
         pending = _PendingHostUriRequest(cancel_event=threading.Event())
-        with self._state_lock:
-            self._pending_host_uri_requests[request_id] = pending
+        self._pending_host_uri_requests[request_id] = pending
 
         def run() -> None:
             try:
@@ -1857,24 +1764,22 @@ class RpcClient(WireClient):
                     self._send_notification(
                         {"type": "host_uri_result", "id": request_id}
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 if pending.cancel_event.is_set():
                     return
                 self._send_host_uri_error(request_id, str(exc))
             finally:
-                with self._state_lock:
-                    self._pending_host_uri_requests.pop(request_id, None)
-
-        if not self._submit_host_task(run):
-            with self._state_lock:
                 self._pending_host_uri_requests.pop(request_id, None)
+
+        threading.Thread(
+            target=run, name=f"omp-rpc-host-uri:{scheme}:{operation}", daemon=True
+        ).start()
 
     def _handle_host_uri_cancel(self, payload: JsonObject) -> None:
         target_id = payload.get("targetId")
         if not isinstance(target_id, str):
             return
-        with self._state_lock:
-            pending = self._pending_host_uri_requests.get(target_id)
+        pending = self._pending_host_uri_requests.get(target_id)
         if pending is not None:
             pending.cancel_event.set()
 
@@ -1888,20 +1793,15 @@ class RpcClient(WireClient):
         def wire_item(
             content: str,
             status: TodoStatus,
-            blocker: object,
             details: object,
             notes: object,
         ) -> JsonObject:
             item: JsonObject = {"content": content, "status": status}
-            if isinstance(blocker, str):
-                item["blocker"] = blocker
             if isinstance(details, str):
                 item["details"] = details
             if isinstance(notes, str):
                 item["notes"] = [notes]
-            elif isinstance(notes, (list, tuple)) and all(
-                isinstance(n, str) for n in notes
-            ):
+            elif isinstance(notes, (list, tuple)) and all(isinstance(n, str) for n in notes):
                 item["notes"] = list(cast(Sequence[str], notes))
             return item
 
@@ -1912,9 +1812,7 @@ class RpcClient(WireClient):
             if isinstance(seed, TodoItem):
                 if seed.status not in _TODO_STATUS_VALUES:
                     raise RpcError(f"Unsupported todo status: {seed.status}")
-                return wire_item(
-                    seed.content, seed.status, seed.blocker, seed.details, seed.notes
-                )
+                return wire_item(seed.content, seed.status, seed.details, seed.notes)
 
             content = seed.get("content")
             if not isinstance(content, str) or not content.strip():
@@ -1927,13 +1825,7 @@ class RpcClient(WireClient):
                 status: TodoStatus = cast(TodoStatus, raw_status)
             else:
                 status = "pending"
-            return wire_item(
-                content,
-                status,
-                seed.get("blocker"),
-                seed.get("details"),
-                seed.get("notes"),
-            )
+            return wire_item(content, status, seed.get("details"), seed.get("notes"))
 
         def is_phase_seed(seed: TodoSeed | TodoPhaseSeed) -> bool:
             if isinstance(seed, TodoPhase):
@@ -2047,19 +1939,11 @@ class RpcClient(WireClient):
 
         line_number = 0
         try:
-            for line in _iter_bounded_lines(
-                process.stdout,
-                max_bytes=_MAX_RPC_FRAME_BYTES + 2,
-                raise_on_overflow=True,
-            ):
+            for line in process.stdout:
                 line_number += 1
                 stripped = line.strip()
                 if not stripped:
                     continue
-                if len(stripped.encode("utf-8")) > _MAX_RPC_FRAME_BYTES:
-                    raise RpcError(
-                        f"RPC frame on line {line_number} exceeds maximum size of {_MAX_RPC_FRAME_BYTES} bytes"
-                    )
 
                 try:
                     raw_payload = json.loads(stripped)
@@ -2153,7 +2037,7 @@ class RpcClient(WireClient):
                     self._typed_listeners.get(notification.type, []),
                     notification,
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self._mark_closed(exc)
         else:
             if not self._stopping:
@@ -2179,27 +2063,19 @@ class RpcClient(WireClient):
         if process is None or process.stderr is None:
             return
         try:
-            for chunk in _iter_bounded_lines(
-                process.stderr,
-                max_bytes=_MAX_STDERR_LINE_BYTES,
-                raise_on_overflow=False,
-            ):
+            for chunk in process.stderr:
                 with self._state_lock:
                     self._stderr_chunks.append(chunk)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if not self._stopping:
                 self._mark_closed(RpcError(f"Failed to read RPC stderr: {exc}"))
 
     def _mark_closed(self, error: BaseException) -> None:
-        with self._state_lock:
-            if self._closed_error is not None:
-                return
-            self._closed_error = error
-            pending = [item.response_queue for item in self._pending.values()]
-            self._pending.clear()
+        if self._closed_error is not None:
+            return
+        self._closed_error = error
         self._ready.set()
-        for response_queue in pending:
-            response_queue.put(error)
+        self._fail_pending(error)
         with self._event_condition:
             self._event_condition.notify_all()
 
@@ -2295,7 +2171,7 @@ class RpcClient(WireClient):
         for listener in list(self._listener_error_listeners):
             try:
                 listener(event)
-            except Exception:  # noqa: S112, BLE001
+            except Exception:
                 continue
 
     def _dispatch_listeners(
@@ -2308,7 +2184,7 @@ class RpcClient(WireClient):
         for listener in list(listeners):
             try:
                 listener(payload)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self._record_listener_error(
                     ListenerErrorEvent(
                         listener_kind=listener_kind,

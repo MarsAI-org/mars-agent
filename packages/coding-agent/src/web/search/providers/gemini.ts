@@ -18,8 +18,8 @@ import {
 	withOAuthAccess,
 } from "@marsai-org/ai";
 import { clampThinkingLevelForModel, resolveWireModelId } from "@marsai-org/catalog/model-thinking";
-import { parseCloudflareAiGatewayCredential } from "@marsai-org/catalog/wire/cloudflare-ai-gateway";
-import { getAntigravityUserAgent, getGeminiCliHeaders } from "@marsai-org/catalog/wire/gemini-headers";
+import { parseCloudflareCredential } from "@marsai-org/catalog/wire/cloudflare";
+import { getAntigravityHeaders } from "@marsai-org/catalog/wire/gemini-headers";
 import { type ConfiguredThinkingLevel, concreteThinkingLevel, toReasoningEffort } from "@marsai-org/tui/thinking";
 import { fetchWithRetry, USER_AGENT } from "@marsai-org/utils";
 
@@ -390,17 +390,16 @@ async function callGeminiSearch(
 	timeoutMs: number | undefined,
 ): Promise<GeminiSearchResult> {
 	const endpoint = baseUrl.replace(/\/+$/, "");
-	const headers = auth.isAntigravity ? { "User-Agent": getAntigravityUserAgent() } : getGeminiCliHeaders();
+	const headers = auth.isAntigravity ? getAntigravityHeaders() : { Accept: "text/event-stream" };
 
 	const requestMetadata = auth.isAntigravity
 		? {
-				requestType: "agent",
 				userAgent: "antigravity",
 				requestId: `agent-${crypto.randomUUID()}`,
 			}
 		: {
 				userAgent: USER_AGENT,
-				requestId: `mars-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+				requestId: `omp-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
 			};
 
 	const normalizedSystemPrompt = systemPrompt?.toWellFormed();
@@ -445,7 +444,6 @@ async function callGeminiSearch(
 			...configuredHeaders,
 			Authorization: `Bearer ${auth.accessToken}`,
 			"Content-Type": "application/json",
-			Accept: "text/event-stream",
 			...headers,
 		},
 		body: JSON.stringify(requestBody),
@@ -614,9 +612,7 @@ export async function searchGemini(params: GeminiSearchParams): Promise<SearchRe
 			keyOrResolver,
 			async storedApiKey => {
 				const configuredHeaders = await params.modelRegistry.resolveModelHeaders(params.model, params.signal);
-				const apiKey = endpoint.isCloudflareGateway
-					? parseCloudflareAiGatewayCredential(storedApiKey)?.token
-					: storedApiKey;
+				const apiKey = endpoint.isCloudflareGateway ? parseCloudflareCredential(storedApiKey)?.token : storedApiKey;
 				if (!apiKey) {
 					throw new SearchProviderError("gemini", "Selected Gemini credential is empty", 401);
 				}
@@ -680,11 +676,7 @@ export class GeminiProvider extends SearchProvider {
 			if (model.api === "google-generative-ai") return authStorage.keys.source(model.provider) !== undefined;
 			return false;
 		}
-		return (
-			authStorage.credentials.hasOAuth("google-antigravity") ||
-			authStorage.credentials.hasOAuth("google-gemini-cli") ||
-			authStorage.keys.source("google") !== undefined
-		);
+		return authStorage.credentials.hasOAuth("google-antigravity") || authStorage.keys.source("google") !== undefined;
 	}
 
 	search(params: SearchParams): Promise<SearchResponse> {

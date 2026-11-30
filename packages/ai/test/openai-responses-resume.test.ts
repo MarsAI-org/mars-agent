@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import {
-	configureProviderStoreResponses,
 	pollOpenAIResponsesResultForCompletion,
 	streamOpenAIResponses,
 } from "@marsai-org/ai/providers/openai-responses";
+import { configureProviderStoreResponses } from "@marsai-org/ai/providers/openai-responses-state";
 import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@marsai-org/ai/types";
 import { getBundledModel } from "@marsai-org/catalog/models";
 

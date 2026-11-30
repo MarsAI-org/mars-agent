@@ -14,9 +14,9 @@ use std::{
 	collections::HashMap,
 	ffi::OsString,
 	path::{Component, Path, PathBuf, Prefix},
-	time::{Duration, Instant},
 };
 
+use pi_walker::{FileType, pattern::Glob};
 use regex::Regex;
 
 use crate::{
@@ -166,45 +166,6 @@ impl PathPolicy {
 		lexical_absolute(Path::new(&expanded), &self.cwd)
 	}
 
-	/// Locate a missing authored path by unique trailing-suffix match under
-	/// `cwd`.
-	pub fn recover_missing(&self, authored: &str) -> Option<Resolved> {
-		let normalized = authored.replace('\\', "/");
-		let normalized = normalized
-			.strip_prefix("./")
-			.unwrap_or(&normalized)
-			.trim_end_matches('/');
-		if normalized.is_empty() {
-			return None;
-		}
-		let escaped = escape_glob_metachars(normalized);
-		let glob = pi_walker::CompiledWalkGlob::new([format!("**/{escaped}")]).ok()?;
-		let started = Instant::now();
-		let request = pi_walker::WalkRequest::new(&self.cwd)
-			.hidden(true)
-			.gitignore(true)
-			.skip_git(true)
-			.skip_node_modules(false)
-			.emit_root(false)
-			.cache(false)
-			.limit(2)
-			.filter(pi_walker::WalkFilter::all().glob(glob));
-		let result = request
-			.collect_with_heartbeat(|| {
-				if started.elapsed() >= Duration::from_secs(5) {
-					Err("workspace suffix search timed out")
-				} else {
-					Ok(())
-				}
-			})
-			.ok()?;
-		if result.entries.len() != 1 {
-			return None;
-		}
-		let display = result.entries.into_iter().next()?.path;
-		Some(Resolved { absolute: self.cwd.join(&display), display })
-	}
-
 	/// Enforce plan-mode write restrictions: renames and deletes are refused;
 	/// other writes are allowed only for URL targets whose host answer in
 	/// `urls` is plan-writable and for plain paths under
@@ -259,19 +220,14 @@ impl PathPolicy {
 		})
 	}
 
-	/// Whether hashline tag recovery may rebind `authored` onto `recovered`.
-	/// Only filesystem paths rebind; URL-shaped targets never do.
+	/// Whether hashline tag recovery may rebind a missing `authored` path onto
+	/// `recovered`, the one file this session read under the same name and
+	/// tag. Only filesystem paths rebind, and only into a plan-writable root
+	/// (the session's own sandbox): a working-tree file of that name may be
+	/// another checkout's copy, so that case is rejected instead.
 	pub fn allow_tag_path_recovery(&self, authored: &str, recovered: &Path) -> bool {
-		if !matches!(self.address(unwrap_hashline_header_path(authored)), Address::Path) {
-			return false;
-		}
-		// Compare both sides in the same cleaned form as `canonical_key`:
-		// `Path::starts_with` matches per-component, and a verbatim `\\?\C:\…`
-		// cwd (std canonicalize on Windows) never component-matches the cleaned
-		// store-key form `C:\…`, silently rejecting every recovery.
-		let recovered = strip_windows_verbatim_path(lexical_absolute(recovered, &self.cwd));
-		let root = strip_windows_verbatim_path(lexical_absolute(&self.cwd, &self.cwd));
-		is_within(&recovered, &root) || self.in_plan_writable_root(&recovered)
+		matches!(self.address(unwrap_hashline_header_path(authored)), Address::Path)
+			&& self.in_plan_writable_root(recovered)
 	}
 
 	/// Return the model-facing generated-file rejection, when applicable.
@@ -305,7 +261,7 @@ enum Address<'a> {
 /// `write`'s refusal for a URI-shaped target it cannot address, reworded
 /// for edit; `suggestion` is the registered `scheme://` spelling.
 fn unknown_uri_target(display: &str, suggestion: Option<&str>) -> String {
-	let hint = suggestion.map_or_else(String::new, |url| format!(" Did you mean '{url}'?"));
+	let hint = suggestion.map_or_default(|url| format!(" Did you mean '{url}'?"));
 	format!(
 		"Unknown URI-like edit target '{display}'.{hint} Prefix the path with './' to edit it as a \
 		 filesystem path."
@@ -318,7 +274,7 @@ fn unknown_uri_target(display: &str, suggestion: Option<&str>) -> String {
 /// `#`; an untagged `#` is a malformed tag and leaves `target` untouched.
 pub fn unwrap_hashline_header_path(target: &str) -> &str {
 	let trimmed = target.trim_end();
-	let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+	let Some(inner) = trimmed.strip_circumfix('[', ']') else {
 		return target;
 	};
 	let path = match inner.rsplit_once('#') {
@@ -329,8 +285,26 @@ pub fn unwrap_hashline_header_path(target: &str) -> &str {
 	if path.is_empty() { target } else { path }
 }
 
-/// Snapshot key: realpath, parent realpath plus basename, or input.
+/// Snapshot key that stays the same before and after the path is created.
+///
+/// The deepest existing ancestor is canonicalized (symlinks resolved, Windows
+/// verbatim prefix stripped) and the missing tail re-appended.
+///
+/// Falls back to `realpath`, parent realpath plus basename, or the input
+/// unchanged only when a missing tail component is a dangling symlink or
+/// otherwise unresolvable entry, whose destination cannot be judged; that
+/// case keeps the previous behavior.
 pub fn canonical_key(absolute: &Path) -> PathBuf {
+	// Existing paths and paths under a missing parent both go through
+	// `physical_path`: it canonicalizes the deepest existing ancestor and
+	// re-appends the missing tail, so a key computed before the write matches
+	// the one computed after it.
+	if let Some(real) = physical_path(absolute) {
+		return real;
+	}
+	// `physical_path` returns `None` only when a missing tail component is a
+	// dangling symlink (or otherwise unresolvable entry), so the destination
+	// cannot be judged. Keep the old fallback unchanged.
 	let resolved = std::fs::canonicalize(absolute)
 		.or_else(|_| {
 			let parent = absolute.parent().ok_or(std::io::ErrorKind::NotFound)?;
@@ -534,6 +508,35 @@ fn is_within(path: &Path, root: &Path) -> bool {
 	path == root || path.starts_with(root)
 }
 
+/// Trailing-suffix matcher for a missing authored path: the host walks
+/// `cwd` and recovers the path only when exactly one file or directory
+/// matches.
+#[derive(Debug, Clone)]
+pub struct RecoveryGlob(Glob);
+
+impl RecoveryGlob {
+	/// Matcher for `**/<authored>` with metacharacters taken literally;
+	/// `None` when `authored` names nothing (empty, `./`, `/`).
+	pub fn new(authored: &str) -> Option<Self> {
+		let normalized = authored.replace('\\', "/");
+		let normalized = normalized
+			.strip_prefix("./")
+			.unwrap_or(&normalized)
+			.trim_end_matches('/');
+		if normalized.is_empty() {
+			return None;
+		}
+		let escaped = escape_glob_metachars(normalized);
+		Glob::new(&format!("**/{escaped}")).ok().map(Self)
+	}
+
+	/// Whether the walk entry at `path` (cwd-relative, `/`-separated, final
+	/// component `name`) is a candidate recovery.
+	pub fn matches(&self, path: &[u8], name: &[u8], file_type: FileType) -> bool {
+		matches!(file_type, FileType::File | FileType::Dir) && self.0.is_match_base(path, name)
+	}
+}
+
 fn escape_glob_metachars(value: &str) -> String {
 	let mut out = String::with_capacity(value.len());
 	for c in value.chars() {
@@ -549,19 +552,18 @@ fn escape_glob_metachars(value: &str) -> String {
 }
 
 /// Basenames that only generators produce; these block without inspecting
-/// content. Ambiguous names such as `generated.go` are left to the content
-/// marker check instead.
+/// content. Ambiguous names such as `generated.go`, hand-written `*.mock.ts`
+/// and `PocketBase` `*.pb.js` hooks are left to the content marker check
+/// instead.
 fn generated_filename(display: &str) -> Option<String> {
 	let name = display.replace('\\', "/").rsplit('/').next()?.to_owned();
 	let patterns = [
 		r"^zz_generated\.",
-		r"\.pb\.(go|cc|h|c|js|ts)$",
+		r"\.pb\.(go|cc|h|c)$",
 		r"_pb2\.py$",
 		r"_pb2_grpc\.py$",
 		r"\.gen\.(go|ts|js|py)$",
 		r"\.swagger\.json$",
-		r"\.mock\.(go|ts)$",
-		r"\.mocks?\.(go|ts|js)$",
 	];
 	patterns
 		.iter()
@@ -898,16 +900,54 @@ mod tests {
 		);
 	}
 
+	fn recovery_matches(authored: &str, path: &str, file_type: FileType) -> bool {
+		let name = path.rsplit('/').next().unwrap();
+		RecoveryGlob::new(authored)
+			.unwrap()
+			.matches(path.as_bytes(), name.as_bytes(), file_type)
+	}
+
 	#[test]
-	fn recovers_one_suffix_but_not_ambiguous_suffixes() {
+	fn recovery_glob_matches_whole_trailing_components() {
+		assert!(recovery_matches("src/a.ts", "deep/src/a.ts", FileType::File));
+		assert!(recovery_matches("./src/a.ts", "src/a.ts", FileType::File));
+		assert!(recovery_matches("src\\a.ts", "deep/src/a.ts", FileType::File));
+		assert!(recovery_matches("deep/src/", "x/deep/src", FileType::Dir));
+		assert!(!recovery_matches("src/a.ts", "deep/mysrc/a.ts", FileType::File));
+		assert!(!recovery_matches("src/a.ts", "deep/src/a.ts.bak", FileType::File));
+		assert!(!recovery_matches("src/a.ts", "deep/src/a.ts", FileType::Symlink));
+	}
+
+	#[test]
+	fn recovery_glob_takes_metacharacters_literally() {
+		assert!(recovery_matches("src/[id].ts", "app/src/[id].ts", FileType::File));
+		assert!(!recovery_matches("src/[id].ts", "app/src/i.ts", FileType::File));
+		assert!(recovery_matches("a*b?.ts", "x/a*b?.ts", FileType::File));
+		assert!(!recovery_matches("a*b.ts", "x/aXXb.ts", FileType::File));
+	}
+
+	#[test]
+	fn recovery_glob_refuses_empty_targets() {
+		for authored in ["", "./", "/", "\\"] {
+			assert!(RecoveryGlob::new(authored).is_none(), "{authored:?}");
+		}
+	}
+
+	#[test]
+	fn hand_written_mock_and_pocketbase_hook_names_need_a_marker() {
 		let tmp = tempfile::tempdir().unwrap();
 		let p = policy(tmp.path());
-		std::fs::create_dir_all(tmp.path().join("deep/src")).unwrap();
-		std::fs::write(tmp.path().join("deep/src/a.ts"), "").unwrap();
-		assert_eq!(p.recover_missing("src/a.ts").unwrap().display, "deep/src/a.ts");
-		std::fs::create_dir_all(tmp.path().join("other/src")).unwrap();
-		std::fs::write(tmp.path().join("other/src/a.ts"), "").unwrap();
-		assert!(p.recover_missing("src/a.ts").is_none());
+		for name in ["pb_hooks/main.pb.js", "api.pb.ts", "client.mock.ts", "store.mocks.js"] {
+			assert!(
+				p.auto_generated_message(name, b"export const x = 1;\n")
+					.is_none(),
+				"{name}"
+			);
+		}
+		assert!(
+			p.auto_generated_message("api.pb.js", b"// @generated by protoc-gen-js\n")
+				.is_some()
+		);
 	}
 
 	#[test]
@@ -1038,22 +1078,6 @@ mod tests {
 	}
 
 	#[test]
-	fn allows_recovery_when_cwd_is_verbatim_and_store_key_is_cleaned() {
-		// On Windows `std::fs::canonicalize` yields the verbatim `\\?\C:\…` cwd
-		// while the hashline store key keeps the cleaned `C:\…` form; recovery
-		// between the two must not be silently rejected. On POSIX the two forms
-		// coincide, so the same assertions hold.
-		let tmp = tempfile::tempdir().unwrap();
-		let verbatim_cwd = std::fs::canonicalize(tmp.path()).unwrap();
-		let cleaned_cwd = strip_windows_verbatim_path(verbatim_cwd.clone());
-		let p = policy(&verbatim_cwd);
-		assert!(p.allow_tag_path_recovery("a.ts", &cleaned_cwd.join("a.ts")));
-		assert!(p.allow_tag_path_recovery("a.ts", &verbatim_cwd.join("a.ts")));
-		// Recovery outside the cwd stays rejected.
-		assert!(!p.allow_tag_path_recovery("a.ts", &cleaned_cwd.parent().unwrap().join("a.ts")));
-	}
-
-	#[test]
 	fn canonicalizes_existing_parent() {
 		let tmp = tempfile::tempdir().unwrap();
 		let missing = tmp.path().join("missing.txt");
@@ -1066,6 +1090,43 @@ mod tests {
 					.unwrap()
 					.join("missing.txt")
 			)
+		);
+	}
+
+	// Windows symlink creation needs special privileges, so the stability
+	// regression is covered on Unix where temp paths commonly cross symlinks.
+	#[cfg(unix)]
+	#[test]
+	fn canonical_key_is_stable_before_and_after_creation() {
+		let tmp = tempfile::tempdir().unwrap();
+		let real = tmp.path().join("real");
+		std::fs::create_dir(&real).unwrap();
+		let link = tmp.path().join("link");
+		std::os::unix::fs::symlink(&real, &link).unwrap();
+
+		// Neither `a` nor `b` exists yet and the parent chain crosses a
+		// symlink, so macOS and Linux both expose the old instability.
+		let target = link.join("a/b/new.txt");
+		let before = canonical_key(&target);
+		std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+		std::fs::write(&target, "x").unwrap();
+		let after = canonical_key(&target);
+
+		assert_eq!(before, after, "canonical_key must stay stable for one path");
+	}
+
+	#[test]
+	fn canonical_key_matches_canonicalize_for_existing_path() {
+		let tmp = tempfile::tempdir().unwrap();
+		let file = tmp.path().join("exists.txt");
+		std::fs::write(&file, "x").unwrap();
+
+		// An existing path must equal `strip_verbatim(canonicalize(p))`
+		// exactly, proving the `physical_path` reuse left the common case
+		// unchanged.
+		assert_eq!(
+			canonical_key(&file),
+			strip_windows_verbatim_path(std::fs::canonicalize(&file).unwrap())
 		);
 	}
 }

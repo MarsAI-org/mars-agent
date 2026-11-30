@@ -9,7 +9,7 @@
  *   ]);
  * }
  */
-import type { TspKind, TspProps, TspSpan, TspText } from "@marsai-org/wire";
+import type { TspKind, TspPropNode, TspProps, TspSpan, TspText } from "@marsai-org/wire";
 import type { NativeChild, NativeNode } from "./node";
 
 /** A node of any kind. */
@@ -42,7 +42,7 @@ export function card(p: TspProps<"card">, c: readonly NativeChild[]): NativeNode
 	return node("card", p, c);
 }
 
-/** Markdown source in mars's dialect. */
+/** Markdown source in omp's dialect. */
 export function md(source: string, p?: Omit<TspProps<"md">, "text">): NativeNode {
 	return node("md", { ...p, text: source });
 }
@@ -74,6 +74,31 @@ export function keyed(described: NativeNode, key: string): NativeNode {
 export function withHidden(described: NativeNode, hidden: boolean): NativeNode {
 	if (!hidden) return described;
 	return node(described.k, { ...described.p, hidden: true } as TspProps, described.c, described.key);
+}
+
+/**
+ * `described` keyed `key` among its siblings and carrying `key` as its `motionKey`, so the nearest
+ * `transition: "layout"` container glides it when it moves, resizes, appears or leaves.
+ */
+export function withMotion(described: NativeNode, key: string): NativeNode {
+	return node(described.k, { ...described.p, motionKey: key } as TspProps, described.c, key);
+}
+
+/**
+ * A described tree as the node tree a prop carries (a `hovercard`): plain
+ * nodes only, since nothing reconciles inside a prop; component children
+ * (which describe themselves per frame) are left out.
+ */
+export function propNode(described: NativeNode): TspPropNode {
+	const out: { k: TspKind; p?: TspProps; c?: TspPropNode[]; key?: string } = { k: described.k };
+	if (described.p !== undefined) out.p = described.p;
+	if (described.c !== undefined) {
+		const children: TspPropNode[] = [];
+		for (const child of described.c) if ("k" in child) children.push(propNode(child));
+		out.c = children;
+	}
+	if (described.key !== undefined) out.key = described.key;
+	return out as TspPropNode;
 }
 
 /** Stable node key for an arbitrary identity string; keys join into `/` keypaths, so identities are hashed. */
@@ -115,10 +140,15 @@ export function elapsed(age: number, stopped?: boolean): NativeNode {
 }
 
 /**
- * Keycap for one key id (`"ctrl+o"` → keys `["ctrl", "o"]`); the terminal
- * draws platform glyphs. A literal `+` key survives (`"+"`, `"ctrl++"`).
+ * The key names of one key id (`"ctrl+o"` → `["ctrl", "o"]`), as `kbd` and
+ * `button` `keys` take them. A literal `+` key survives (`"+"`, `"ctrl++"`).
  */
-export function kbd(key: string, nodeKey?: string): NativeNode {
+export function keyNames(key: string): string[] {
 	const keys = key === "+" ? ["+"] : key.endsWith("++") ? [...key.slice(0, -2).split("+"), "+"] : key.split("+");
-	return node("kbd", { keys: keys.filter(part => part.length > 0) }, undefined, nodeKey);
+	return keys.filter(part => part.length > 0);
+}
+
+/** Keycap for one key id ({@link keyNames}); the terminal draws platform glyphs. */
+export function kbd(key: string, nodeKey?: string): NativeNode {
+	return node("kbd", { keys: keyNames(key) }, undefined, nodeKey);
 }

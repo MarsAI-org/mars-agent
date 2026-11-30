@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as vcs from "@marsai-org/natives/vcs";
 import { isEnoent } from "@marsai-org/utils";
+import { runBunCli } from "./bun-cli";
 import type { GitSource } from "./git-url";
 
 const LOCAL_COMMAND_TIMEOUT_MS = 10_000;
@@ -76,7 +77,7 @@ function normalizeRepositoryUrl(repository: string): string {
 
 /** Fetches current heads and tags into Bun's matching cached bare clone before a plugin update. */
 export async function refreshBunGitCache(source: GitSource, cwd: string): Promise<void> {
-	const cacheResult = await runCommand(["bun", "pm", "cache"], cwd);
+	const cacheResult = await runBunCli(["pm", "cache"], cwd);
 	if (cacheResult.exitCode !== 0) {
 		throw new Error(`bun pm cache failed: ${cacheResult.stderr}`);
 	}

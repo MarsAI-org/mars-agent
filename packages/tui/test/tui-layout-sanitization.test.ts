@@ -22,7 +22,36 @@ afterEach(async () => {
 });
 
 describe("FooterComponent cell-width truncation and ASCII symbols", () => {
+	function computeUsageStats(entries: Array<{ type: string; message?: Record<string, unknown> }>) {
+		let input = 0;
+		let output = 0;
+		let cacheRead = 0;
+		let cacheWrite = 0;
+		let cost = 0;
+		for (const entry of entries) {
+			const usage = entry.message?.usage as
+				| { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } }
+				| undefined;
+			if (!usage) continue;
+			input += usage.input ?? 0;
+			output += usage.output ?? 0;
+			cacheRead += usage.cacheRead ?? 0;
+			cacheWrite += usage.cacheWrite ?? 0;
+			cost += usage.cost?.total ?? 0;
+		}
+		return { input, output, cacheRead, cacheWrite, cost, premiumRequests: 0 };
+	}
+
 	function makeFooter() {
+		const entries = [
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					usage: { input: 1200, output: 340, cacheRead: 100, cacheWrite: 50, cost: { total: 0.012 } },
+				},
+			},
+		];
 		const session = {
 			state: {
 				model: { id: "claude-test", contextWindow: 100_000, thinking: true },
@@ -31,17 +60,10 @@ describe("FooterComponent cell-width truncation and ASCII symbols", () => {
 			isAutoThinking: false,
 			autoResolvedThinkingLevel: () => undefined,
 			getContextUsage: () => ({ tokens: 25_000, contextWindow: 100_000, percent: 25 }),
-			modelRegistry: { isUsingOAuth: () => false },
+			modelRegistry: { isUsingSubscription: () => false },
 			sessionManager: {
-				getEntries: () => [
-					{
-						type: "message",
-						message: {
-							role: "assistant",
-							usage: { input: 1200, output: 340, cacheRead: 100, cacheWrite: 50, cost: { total: 0.012 } },
-						},
-					},
-				],
+				getEntries: () => entries,
+				getUsageStatistics: () => computeUsageStats(entries),
 			},
 		} as unknown as ConstructorParameters<typeof FooterComponent>[0];
 		const host = { gitEnabled: () => false } as unknown as ConstructorParameters<typeof FooterComponent>[1];
@@ -86,8 +108,11 @@ describe("FooterComponent cell-width truncation and ASCII symbols", () => {
 			isAutoThinking: false,
 			autoResolvedThinkingLevel: () => undefined,
 			getContextUsage: () => ({ tokens: 10_000, contextWindow: 100_000, percent: 10 }),
-			modelRegistry: { isUsingOAuth: () => false },
-			sessionManager: { getEntries: () => entries },
+			modelRegistry: { isUsingSubscription: () => false },
+			sessionManager: {
+				getEntries: () => entries,
+				getUsageStatistics: () => computeUsageStats(entries),
+			},
 		} as unknown as ConstructorParameters<typeof FooterComponent>[0];
 		const host = { gitEnabled: () => false } as unknown as ConstructorParameters<typeof FooterComponent>[1];
 		const footer = new FooterComponent(session, host);
@@ -185,12 +210,12 @@ describe("OAuthSelectorComponent titles", () => {
 	});
 });
 
-describe("astGrepToolRenderer padding and tab sanitization", () => {
-	it("uses paddingX=1 across call, error, empty, and match views and expands tabs in match lines", () => {
+describe("astGrepToolRenderer tab sanitization", () => {
+	it("sanitizes and expands tabs across call, error, empty, and match views", () => {
 		const callLines = astGrepToolRenderer
 			.renderCall({ pat: "foo($X)" }, { expanded: false, isPartial: false }, theme)
 			.render(80);
-		expect(Bun.stripANSI(callLines[0]!)).toStartWith(" ");
+		expect(Bun.stripANSI(callLines[0]!)).toContain("AST Grep");
 
 		const errLines = astGrepToolRenderer
 			.renderResult(
@@ -199,7 +224,6 @@ describe("astGrepToolRenderer padding and tab sanitization", () => {
 				theme,
 			)
 			.render(80);
-		expect(Bun.stripANSI(errLines[0]!)).toStartWith(" ");
 		expect(errLines.join("\n")).not.toContain("\t");
 
 		const emptyLines = astGrepToolRenderer
@@ -212,7 +236,7 @@ describe("astGrepToolRenderer padding and tab sanitization", () => {
 				theme,
 			)
 			.render(80);
-		expect(Bun.stripANSI(emptyLines[0]!)).toStartWith(" ");
+		expect(Bun.stripANSI(emptyLines[0]!)).toContain("AST Grep");
 
 		const matchLines = astGrepToolRenderer
 			.renderResult(
@@ -233,7 +257,6 @@ describe("astGrepToolRenderer padding and tab sanitization", () => {
 			.render(80);
 		for (const line of matchLines) {
 			expect(line).not.toContain("\t");
-			expect(Bun.stripANSI(line)).toStartWith(" ");
 		}
 	});
 });

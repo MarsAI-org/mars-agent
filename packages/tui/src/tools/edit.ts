@@ -7,7 +7,7 @@ import type { Component } from "../tui";
 import { sliceWithWidth, visibleWidth, wrapTextWithAnsi } from "../utils";
 import { sanitizeText } from "@marsai-org/utils";
 import type { NativeToolHead, NativeToolView, RenderResultOptions, ToolRenderer } from "./renderer";
-import { code, compact, node, span } from "../native/describe";
+import { code, compact, md, node, span } from "../native/describe";
 import type { NativeChild, NativeNode } from "../native/node";
 import {
 	diagnosticsBadge,
@@ -36,6 +36,7 @@ import {
 	invalidateRenderedStringCache,
 	PREVIEW_LIMITS,
 	previewWindowRows,
+	releaseRenderedStringCache,
 	type RenderedStringCache,
 	replaceTabs,
 	shortenPath,
@@ -44,7 +45,14 @@ import {
 import type { ToolActivityContext, ToolActivitySummary } from "./renderer";
 import { fileHyperlink, Hasher, type RenderCache, renderStatusLine, truncateToWidth, WidthAwareText } from "../render";
 import { framedToolCard } from "../render/tool-card";
-import { HL_FILE_PREFIX, HL_FILE_SUFFIX, HL_MOVE_KEYWORD, HL_REM_KEYWORD } from "./hashline-format";
+import {
+	HASHLINE_TAG_SUFFIX_RE,
+	HL_FILE_PREFIX,
+	HL_FILE_SUFFIX,
+	HL_MOVE_KEYWORD,
+	HL_REM_KEYWORD,
+} from "./hashline-format";
+import { splitMagicSections } from "./magic-sections";
 
 /** Edit payload syntax selected by the caller. */
 export type EditMode = "replace" | "patch" | "hashline" | "apply_patch" | "sloppy";
@@ -94,8 +102,10 @@ export interface EditToolPerFileResult {
 
 /** Diff, diagnostics, and snapshots returned by an edit. */
 export interface EditToolDetails {
-	/** Unified diff of the changes made */
+	/** Unified diff of the changes made; empty when the edit failed */
 	diff: string;
+	/** Why the edit failed, as the engine classed it (`unseen_lines`, `stale_tag`, `parse`, …) */
+	errorKind?: string;
 	/** Line number of the first change in the new file (for editor navigation) */
 	firstChangedLine?: number;
 	/** Diagnostic result (if available) */
@@ -197,6 +207,8 @@ export interface EditRenderContext {
 	editStreamingFallback?: string;
 	/** Function to render diff text with syntax highlighting */
 	renderDiff?: (diffText: string, options?: { filePath?: string }) => string;
+	/** Unsanitized result metadata, used only for filesystem link targets. */
+	rawDetails?: unknown;
 }
 
 /**
@@ -217,10 +229,69 @@ function previewCacheAt(caches: RenderedStringCache[] | undefined, index: number
 const CALL_TEXT_PREVIEW_LINES = 6;
 const CALL_TEXT_PREVIEW_WIDTH = 80;
 
+/**
+ * The described changes of an `edit.mode: magic` call. Its tool reports mode
+ * `replace`, whose own schema has no `input`, so an `input` string there is a
+ * magic payload.
+ */
+function magicPayload(args: { input?: unknown; _input?: unknown }, editMode: EditMode | undefined): string | undefined {
+	const input = args.input ?? args._input;
+	return editMode === "replace" && typeof input === "string" ? input : undefined;
+}
+
+/** One file of a magic payload: its described changes so far, as Markdown. */
+interface MagicChange {
+	path: string;
+	change: string;
+	/** Holds the payload's last section, the one that may still be streaming in. */
+	open: boolean;
+}
+
+/**
+ * The files of a possibly partial magic payload in order, sections naming the
+ * same path merged as the tool merges them.
+ */
+function magicChanges(input: string): MagicChange[] {
+	const merged = new Map<string, MagicChange>();
+	const { runs } = splitMagicSections(input);
+	for (const [index, run] of runs.entries()) {
+		const change = sanitizeText(run.text).trim();
+		const open = index === runs.length - 1;
+		const file = merged.get(run.path);
+		if (!file) merged.set(run.path, { path: run.path, change, open });
+		else {
+			file.change = [file.change, change].filter(Boolean).join("\n\n");
+			file.open = open;
+		}
+	}
+	return [...merged.values()];
+}
+
+/** Native call view of a magic edit: each file's described changes as Markdown until the result replaces them with diffs. */
+function describeMagicCall(input: string, streaming: boolean): NativeToolView {
+	const files = magicChanges(input);
+	const view = (file: MagicChange) =>
+		md(file.change, { role: "omp.tool.edit.change", stream: streaming && file.open });
+	const tool = editToolHead({ path: files[0]?.path, files: files.length, added: 0, removed: 0 });
+	if (files.length === 1) return { tool, body: files[0]!.change ? [view(files[0]!)] : [] };
+	return {
+		tool,
+		body: files.map(file => fileDiffSection(file, file.change ? [view(file)] : [], { role: "omp.tool.edit.file" })),
+	};
+}
+
 /** Render replacement text until a computed diff preview is available. */
 export function renderStreamingFallback(editMode: EditMode, args: unknown, theme: Theme): string {
 	if (editMode !== "replace" || !args || typeof args !== "object") return "";
 	const record = args as Record<string, unknown>;
+	const described = magicPayload(record, editMode);
+	if (described !== undefined) {
+		return replaceTabs(sanitizeText(described))
+			.trim()
+			.split("\n")
+			.map(line => theme.fg("muted", line))
+			.join("\n");
+	}
 	const newString =
 		typeof record.new_string === "string"
 			? record.new_string
@@ -296,7 +367,7 @@ function truncateEditTitlePath(displayPath: string, maxWidth: number | undefined
 }
 
 function formatEditTitlePath(pathValue: string, maxWidth?: number): string {
-	return truncateEditTitlePath(replaceTabs(shortenPath(pathValue)), maxWidth);
+	return truncateEditTitlePath(replaceTabs(shortenPath(sanitizeText(pathValue))), maxWidth);
 }
 
 function formatEditPathDisplay(
@@ -349,13 +420,15 @@ function renderEditHeader(
 	width: number,
 	uiTheme: Theme,
 	options: {
-		icon?: "pending" | "success" | "error";
+		icon?: "pending" | "running" | "success" | "error";
+		spinnerFrame?: number;
 		iconOverride?: string;
 		op?: Operation;
 		rawPath: string;
 		rename?: string;
 		firstChangedLine?: number;
 		linkPath?: string;
+		renameLinkPath?: string;
 		statsSuffix?: string;
 		extraSuffix?: string;
 		title?: string;
@@ -366,6 +439,7 @@ function renderEditHeader(
 		rename: options.rename,
 		firstChangedLine: options.firstChangedLine,
 		linkPath: options.linkPath,
+		renameLinkPath: options.renameLinkPath,
 	};
 	const formatted = formatEditDescription(options.rawPath, uiTheme, descriptionOptions);
 	const suffix = `${options.statsSuffix ?? ""}${options.extraSuffix ?? ""}`;
@@ -373,6 +447,7 @@ function renderEditHeader(
 		renderStatusLine(
 			{
 				icon: options.icon,
+				spinnerFrame: options.spinnerFrame,
 				iconOverride: options.iconOverride,
 				title,
 				description,
@@ -401,7 +476,14 @@ function renderEditHeader(
  */
 function renderInlineEditRow(
 	uiTheme: Theme,
-	opts: { op?: Operation; rename?: string; rawPath: string; linkPath?: string; pending: boolean },
+	opts: {
+		op?: Operation;
+		rename?: string;
+		rawPath: string;
+		linkPath?: string;
+		renameLinkPath?: string;
+		pending: boolean;
+	},
 ): Component {
 	const isDelete = opts.op === "delete";
 	return new WidthAwareText(
@@ -416,6 +498,7 @@ function renderInlineEditRow(
 				rawPath: opts.rawPath,
 				rename: opts.rename,
 				linkPath: opts.linkPath,
+				renameLinkPath: opts.renameLinkPath,
 			}),
 		0,
 		0,
@@ -481,6 +564,21 @@ interface StreamingDiffTail {
 }
 
 /**
+ * Visual rows a raw diff line occupies once `renderDiff` gives it a code-frame
+ * gutter and `wrapEditRendererLine` hangs its continuations beneath it.
+ * Canonical `+12|` rows render a padded `max(3, digits) + 1` gutter plus `│`;
+ * rows already carrying a `│` rail keep their own prefix. Content wraps at the
+ * width left after that gutter; unnumbered rows wrap whole.
+ */
+function streamingDiffLineRows(rawLine: string, innerWidth: number): number {
+	const numbered = /^([+\-\s]\s*(\d+)[|│])(.*)$/s.exec(rawLine) ?? /^([+\-\s]\s*(\d+)\s)(.*)$/s.exec(rawLine);
+	if (!numbered) return Math.max(1, wrapTextWithAnsi(replaceTabs(rawLine), innerWidth).length);
+	const gutterWidth = Math.max(visibleWidth(numbered[1]!), Math.max(3, numbered[2]!.length) + 2);
+	const contentWidth = Math.max(1, innerWidth - gutterWidth);
+	return Math.max(1, wrapTextWithAnsi(replaceTabs(numbered[3] ?? ""), contentWidth).length);
+}
+
+/**
  * Select the trailing physical lines that fit the live preview budget.
  *
  * Walk backward from the end instead of splitting the complete diff. This keeps
@@ -499,7 +597,7 @@ function sliceStreamingDiffTail(diff: string, innerWidth: number, budget: number
 	while (cursor >= 0) {
 		const newline = cursor > 0 ? diff.lastIndexOf("\n", cursor - 1) : -1;
 		const lineStart = newline + 1;
-		const lineRows = Math.max(1, wrapTextWithAnsi(replaceTabs(diff.slice(lineStart, cursor)), innerWidth).length);
+		const lineRows = streamingDiffLineRows(diff.slice(lineStart, cursor), innerWidth);
 		if (visualRows > 0 && visualRows + lineRows > rowLimit) break;
 		visualRows += lineRows;
 		start = lineStart;
@@ -516,8 +614,6 @@ function formatStreamingDiff(
 	width: number,
 	uiTheme: Theme,
 	expanded: boolean,
-	label = "streaming",
-	spinnerFrame?: number,
 	cache?: RenderedStringCache,
 ): string {
 	if (!diff) return "";
@@ -534,7 +630,7 @@ function formatStreamingDiff(
 	// innerWidth/budget are in the cache salt so a resize re-slices.
 	const innerWidth = Math.max(1, width - 2);
 	const budget = expanded ? previewWindowRows() : Math.min(PREVIEW_LIMITS.EXPANDED_LINES, previewWindowRows());
-	let text = cachedRenderedString(cache, uiTheme, expanded, `${rawPath}:${innerWidth}:${budget}`, diff, () => {
+	return cachedRenderedString(cache, uiTheme, expanded, `${rawPath}:${innerWidth}:${budget}`, diff, () => {
 		// "Cursor" tail window: pin the last rows to the bottom so freshly streamed
 		// changes stay on screen. The whole-file diff is recomputed every chunk and
 		// its Myers alignment is not monotonic in payload length, so a hunk-aware
@@ -550,18 +646,6 @@ function formatStreamingDiff(
 		rendered += renderDiffColored(tail.content, { filePath: rawPath, theme: uiTheme });
 		return rendered;
 	});
-	// The animated glyph rides this trailing line — inside the transcript's
-	// volatile-tail holdback — never the block header: an animating head row
-	// pins the native-scrollback commit boundary at the top of the block, so a
-	// tall expanded preview could never scroll-append mid-stream.
-	const spinner = spinnerFrame !== undefined ? `${formatStatusIcon("running", uiTheme, spinnerFrame)} ` : "";
-	// Expanded approval previews hide the "(preview)" label (#1992) but keep
-	// the animated glyph when one is active so the volatile tail stays live.
-	const hideLabel = expanded && label === "preview";
-	if (spinner || !hideLabel) {
-		text += `\n${hideLabel ? spinner.trimEnd() : `${spinner}${uiTheme.fg("dim", `(${label})`)}`}`;
-	}
-	return text;
 }
 
 function formatMultiFileStreamingDiff(
@@ -569,7 +653,6 @@ function formatMultiFileStreamingDiff(
 	width: number,
 	uiTheme: Theme,
 	expanded: boolean,
-	spinnerFrame?: number,
 	caches?: RenderedStringCache[],
 ): string {
 	const parts: string[] = [];
@@ -582,17 +665,17 @@ function formatMultiFileStreamingDiff(
 			continue;
 		}
 		if (preview.diff) {
-			// Only the last file's preview carries the animated streaming glyph;
-			// earlier files have settled and must stay byte-stable so their rows
-			// can commit to native scrollback mid-stream.
-			const isLast = index === previews.length - 1;
 			const cache = previewCacheAt(caches, index);
-			parts.push(
-				`${header}${formatStreamingDiff(preview.diff, preview.path, width, uiTheme, expanded, "preview", isLast ? spinnerFrame : undefined, cache)}`,
-			);
+			parts.push(`${header}${formatStreamingDiff(preview.diff, preview.path, width, uiTheme, expanded, cache)}`);
 		}
 	}
 	return parts.join("");
+}
+
+/** A call's streamed preview body, and the label its card shows in the bottom border. */
+interface CallPreview {
+	text: string;
+	footer?: "preview" | "streaming";
 }
 
 function getCallPreview(
@@ -602,41 +685,49 @@ function getCallPreview(
 	uiTheme: Theme,
 	renderContext: EditRenderContext | undefined,
 	expanded: boolean,
-	spinnerFrame?: number,
 	caches?: RenderedStringCache[],
-): string {
+): CallPreview {
 	const multi = renderContext?.perFileDiffPreview;
 	if (multi && multi.length > 1 && multi.some(p => p.diff || p.error)) {
-		return formatMultiFileStreamingDiff(multi, width, uiTheme, expanded, spinnerFrame, caches);
+		return {
+			text: formatMultiFileStreamingDiff(multi, width, uiTheme, expanded, caches),
+			footer: multi.some(p => p.diff) ? "preview" : undefined,
+		};
 	}
 	const cache = previewCacheAt(caches, 0);
 	if (args.previewDiff) {
-		return formatStreamingDiff(args.previewDiff, rawPath, width, uiTheme, expanded, "preview", spinnerFrame, cache);
+		return {
+			text: formatStreamingDiff(args.previewDiff, rawPath, width, uiTheme, expanded, cache),
+			footer: "preview",
+		};
 	}
 	if (args.diff && args.op) {
-		return formatStreamingDiff(args.diff, rawPath, width, uiTheme, expanded, "streaming", spinnerFrame, cache);
+		return { text: formatStreamingDiff(args.diff, rawPath, width, uiTheme, expanded, cache), footer: "streaming" };
 	}
 	if (args.diff) {
-		return renderPlainTextPreview(args.diff, uiTheme, rawPath);
+		return { text: renderPlainTextPreview(args.diff, uiTheme, rawPath) };
 	}
 	if (args.newText || args.patch) {
-		return renderPlainTextPreview(args.newText ?? args.patch ?? "", uiTheme, rawPath);
+		return { text: renderPlainTextPreview(args.newText ?? args.patch ?? "", uiTheme, rawPath) };
 	}
 	if (renderContext?.editStreamingFallback) {
-		return renderContext.editStreamingFallback;
+		return { text: renderContext.editStreamingFallback };
 	}
 	const contextPreview = renderContext?.editDiffPreview;
 	if (contextPreview && "error" in contextPreview && contextPreview.error) {
-		return uiTheme.fg("error", replaceTabs(contextPreview.error));
+		return { text: uiTheme.fg("error", replaceTabs(contextPreview.error)) };
 	}
-	return "";
+	return { text: "" };
 }
 
 const MISSING_APPLY_PATCH_END_ERROR = "The last line of the patch must be '*** End Patch'";
 
+/** A model-typed `[path#tag]` header may spell the tag in lowercase. */
+const TYPED_TAG_SUFFIX_RE = new RegExp(HASHLINE_TAG_SUFFIX_RE.source, "i");
+
 function normalizeHashlineInputPreviewPath(rawPath: string): string {
 	const trimmed = rawPath.trim();
-	const hashStart = /#[0-9a-fA-F]{4}$/u.exec(trimmed)?.index;
+	const hashStart = TYPED_TAG_SUFFIX_RE.exec(trimmed)?.index;
 	const withoutHash = hashStart === undefined ? trimmed : trimmed.slice(0, hashStart);
 	if (withoutHash.length < 2) return withoutHash;
 	const first = withoutHash[0];
@@ -918,6 +1009,11 @@ function resolveEditCallFactsUncached(
 	isPartial: boolean,
 	editMode: EditMode | undefined,
 ): EditCallFacts {
+	const magic = magicPayload(editArgs, editMode);
+	if (magic !== undefined) {
+		const files = magicChanges(magic);
+		return { rawPath: files[0]?.path ?? "", fileCount: files.length, hasHashlineLineEdits: false };
+	}
 	const hashlineInputSummary = getHashlineInputRenderSummary(editArgs, editMode);
 	const sloppyInputSummary = getSloppyInputRenderSummary(editArgs, editMode);
 	const applyPatchSummary = getApplyPatchRenderSummary(editArgs, isPartial, editMode);
@@ -1110,41 +1206,58 @@ export const editToolRenderer = {
 			return renderInlineEditRow(uiTheme, { op, rename, rawPath, pending: true });
 		}
 		const callPreviewCaches: RenderedStringCache[] = [];
-		return framedToolCard(uiTheme, ({ width }) => {
-			// No status icon on the head row: it's the head of the framed block,
-			// and native-scrollback commits are prefix-only — an animated glyph
-			// would pin the commit boundary at the top, and the pending hourglass
-			// just adds noise. The liveness cue rides the trailing "(preview)" /
-			// "(streaming)" line instead.
-			const header = renderEditHeader(width, uiTheme, {
-				op,
-				rawPath,
-				rename,
-				extraSuffix: fileCount > 1 ? uiTheme.fg("dim", ` (+${fileCount - 1} more)`) : undefined,
-			});
-			let body = getCallPreview(
-				editArgs,
-				rawPath,
-				width,
-				uiTheme,
-				renderContext,
-				options.expanded,
-				options?.spinnerFrame,
-				callPreviewCaches,
-			);
-			if (applyPatchError) {
-				body += `\n${uiTheme.fg("error", truncateToWidth(replaceTabs(applyPatchError), Math.max(1, width - 2)))}`;
-			}
-			const bodyLines = body ? body.split("\n") : [];
-			while (bodyLines.length > 0 && bodyLines[0].trim() === "") bodyLines.shift();
-			return {
-				header,
-				sections: bodyLines.length > 0 ? [{ content: bodyLines }] : [],
-				phase: applyPatchError ? "error" : "pending",
-				borderColor: applyPatchError ? "error" : "borderMuted",
-				contentPaddingLeft: 0,
-			};
-		});
+		return framedToolCard(
+			uiTheme,
+			({ width }) => {
+				// Only a live spinner fills the icon slot: a pending hourglass after it
+				// stops would read as a step backwards while the edit executes.
+				const header = renderEditHeader(width, uiTheme, {
+					icon: options.spinnerFrame === undefined ? undefined : "running",
+					spinnerFrame: options.spinnerFrame,
+					op,
+					rawPath,
+					rename,
+					extraSuffix: fileCount > 1 ? uiTheme.fg("dim", ` (+${fileCount - 1} more)`) : undefined,
+				});
+				const preview = getCallPreview(
+					editArgs,
+					rawPath,
+					width,
+					uiTheme,
+					renderContext,
+					options.expanded,
+					callPreviewCaches,
+				);
+				let body = preview.text;
+				if (applyPatchError) {
+					body += `\n${uiTheme.fg("error", truncateToWidth(replaceTabs(applyPatchError), Math.max(1, width - 2)))}`;
+				}
+				const bodyLines = body ? body.split("\n") : [];
+				while (bodyLines.length > 0 && bodyLines[0].trim() === "") bodyLines.shift();
+				// Expanded approval previews hide the "preview" label (#1992); "streaming" ends with the args.
+				const footer =
+					(preview.footer === "preview" && options.expanded) ||
+					(preview.footer === "streaming" && options.argsComplete)
+						? undefined
+						: preview.footer;
+				return {
+					header,
+					footerMeta: footer ? uiTheme.fg("dim", footer) : undefined,
+					sections:
+						bodyLines.length > 0
+							? [{ content: bodyLines.flatMap(line => wrapEditRendererLine(line, Math.max(1, width - 2))) }]
+							: [],
+					phase: applyPatchError ? "error" : "pending",
+					borderColor: applyPatchError ? "error" : "borderMuted",
+					contentPaddingLeft: 0,
+				};
+			},
+			{
+				onReleaseRenderCaches: () => {
+					for (const cache of callPreviewCaches) releaseRenderedStringCache(cache);
+				},
+			},
+		);
 	},
 
 	describeCall(
@@ -1152,6 +1265,8 @@ export const editToolRenderer = {
 		options: RenderResultOptions & { renderContext?: EditRenderContext },
 	): NativeToolView {
 		const renderContext = options.renderContext;
+		const magic = magicPayload(args, renderContext?.editMode);
+		if (magic !== undefined) return describeMagicCall(magic, options.isPartial);
 		const { rawPath, rename, op, fileCount, applyPatchError } = resolveEditCallFacts(
 			args,
 			options.isPartial,
@@ -1183,7 +1298,7 @@ export const editToolRenderer = {
 				diffText = args.previewDiff ?? args.diff ?? "";
 				body.push(editDiff(diffText, rawPath));
 			} else if (args.diff || args.newText || args.patch) {
-				body.push(code(args.diff ?? args.newText ?? args.patch ?? "", { lang: getLanguageFromPath(rawPath) }));
+				body.push(code(args.diff ?? args.newText ?? args.patch ?? "", { path: rawPath || undefined }));
 			} else if (renderContext?.editDiffPreview) {
 				const preview = renderContext.editDiffPreview;
 				if ("error" in preview && preview.error) body.push(errorText(preview.error));
@@ -1221,8 +1336,18 @@ export const editToolRenderer = {
 			let added = 0;
 			let removed = 0;
 			// Files are borderless sections inside the one tool frame.
-			const body: NativeChild[] = perFileResults.map(fileResult => {
-				const file = editFileParts({ content: [], details: fileResult, isError: fileResult.isError }, options);
+			const body: NativeChild[] = perFileResults.map((fileResult, index) => {
+				const rawDetails = options.renderContext?.rawDetails;
+				const rawPerFile =
+					rawDetails && typeof rawDetails === "object" && "perFileResults" in rawDetails
+						? rawDetails.perFileResults
+						: undefined;
+				const file = editFileParts(
+					{ content: [], details: fileResult, isError: fileResult.isError },
+					options,
+					undefined,
+					Array.isArray(rawPerFile) ? rawPerFile[index] : undefined,
+				);
 				added += file.added;
 				removed += file.removed;
 				return fileDiffSection(file, file.body, {
@@ -1295,13 +1420,13 @@ function editToolHead(facts: EditHeadFacts): NativeToolHead {
 	const multi = (facts.files ?? 0) > 1;
 	const meta = compact([
 		diffStatsMeta(facts.added, facts.removed),
-		!multi && facts.rename ? `→ ${displayPath(facts.rename)}` : undefined,
+		!multi && facts.rename ? `→ ${displayPath(sanitizeText(facts.rename))}` : undefined,
 	]);
 	const badge = facts.diagnostics && diagnosticsBadge(facts.diagnostics);
 	const target = multi
 		? `${facts.files} files`
 		: facts.path
-			? `${displayPath(facts.path)}${facts.line ? `:${facts.line}` : ""}`
+			? `${displayPath(sanitizeText(facts.path))}${facts.line ? `:${facts.line}` : ""}`
 			: undefined;
 	return {
 		title: multi ? "Edit" : getOperationTitle(facts.op),
@@ -1313,9 +1438,9 @@ function editToolHead(facts: EditHeadFacts): NativeToolHead {
 	};
 }
 
-/** A file's diff: hunks highlighted by the path's language, no path header (the head or section names the file). */
+/** A file's diff: Tern highlights the hunks by the file's grammar and draws no path header (the head or section names the file). */
 function editDiff(diffText: string, filePath: string): NativeNode {
-	return nativeDiff(diffText, { lang: filePath ? getLanguageFromPath(filePath) : undefined });
+	return nativeDiff(diffText, { path: filePath || undefined });
 }
 
 /** One file's edit result for native views: head facts plus its body (diff or error, then diagnostics). */
@@ -1328,6 +1453,15 @@ interface EditFileParts extends Omit<EditHeadFacts, "diagnostics"> {
 	body: NativeChild[];
 }
 
+/** Raw metadata paths are reserved for link targets; visible content comes from sanitized details. */
+function rawEditPaths(value: unknown): { path?: string; sourcePath?: string } {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+	return {
+		path: "path" in value && typeof value.path === "string" ? value.path : undefined,
+		sourcePath: "sourcePath" in value && typeof value.sourcePath === "string" ? value.sourcePath : undefined,
+	};
+}
+
 function editFileParts(
 	result: {
 		content: Array<{ type: string; text?: string }>;
@@ -1336,8 +1470,10 @@ function editFileParts(
 	},
 	options: RenderResultOptions & { renderContext?: EditRenderContext },
 	args?: EditRenderArgs,
+	rawFileDetails?: unknown,
 ): EditFileParts {
 	const details = result.details;
+	const rawPaths = rawEditPaths(rawFileDetails ?? options.renderContext?.rawDetails);
 	const isError = result.isError ?? (details && "isError" in details ? details.isError : false) ?? false;
 	const firstEdit = Array.isArray(args?.edits) ? args.edits[0] : undefined;
 	const firstHashlineInputEntry = getHashlineInputRenderSummary(args ?? {}, options.renderContext?.editMode)
@@ -1358,13 +1494,14 @@ function editFileParts(
 		filePathFromEditEntry(firstEdit?.rename) ??
 		filePathFromEditEntry(firstEdit?.move) ??
 		(details && "move" in details && typeof details.move === "string" ? details.move : undefined);
-	const editDiffPreview = details ? undefined : options.renderContext?.editDiffPreview;
+	// Details that only class a failure leave the streamed preview to locate it.
+	const editDiffPreview = details && !("errorKind" in details) ? undefined : options.renderContext?.editDiffPreview;
 	const previewDiff = editDiffPreview && !("error" in editDiffPreview) ? editDiffPreview.diff : undefined;
 	const diffText = isError ? undefined : details?.diff || previewDiff;
 	const firstChangedLine =
 		(editDiffPreview && "firstChangedLine" in editDiffPreview ? editDiffPreview.firstChangedLine : undefined) ||
 		(details && !isError ? details.firstChangedLine : undefined);
-	const shownPath = displayPath(detailPath ?? rawPath);
+	const shownPath = displayPath(sanitizeText(detailPath ?? rawPath));
 	const body: NativeChild[] = [];
 	if (isError) {
 		const displayErrorText = details && "displayErrorText" in details ? details.displayErrorText : undefined;
@@ -1383,10 +1520,10 @@ function editFileParts(
 	const stats = diffText ? getDiffStats(diffText) : undefined;
 	return {
 		op,
-		path: rawPath,
+		path: sanitizeText(rawPath),
 		line: firstChangedLine,
-		rename,
-		resolvedPath: detailPath,
+		rename: rename === undefined ? undefined : sanitizeText(rename),
+		resolvedPath: rawPaths.path ?? detailPath,
 		added: stats?.added ?? 0,
 		removed: stats?.removed ?? 0,
 		isError: Boolean(isError),
@@ -1406,6 +1543,7 @@ function renderSingleFileResult(
 	args?: EditRenderArgs,
 ): Component {
 	const details = result.details;
+	const rawPaths = rawEditPaths(options.renderContext?.rawDetails);
 	const isError = result.isError ?? (details && "isError" in details ? details.isError : false);
 	const edits = Array.isArray(args?.edits) ? args.edits : undefined;
 	const firstEdit = edits?.[0];
@@ -1440,8 +1578,17 @@ function renderSingleFileResult(
 	// container. Errors, no-ops, creates, move-with-edits, and anything with
 	// diagnostics keep the framed block below.
 	if (!isError && !details?.diff && !details?.diagnostics && (op === "delete" || rename)) {
-		const linkPath = details && "path" in details ? details.path : undefined;
-		return renderInlineEditRow(uiTheme, { op, rename, rawPath, linkPath, pending: false });
+		const linkPath = rename
+			? (rawPaths.sourcePath ?? moveSource ?? rawPaths.path ?? detailPath)
+			: (rawPaths.path ?? detailPath);
+		return renderInlineEditRow(uiTheme, {
+			op,
+			rename,
+			rawPath,
+			linkPath,
+			renameLinkPath: rename ? (rawPaths.path ?? detailPath) : undefined,
+			pending: false,
+		});
 	}
 
 	const renderFallbackDiff = (diffText: string, diffOptions?: { filePath?: string }): string =>
@@ -1452,74 +1599,58 @@ function renderSingleFileResult(
 	const renderedDiffCache = createRenderedStringCache();
 	const statsSuffixCache = createRenderedStringCache();
 
-	return framedToolCard(uiTheme, ({ width }) => {
-		const { expanded, renderContext } = options;
-		// A finalized result is authoritative: its `details` describe exactly
-		// what happened. The shared streaming `editDiffPreview` is a call-phase
-		// artifact (in a batch it reflects only the first file), so consulting it
-		// for an empty-diff delete/move/no-op result mislabels the card. Fall
-		// back to the preview only when no details exist yet.
-		const editDiffPreview = details ? undefined : renderContext?.editDiffPreview;
-		const renderDiffFn = renderContext?.renderDiff ?? renderFallbackDiff;
+	return framedToolCard(
+		uiTheme,
+		({ width }) => {
+			const { expanded, renderContext } = options;
+			// A finalized result is authoritative: its `details` describe exactly
+			// what happened. The shared streaming `editDiffPreview` is a call-phase
+			// artifact (in a batch it reflects only the first file), so consulting it
+			// for an empty-diff delete/move/no-op result mislabels the card. Fall
+			// back to the preview only when no details exist yet, or when they only
+			// class a failure.
+			const editDiffPreview = details && !("errorKind" in details) ? undefined : renderContext?.editDiffPreview;
+			const renderDiffFn = renderContext?.renderDiff ?? renderFallbackDiff;
 
-		if (diffSectionRenderDiffFn !== renderDiffFn) {
-			diffSectionRenderDiffFn = renderDiffFn;
-			invalidateRenderedStringCache(diffSectionCache);
-			invalidateRenderedStringCache(renderedDiffCache);
-		}
-		const firstChangedLine =
-			(editDiffPreview && "firstChangedLine" in editDiffPreview ? editDiffPreview.firstChangedLine : undefined) ||
-			(details && !isError ? details.firstChangedLine : undefined);
-		const linkPath = details && "path" in details ? details.path : undefined;
-
-		// Change stats ride inline on the header bar next to the path.
-		const previewDiff = editDiffPreview && !("error" in editDiffPreview) ? editDiffPreview.diff : undefined;
-		const headerDiff = isError ? undefined : details?.diff || previewDiff;
-		const statsSuffix = headerDiff
-			? cachedRenderedString(statsSuffixCache, uiTheme, false, "", headerDiff, () =>
-					formatDiffStatsSuffix(headerDiff, uiTheme),
-				)
-			: "";
-		const header = renderEditHeader(width, uiTheme, {
-			icon: isError ? "error" : "success",
-			iconOverride: !isError && !options.isPartial ? uiTheme.styledSymbol("tool.edit", "accent") : undefined,
-			op,
-			rawPath,
-			rename,
-			firstChangedLine,
-			linkPath,
-			statsSuffix,
-		});
-		const innerWidth = Math.max(1, width - 2);
-
-		let body = "";
-		if (isError) {
-			if (errorText) body = uiTheme.fg("error", replaceTabs(errorText));
-		} else if (details?.diff) {
-			body = renderDiffSection(
-				details.diff,
-				rawPath,
-				expanded,
-				innerWidth,
-				uiTheme,
-				renderDiffFn,
-				renderedDiffCache,
-				diffSectionCache,
-			);
-		} else if (details) {
-			// Authoritative result with no textual diff: a delete, a move-only
-			// rename, or a genuine no-op. The header already names the op
-			// (Delete / `src → dst`); only a true no-op needs an explanatory
-			// body so an empty card isn't mistaken for a stalled edit.
-			if (op !== "delete" && op !== "create" && !rename) {
-				const noChangePath = linkPath ? shortenPath(linkPath) : rawPath ? shortenPath(rawPath) : "";
-				body = uiTheme.fg("dim", `No changes were made${noChangePath ? ` to ${noChangePath}` : ""}.`);
+			if (diffSectionRenderDiffFn !== renderDiffFn) {
+				diffSectionRenderDiffFn = renderDiffFn;
+				invalidateRenderedStringCache(diffSectionCache);
+				invalidateRenderedStringCache(renderedDiffCache);
 			}
-		} else if (editDiffPreview) {
-			if ("error" in editDiffPreview) body = uiTheme.fg("error", replaceTabs(editDiffPreview.error));
-			else if (editDiffPreview.diff)
+			const firstChangedLine =
+				(editDiffPreview && "firstChangedLine" in editDiffPreview ? editDiffPreview.firstChangedLine : undefined) ||
+				(details && !isError ? details.firstChangedLine : undefined);
+			const linkPath = rename
+				? (rawPaths.sourcePath ?? moveSource ?? rawPaths.path ?? detailPath)
+				: (rawPaths.path ?? detailPath);
+
+			// Change stats ride inline on the header bar next to the path.
+			const previewDiff = editDiffPreview && !("error" in editDiffPreview) ? editDiffPreview.diff : undefined;
+			const headerDiff = isError ? undefined : details?.diff || previewDiff;
+			const statsSuffix = headerDiff
+				? cachedRenderedString(statsSuffixCache, uiTheme, false, "", headerDiff, () =>
+						formatDiffStatsSuffix(headerDiff, uiTheme),
+					)
+				: "";
+			const header = renderEditHeader(width, uiTheme, {
+				icon: isError ? "error" : "success",
+				iconOverride: !isError && !options.isPartial ? uiTheme.styledSymbol("tool.edit", "accent") : undefined,
+				op,
+				rawPath,
+				rename,
+				firstChangedLine,
+				linkPath,
+				renameLinkPath: rename ? (rawPaths.path ?? detailPath) : undefined,
+				statsSuffix,
+			});
+			const innerWidth = Math.max(1, width - 2);
+
+			let body = "";
+			if (isError) {
+				if (errorText) body = uiTheme.fg("error", replaceTabs(errorText));
+			} else if (details?.diff) {
 				body = renderDiffSection(
-					editDiffPreview.diff,
+					details.diff,
 					rawPath,
 					expanded,
 					innerWidth,
@@ -1528,27 +1659,60 @@ function renderSingleFileResult(
 					renderedDiffCache,
 					diffSectionCache,
 				);
-		}
-		if (details?.diagnostics) {
-			body += formatDiagnostics(details.diagnostics, expanded, uiTheme, (fp: string) =>
-				uiTheme.getLangIcon(getLanguageFromPath(fp)),
-			);
-		}
+			} else if (details) {
+				// Authoritative result with no textual diff: a delete, a move-only
+				// rename, or a genuine no-op. The header already names the op
+				// (Delete / `src → dst`); only a true no-op needs an explanatory
+				// body so an empty card isn't mistaken for a stalled edit.
+				if (op !== "delete" && op !== "create" && !rename) {
+					const noChangePath = detailPath
+						? shortenPath(detailPath)
+						: rawPath
+							? shortenPath(sanitizeText(rawPath))
+							: "";
+					body = uiTheme.fg("dim", `No changes were made${noChangePath ? ` to ${noChangePath}` : ""}.`);
+				}
+			} else if (editDiffPreview) {
+				if ("error" in editDiffPreview) body = uiTheme.fg("error", replaceTabs(editDiffPreview.error));
+				else if (editDiffPreview.diff)
+					body = renderDiffSection(
+						editDiffPreview.diff,
+						rawPath,
+						expanded,
+						innerWidth,
+						uiTheme,
+						renderDiffFn,
+						renderedDiffCache,
+						diffSectionCache,
+					);
+			}
+			if (details?.diagnostics) {
+				body += formatDiagnostics(details.diagnostics, expanded, uiTheme, (fp: string) =>
+					uiTheme.getLangIcon(getLanguageFromPath(fp)),
+				);
+			}
 
-		// Diff lines self-wrap with a continuation gutter; pre-wrap to the frame's
-		// inner width so renderOutputBlock's generic wrap is a no-op. Edit frames
-		// use a flush left border because code-frame gutters already provide padding.
-		const bodyLines = body.length > 0 ? body.split("\n").flatMap(line => wrapEditRendererLine(line, innerWidth)) : [];
-		while (bodyLines.length > 0 && bodyLines[0].trim() === "") bodyLines.shift();
+			// Diff lines self-wrap with a continuation gutter; pre-wrap to the frame's
+			// inner width so renderOutputBlock's generic wrap is a no-op. Edit frames
+			// use a flush left border because code-frame gutters already provide padding.
+			const bodyLines =
+				body.length > 0 ? body.split("\n").flatMap(line => wrapEditRendererLine(line, innerWidth)) : [];
+			while (bodyLines.length > 0 && bodyLines[0].trim() === "") bodyLines.shift();
 
-		return {
-			header,
-			sections: bodyLines.length > 0 ? [{ content: bodyLines }] : [],
-			phase: isError ? "error" : options.isPartial ? "partial" : "success",
-			borderColor: isError ? "error" : "borderMuted",
-			contentPaddingLeft: 0,
-		};
-	});
+			return {
+				header,
+				sections: bodyLines.length > 0 ? [{ content: bodyLines }] : [],
+				phase: isError ? "error" : options.isPartial ? "partial" : "success",
+				borderColor: isError ? "error" : "borderMuted",
+				contentPaddingLeft: 0,
+			};
+		},
+		{
+			// Only the width-keyed diff section goes; the highlighted diff and stats suffix do not depend on width, and
+			// re-highlighting every committed card on each resize replay costs seconds.
+			onReleaseRenderCaches: () => releaseRenderedStringCache(diffSectionCache),
+		},
+	);
 }
 
 function renderMultiFileResult(
@@ -1557,8 +1721,19 @@ function renderMultiFileResult(
 	options: RenderResultOptions & { renderContext?: EditRenderContext },
 	uiTheme: Theme,
 ): Component {
-	const fileComponents = perFileResults.map(fileResult =>
-		renderSingleFileResult({ content: [], details: fileResult, isError: fileResult.isError }, options, uiTheme),
+	const rawDetails = options.renderContext?.rawDetails;
+	const rawPerFile =
+		rawDetails && typeof rawDetails === "object" && "perFileResults" in rawDetails
+			? rawDetails.perFileResults
+			: undefined;
+	const fileComponents = perFileResults.map((fileResult, index) =>
+		renderSingleFileResult(
+			{ content: [], details: fileResult, isError: fileResult.isError },
+			Array.isArray(rawPerFile)
+				? { ...options, renderContext: { ...options.renderContext, rawDetails: rawPerFile[index] } }
+				: options,
+			uiTheme,
+		),
 	);
 	const remaining = Math.max(0, totalFiles - perFileResults.length);
 
@@ -1602,6 +1777,10 @@ function renderMultiFileResult(
 		invalidate() {
 			cached = undefined;
 			for (const c of fileComponents) c.invalidate?.();
+		},
+		releaseRenderCaches() {
+			cached = undefined;
+			for (const c of fileComponents) c.releaseRenderCaches?.();
 		},
 	};
 }

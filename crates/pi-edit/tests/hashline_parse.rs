@@ -32,6 +32,19 @@ fn formats_hashline_v4_rows_and_headers() {
 }
 
 #[test]
+fn numbered_empty_text_keeps_its_display_row() {
+	assert_eq!(format_numbered_lines("", 0), "0:");
+}
+
+#[test]
+fn numbered_rows_preserve_payload_and_saturate_at_u32_max() {
+	assert_eq!(
+		format_numbered_lines("a\r\n\n\u{3bb}\0\n", u32::MAX - 1),
+		"4294967294:a\r\n4294967295:\n4294967295:\u{3bb}\0\n4294967295:"
+	);
+}
+
+#[test]
 fn tokenizer_recognizes_headers_ops_payloads_and_envelope() {
 	let mut tokenizer = Tokenizer::new();
 	let tokens = tokenizer
@@ -532,6 +545,21 @@ fn parses_file_ops_and_rejects_invalid_combinations() {
 	);
 }
 
+/// A bare row shaped like an op or a tagged file header is a header that
+/// failed to parse; it used to be auto-prefixed and written into the file.
+#[test]
+fn rejects_header_shaped_bare_rows_instead_of_writing_them() {
+	for (input, row) in [
+		("PUT 2.=3:\n+a\nPUT 789*=821:\n+b", "line 3: \"PUT 789*=821:\""),
+		("PUT >2:\nnew\n  [docs/b.md#2C2B]\nmore", "line 3: \"  [docs/b.md#2C2B]\""),
+	] {
+		let error = parse_patch(input).unwrap_err().to_string();
+		assert!(error.starts_with(row), "{input:?}: {error}");
+		assert!(error.contains("prefix it with `+`"), "{input:?}: {error}");
+	}
+	assert_eq!(parse_patch("PUT >2:\nnew\nrow").unwrap().edits.len(), 2);
+}
+
 #[test]
 fn input_splits_sections_and_normalizes_tags() {
 	let patch = Patch::parse(
@@ -567,10 +595,12 @@ fn input_accepts_hash_in_tagged_paths_only() {
 		assert_eq!(patch.sections[0].file_hash.as_deref(), Some("1A2B"), "{header}");
 	}
 	// Untagged, a `#` is a malformed tag, not a file name.
-	let error = Patch::parse("[conf.yaml##hostname.home]\nPUT 1:\n+x", &options())
-		.unwrap_err()
-		.to_string();
-	assert!(error.contains("Input header must be"), "{error}");
+	for header in ["[conf.yaml##hostname.home]", "[conf.yaml##hostname]"] {
+		let error = Patch::parse(&format!("{header}\nPUT 1:\n+x"), &options())
+			.unwrap_err()
+			.to_string();
+		assert!(error.contains("Input header must be [PATH#TAG] with"), "{header}: {error}");
+	}
 }
 
 #[test]
@@ -618,7 +648,7 @@ fn input_rejects_multi_group_headers_instead_of_inventing_a_path() {
 
 #[test]
 fn input_rejects_malformed_tags_and_missing_headers() {
-	for header in ["[a.ts#1A2]", "[a.ts#1A2G]", "[a.ts#1A2B5]", "[a.ts#1A2B copied]"] {
+	for header in ["[a.ts#1A2B copied]", "[a.ts#1A2B:812]", "[a.ts#1A2B copied from read]"] {
 		assert!(
 			Patch::parse(&format!("{header}\nPUT 1:\n+x"), &options())
 				.unwrap_err()
@@ -626,6 +656,14 @@ fn input_rejects_malformed_tags_and_missing_headers() {
 				.contains("Input header must be"),
 			"{header}"
 		);
+	}
+	// A placeholder word where the tag belongs is no tag at all.
+	for header in
+		["[a.ts#1A2]", "[a.ts#1A2G]", "[a.ts#1A2B5]", "[a.ts#AUTO]", "[a.ts#????]", "[a.ts#]"]
+	{
+		let patch = Patch::parse(&format!("{header}\nPUT 1:\n+x"), &options()).unwrap();
+		assert_eq!(patch.sections[0].path, "a.ts", "{header}");
+		assert_eq!(patch.sections[0].file_hash, None, "{header}");
 	}
 	let error = Patch::parse("CUT 38.=40", &options())
 		.unwrap_err()
@@ -670,9 +708,6 @@ fn section_reports_anchor_scope_and_sorted_lines() {
 	let section = &patch.sections[0];
 	assert!(section.has_anchor_scoped_edit().unwrap());
 	assert_eq!(section.collect_anchor_lines().unwrap(), [2, 5, 6]);
-	let rebased = section.with_path("b.ts");
-	assert_eq!(rebased.path, "b.ts");
-	assert_eq!(rebased.edits().unwrap(), section.edits().unwrap());
 }
 
 #[test]
@@ -710,6 +745,29 @@ fn prefix_helpers_leave_mixed_content_unchanged() {
 	assert_eq!(strip_new_line_prefixes(&lines), lines);
 }
 
+fn rows(text: &str) -> Vec<String> {
+	text.split('\n').map(str::to_owned).collect()
+}
+
+#[test]
+fn write_prefix_strip_keeps_numbers_that_do_not_count_up_by_one() {
+	for text in [
+		"100000000: 30 00 00 54 bc.eq 0x100000004\n100000004: c0 03 5f d6 ret\n",
+		"00:00 welcome back\n00:02 to the series\n00:03 today we\n",
+		"20:56:07 read a\n20:56:07 read b\n",
+	] {
+		assert_eq!(strip_hashline_prefixes(&rows(text)), rows(text), "{text:?}");
+	}
+}
+
+#[test]
+fn write_prefix_strip_still_removes_read_and_search_numbering() {
+	let read = "[a.ts#1A2B]\n1:one\n2:two\n\n…\n\n9:nine\n10:ten\n";
+	assert_eq!(strip_hashline_prefixes(&rows(read)), ["one", "two", "", "", "nine", "ten", ""]);
+	let search = "[a.ts#1A2B]\n 4:ctx\n*5:hit\n...\n*9:hit\n[b.ts#3C4D]\n*2:hit\n";
+	assert_eq!(strip_hashline_prefixes(&rows(search)), ["ctx", "hit", "hit", "hit", ""]);
+}
+
 #[test]
 fn mismatch_messages_distinguish_stale_and_unrecognized_hashes() {
 	let stale = MismatchDetails {
@@ -727,7 +785,7 @@ fn mismatch_messages_distinguish_stale_and_unrecognized_hashes() {
 	let unknown = MismatchDetails { hash_recognized: false, ..stale };
 	let message = format_mismatch_message(&unknown);
 	assert!(message.contains("hash #1A2B is not from this session"));
-	assert!(message.contains("never invent the tag"));
+	assert!(message.contains("#3C4D"));
 	// When the unrecognized tag was actually issued earlier in this session
 	// for a different path, the rejection names that path so a relative
 	// worktree lane doesn't follow a wrong-tree suggestion.
@@ -745,7 +803,24 @@ fn mismatch_messages_distinguish_stale_and_unrecognized_hashes() {
 	assert!(
 		message.contains("Hash #1A2B was issued in this session for /build/x/wt/crates/a/mcp.rs.")
 	);
-	assert!(message.contains("never invent the tag"));
+	assert!(message.contains("#3C4D"));
+}
+
+#[test]
+fn unknown_tag_rejection_offers_resend_only_for_shown_rows_of_this_file() {
+	let details = |anchors: Vec<u32>, origins: Vec<String>| MismatchDetails {
+		path:               Some("a.ts".into()),
+		expected_file_hash: "7E21".into(),
+		actual_file_hash:   "3C4D".into(),
+		file_lines:         vec!["one".into(), "two".into()],
+		anchor_lines:       anchors,
+		hash_recognized:    false,
+		tag_origin_paths:   origins,
+	};
+	let offers_resend = |message: &str| message.contains("resend the edit under #3C4D");
+	assert!(offers_resend(&format_mismatch_message(&details(vec![1], Vec::new()))));
+	assert!(!offers_resend(&format_mismatch_message(&details(Vec::new(), Vec::new()))));
+	assert!(!offers_resend(&format_mismatch_message(&details(vec![1], vec!["/w/b.ts".into()]))));
 }
 
 #[test]

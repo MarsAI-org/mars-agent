@@ -8,13 +8,13 @@ import { SessionManager } from "../../src/session/session-manager";
 import { createTools, type ToolSession } from "../../src/tools";
 import { TempDir } from "@marsai-org/utils";
 
-import { cfgAstGrepEnabled, cfgToolsXdev } from "@marsai-org/coding-agent/tools/settings";
+import { cfgAstGrepEnabled, cfgToolsCommands } from "@marsai-org/coding-agent/tools/settings";
 import { cfgCompactionExperimentalContextManagement } from "@marsai-org/coding-agent/session/context-settings";
 
 function createSession(enabled: boolean, restricted = false): ToolSession {
 	const settings = Settings.isolated();
 	cfgCompactionExperimentalContextManagement.override(settings, enabled);
-	cfgToolsXdev.override(settings, false);
+	cfgToolsCommands.override(settings, false);
 	cfgAstGrepEnabled.override(settings, false);
 	const sessionManager = SessionManager.inMemory();
 	return {
@@ -58,7 +58,7 @@ describe("experimental context tool registration", () => {
 		expect(tools.map(tool => tool.name)).not.toContain("new_context");
 	});
 	test("SDK preserves the recovery-capable notes pair in an explicit runtime tool set", async () => {
-		using tempDir = TempDir.createSync("@mars-context-tools-sdk-");
+		using tempDir = TempDir.createSync("@omp-context-tools-sdk-");
 		const authStorage = await AuthStorage.create(tempDir.join("auth.db"));
 		const fetchSpy = vi
 			.spyOn(globalThis, "fetch")

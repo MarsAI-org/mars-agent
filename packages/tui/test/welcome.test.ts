@@ -1,7 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
-import * as os from "node:os";
-import * as path from "node:path";
-import { pickWeightedTip, renderWelcomeTelemetry, WelcomeComponent } from "@marsai-org/tui/prompt/welcome";
+import { pickWeightedTip, WelcomeComponent } from "@marsai-org/tui/prompt/welcome";
 import { initTheme, theme } from "@marsai-org/tui/theme";
 import { visibleWidth } from "@marsai-org/tui";
 
@@ -31,6 +29,15 @@ describe("WelcomeComponent", () => {
 				},
 			],
 		});
+	});
+
+	it("natively follows the version with the update status", () => {
+		const welcome = new WelcomeComponent("1.0.0");
+		welcome.setVersionUpdate({ phase: "updating", version: "1.1.0", fraction: 0.426 });
+		const version = JSON.stringify(welcome.describe({} as never));
+		expect(version).toContain('"t":"v1.0.0"');
+		expect(version).toContain('"t":" → v1.1.0"');
+		expect(version).toContain('"t":" 42%"');
 	});
 
 	it("selects standard tip when preset is not unicode", () => {
@@ -125,67 +132,20 @@ describe("WelcomeComponent", () => {
 		expect(narrow).not.toContain("v1.0.0");
 	});
 
-	it("renders Mars editorial telemetry and quick commands responsively across wide and narrow terminals", () => {
-		const homeWorkspace = path.join(os.homedir(), "work\tspace", "mars-project");
-		const welcome = new WelcomeComponent("2.1.0", {
-			model: "claude-sonnet-4-5",
-			provider: "anthropic",
-			workspace: homeWorkspace,
-			lspCount: 3,
-			mcpCount: 2,
-			toolCount: 34,
-			quickCommands: true,
-		});
+	it("trails the version with update progress, narrowing it before dropping it, without moving the lockup", () => {
+		const rows = (columns: number, update: boolean) => {
+			const welcome = new WelcomeComponent("1.0.0");
+			if (update) welcome.setVersionUpdate({ phase: "updating", version: "1.1.0", fraction: 0.5 });
+			return welcome.render(columns).map(row => Bun.stripANSI(row));
+		};
+		const versionRow = (columns: number) => rows(columns, true).find(row => row.includes("v1.0.0")) ?? "";
 
-		const wideRows = welcome.render(100);
-		const widePlain = wideRows.map(row => Bun.stripANSI(row)).join("\n");
-		expect(widePlain).toContain("claude-sonnet-4-5 (anthropic)");
-		expect(widePlain).toContain("~/work   space/mars-project");
-		expect(widePlain).not.toContain("\t");
-		expect(widePlain).toContain("3 LSP");
-		expect(widePlain).toContain("2 MCP");
-		expect(widePlain).toContain("34 tools");
-		expect(widePlain).toContain("/plan architect");
-		expect(widePlain).toContain("/review audit");
-		expect(widePlain).toContain("/fast speed");
-		expect(widePlain).toContain("? shortcuts");
-		for (const row of wideRows) {
-			expect(visibleWidth(row)).toBeLessThanOrEqual(100);
-		}
-
-		// Narrow width stacks telemetry and falls back to compact command pills without overflowing.
-		for (const narrowCols of [44, 30, 20]) {
-			const narrowLines = renderWelcomeTelemetry(welcome.telemetry!, narrowCols);
-			for (const line of narrowLines) {
-				expect(line).not.toContain("\t");
-				expect(visibleWidth(line)).toBeLessThanOrEqual(narrowCols);
-			}
-		}
-
-		// Native card includes telemetry and quick-command nodes when telemetry is configured.
-		const nativeCard = welcome.describe({} as never);
-		expect(
-			nativeCard.c?.some(child => typeof child === "object" && "key" in child && child.key === "telemetry"),
-		).toBe(true);
-		expect(nativeCard.c?.some(child => typeof child === "object" && "key" in child && child.key === "commands")).toBe(
-			true,
-		);
-	});
-
-	it("supports compact layout density to reduce vertical height on dense terminals", () => {
-		const comfortable = new WelcomeComponent("2.1.0", {
-			model: "claude-sonnet-4-5",
-			quickCommands: true,
-			density: "comfortable",
-		});
-		const compact = new WelcomeComponent("2.1.0", {
-			model: "claude-sonnet-4-5",
-			quickCommands: true,
-			density: "compact",
-		});
-		const comfortableRows = comfortable.render(100);
-		const compactRows = compact.render(100);
-		expect(compactRows.length).toBeLessThan(comfortableRows.length);
-		expect(Bun.stripANSI(compactRows.join("\n"))).toContain("claude-sonnet-4-5");
+		// The lockup centers as if no indicator were there.
+		expect(rows(80, true).slice(0, 4)).toEqual(rows(80, false).slice(0, 4));
+		expect(versionRow(80)).toMatch(/v1\.0\.0 → v1\.1\.0 \S+ 50%$/);
+		// Too narrow for the bar: the percent alone; narrower still: the bare version.
+		expect(versionRow(56).trimStart()).toBe("▀████████▀     v1.0.0 → v1.1.0 50%");
+		expect(versionRow(38)).not.toContain("→");
+		for (const columns of [80, 56, 38]) expect(visibleWidth(versionRow(columns))).toBeLessThan(columns);
 	});
 });

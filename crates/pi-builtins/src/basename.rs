@@ -5,11 +5,10 @@
 
 use std::{ffi::OsString, io::Write, path::PathBuf};
 
-use brush_core::{ShellExtensions, builtins::Registration};
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::ValueParser};
 use uucore::{display::Quotable, line_ending::LineEnding};
 
-use crate::host::{Host, Utility, format_usage, matches_parser, os_bytes, util};
+use crate::host::{Host, Utility, format_usage, matches_parser, os_bytes};
 
 mod options {
 	pub static MULTIPLE: &str = "multiple";
@@ -27,6 +26,9 @@ matches_parser!(Basename, app);
 
 impl Utility for Basename {
 	const NAME: &'static str = "basename";
+	// Every GNU option is implemented here; the host's `basename` (BSD on macOS)
+	// would only print its own usage error for an unknown one.
+	const DEFERS_TO_PATH: bool = false;
 
 	fn run(self, host: &mut Host) -> i32 {
 		let line_ending = LineEnding::from_zero_flag(self.matches.get_flag(options::ZERO));
@@ -145,11 +147,6 @@ fn app() -> Command {
 				.action(ArgAction::SetTrue)
 				.overrides_with(options::ZERO),
 		)
-}
-
-/// Creates the `basename` builtin registration.
-pub(crate) fn basename_builtin<SE: ShellExtensions>() -> Registration<SE> {
-	util::<Basename, SE>()
 }
 
 #[cfg(test)]

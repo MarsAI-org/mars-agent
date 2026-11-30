@@ -1,7 +1,4 @@
-import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
-import * as os from "node:os";
-import * as path from "node:path";
 import { isEnoent, logger, ptree } from "@marsai-org/utils";
 import { NON_INTERACTIVE_ENV } from "../exec/non-interactive-env";
 import { encodeMessageFrame, MessageFramer, MessageFramingError } from "../jsonrpc/message-framing";
@@ -48,6 +45,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const WRITE_MESSAGE_TIMEOUT_MS = 30_000;
 /** Default wait for socket-mode adapters to become reachable. */
 const SOCKET_READY_TIMEOUT_MS = 10_000;
+/** How long a cleanly ended transport waits for the adapter's exit, to report its stderr. */
+const READER_EXIT_GRACE_MS = 200;
 
 function toErrorMessage(value: unknown): string {
 	if (value instanceof Error) return value.message;
@@ -250,12 +249,7 @@ export class DapClient {
 		env: Record<string, string | undefined>;
 		timeoutMs: number;
 	}): Promise<DapClient> {
-		// `os.tmpdir()` rather than a literal `/tmp`: these adapters run wherever the
-		// host puts temp files (and the path only has to stay inside the ~104-byte
-		// `sun_path` budget, so no per-run directory). The name is unguessable, not
-		// `Math.random()`-derived, so another local user cannot pre-create the path
-		// and win the bind race.
-		const socketPath = path.join(os.tmpdir(), `dap-${adapter.name}-${randomUUID()}.sock`);
+		const socketPath = `/tmp/dap-${adapter.name}-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`;
 		const proc = ptree.spawn([adapter.resolvedCommand, ...adapter.args, `--listen=unix:${socketPath}`], {
 			cwd,
 			stdin: "pipe",
@@ -668,6 +662,11 @@ export class DapClient {
 		} finally {
 			reader.releaseLock();
 			this.#isReading = false;
+		}
+		// A clean stream end usually means the adapter is exiting: give its exit a
+		// moment to land so callers see its exit code and stderr, not a bare close.
+		if (!closeError) {
+			await Promise.race([this.proc.exited.catch(() => {}), Bun.sleep(READER_EXIT_GRACE_MS)]);
 		}
 		// The transport is gone once the reader loop exits — on a thrown error
 		// or a clean stream end (a socket the peer dropped after we wrote, e.g.

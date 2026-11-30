@@ -1,3 +1,4 @@
+import * as fs from "node:fs/promises";
 import { clearSubmittedText } from "./helpers/draft";
 import { Spacer } from "@marsai-org/tui";
 import { APP_NAME, formatAge } from "@marsai-org/utils";
@@ -12,7 +13,7 @@ import { theme } from "@marsai-org/tui/theme";
 import type { InteractiveModeContext } from "../modes/types";
 import { sanitizeDisplayLine } from "@marsai-org/tui/overlays/extensions/display-text";
 import { extractLastCodeBlock, extractLastCommand, extractLastLink } from "@marsai-org/tui/overlays/copy-targets";
-import { restartBrowserForModeChange } from "../tools/browser";
+import { applyBrowserModeChange } from "../tools/browser";
 import { shortenPath, TRUNCATE_LENGTHS, truncateToWidth } from "@marsai-org/tui/render/render-utils";
 import { openPath } from "../utils/open";
 import { copyToClipboard } from "../utils/clipboard";
@@ -232,18 +233,25 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 		icon: "clipboard",
 		description: "Copy session transcript to clipboard (and write LLM request JSON to tmp)",
 		acpDescription: "Return full transcript as plain text, with LLM request JSON path",
-		acpInputHint: "[all]",
+		acpInputHint: "[all|anon]",
 		subcommands: [
 			{
 				name: "all",
 				description: "Write a zip with the main transcript, LLM request JSON, and one file per subagent",
 			},
+			{
+				name: "anon",
+				description: "Write a zip of anonymized session JSONL (contents redacted, metadata kept) plus subagents",
+			},
 		],
 		allowArgs: true,
 		handle: async (command, runtime) => {
 			const { verb } = parseSubcommand(command.args);
-			if (verb === "all") {
-				const archive = await runtime.session.dumpSessionArchiveToTmpDir();
+			if (verb === "all" || verb === "anon") {
+				const archive =
+					verb === "all"
+						? await runtime.session.dumpSessionArchiveToTmpDir()
+						: await runtime.session.dumpAnonymizedArchiveToTmpDir();
 				if (!archive) {
 					await runtime.output("No messages to dump yet.");
 					return commandConsumed();
@@ -251,7 +259,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				await runtime.output(formatDumpArchiveReport(archive).join("\n"));
 				return commandConsumed();
 			}
-			if (verb) return usage("Usage: /dump [all]", runtime);
+			if (verb) return usage("Usage: /dump [all|anon]", runtime);
 			const text = runtime.session.formatSessionAsText();
 			if (!text) {
 				await runtime.output("No messages to dump yet.");
@@ -276,7 +284,8 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 		handleTui: async (command, runtime) => {
 			const { verb } = parseSubcommand(command.args);
 			if (verb === "all") await runtime.ctx.handleDumpAllCommand();
-			else if (verb) runtime.ctx.showStatus("Usage: /dump [all]");
+			else if (verb === "anon") await runtime.ctx.handleDumpAnonCommand();
+			else if (verb) runtime.ctx.showStatus("Usage: /dump [all|anon]");
 			else await runtime.ctx.handleDumpCommand();
 			clearSubmittedText(runtime);
 		},
@@ -314,7 +323,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 		inlineHint: "[start|view|list|stop|status] [relayUrl]",
 		subcommands: [
 			{ name: "view", description: "Share a read-only link (guests can watch, not prompt)" },
-			{ name: "list", description: "List active local Collab hosts (no links; use `mars collab link`)" },
+			{ name: "list", description: "List active local Collab hosts (no links; use `omp collab link`)" },
 			{ name: "status", description: "Show link + participants" },
 			{ name: "stop", description: "Stop sharing" },
 		],
@@ -358,8 +367,8 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				return;
 			}
 			if (verb === "list") {
-				// Same registry as `mars collab list`: metadata only, never a link. A
-				// link is a deliberate per-host act (`mars collab link <id> [--view]`),
+				// Same registry as `omp collab list`: metadata only, never a link. A
+				// link is a deliberate per-host act (`omp collab link <id> [--view]`),
 				// so a listing can be shown or logged without granting anything.
 				if (rest.trim()) {
 					ctx.showError(`Usage: /collab list — for links or JSON use \`${APP_NAME} collab link|list\``);
@@ -519,12 +528,12 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 			else return usage("Usage: /browser [headless|visible]", runtime);
 			cfgBrowserHeadless.set(runtime.settings, next);
 			try {
-				await restartBrowserForModeChange();
+				await applyBrowserModeChange(next);
 			} catch (err) {
-				// Setting was already mutated; surface the restart failure so the
+				// Setting was already mutated; surface the failure so the
 				// user knows the browser is in an inconsistent state.
 				await runtime.output(
-					`Browser mode set to ${next ? "headless" : "visible"}, but restart failed: ${errorMessage(err)}`,
+					`Browser mode set to ${next ? "headless" : "visible"}, but applying it failed: ${errorMessage(err)}`,
 				);
 				return commandConsumed();
 			}
@@ -553,9 +562,9 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 			}
 			cfgBrowserHeadless.set(settings, next);
 			try {
-				await restartBrowserForModeChange();
+				await applyBrowserModeChange(next);
 			} catch (error) {
-				runtime.ctx.showWarning(`Failed to restart browser: ${errorMessage(error)}`);
+				runtime.ctx.showWarning(`Failed to apply the browser mode: ${errorMessage(error)}`);
 				clearSubmittedText(runtime);
 				return;
 			}
@@ -576,7 +585,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				return;
 			}
 			if (arg === "code") {
-				const block = extractLastCodeBlock(runtime.ctx.session.messages);
+				const block = extractLastCodeBlock(runtime.ctx.viewSession.messages);
 				if (!block) {
 					runtime.ctx.showStatus("No code block to copy.");
 					clearSubmittedText(runtime);
@@ -588,7 +597,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				return;
 			}
 			if (arg === "cmd" || arg === "command") {
-				const lastCommand = extractLastCommand(runtime.ctx.session.messages);
+				const lastCommand = extractLastCommand(runtime.ctx.viewSession.messages);
 				if (!lastCommand) {
 					runtime.ctx.showStatus("No command to copy.");
 					clearSubmittedText(runtime);
@@ -600,7 +609,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				return;
 			}
 			if (arg === "link" || arg === "url") {
-				const link = extractLastLink(runtime.ctx.session.messages);
+				const link = extractLastLink(runtime.ctx.viewSession.messages);
 				if (!link) {
 					runtime.ctx.showStatus("No link to copy.");
 					clearSubmittedText(runtime);
@@ -611,7 +620,16 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				clearSubmittedText(runtime);
 				return;
 			}
-			runtime.ctx.showStatus("Usage: /copy [code|cmd|link]");
+			if (arg === "local") {
+				// Created first, so the copied path is one to cd into or drop files in.
+				const localRoot = runtime.ctx.session.localRoot;
+				await fs.mkdir(localRoot, { recursive: true });
+				await copyToClipboard(localRoot);
+				runtime.ctx.showStatus(`Copied ${shortenPath(localRoot)} to clipboard`);
+				clearSubmittedText(runtime);
+				return;
+			}
+			runtime.ctx.showStatus("Usage: /copy [code|cmd|link|local]");
 			clearSubmittedText(runtime);
 		},
 	},

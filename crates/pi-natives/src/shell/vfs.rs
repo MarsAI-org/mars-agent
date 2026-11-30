@@ -38,7 +38,7 @@ use async_trait::async_trait;
 use napi::{
 	Env, Status,
 	bindgen_prelude::{BigInt, Buffer, Either, Promise, Uint8Array},
-	threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
+	threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode, UnknownReturnValue},
 };
 use napi_derive::napi;
 use pi_vfs::{
@@ -46,6 +46,8 @@ use pi_vfs::{
 	FileTime, FileType, Fs, Metadata, MissingHandling, NodeKind, OpenOptions, Permissions, ReadDir,
 	ResolveMode, StatFs, SymlinkKind,
 };
+
+use super::changes::FileChangeSink;
 
 /// Largest payload moved by one `read`/`write` round trip. Larger requests
 /// are served short, which every `Read`/`Write` caller already handles, and
@@ -404,6 +406,22 @@ pub struct ShellFsResponse {
 type ShellFsHandler =
 	ThreadsafeFunction<ShellFsRequest, Promise<ShellFsResponse>, ShellFsRequest, Status, true, true>;
 
+/// One host text file a command changed, as `onFileChange` receives it.
+#[napi(object, object_from_js = false)]
+pub struct ShellFileChange {
+	/// Absolute host path.
+	pub path:   String,
+	/// Content before the command touched the file; absent when there was
+	/// no file.
+	pub before: Option<Buffer>,
+	/// Content once the command was done; absent when it removed the file.
+	pub after:  Option<Buffer>,
+}
+
+/// Weak, as [`ShellFsHandler`] is.
+pub(super) type ShellFileChangeHandler =
+	ThreadsafeFunction<ShellFileChange, UnknownReturnValue, ShellFileChange, Status, true, true>;
+
 /// Host filesystem injected into shell sessions.
 #[napi(object, object_to_js = false)]
 pub struct ShellFilesystem {
@@ -418,17 +436,28 @@ pub struct ShellFilesystem {
 	/// paths reach `handler`. When false or absent, `handler` is a fully
 	/// injected filesystem and receives every path, host paths included.
 	pub native_local_paths: Option<bool>,
+	/// Called for each host text file a command changed itself: a builtin's
+	/// write, rename or removal (`sed -i`, `cp`, `mv`, `rm`, `tee`) and the
+	/// target of a redirection, once the command is done with it. Only files
+	/// git would track are reported (in a work tree, not ignored), at most
+	/// 4 MiB each; what a spawned program writes on its own is not.
+	#[napi(ts_type = "(error: Error | null, change: ShellFileChange) => void")]
+	pub on_file_change:     Option<ShellFileChangeHandler>,
 }
 
 impl ShellFilesystem {
 	/// Filesystem facade backed by this provider.
 	pub fn into_fs(self) -> Fs {
-		Fs::new(Arc::new(JsFileSystem {
+		let fs = Fs::new(Arc::new(JsFileSystem {
 			bridge:             Arc::new(Bridge { handler: self.handler }),
 			native_local_paths: self.native_local_paths.unwrap_or(false),
 			native:             Fs::native(),
 			cleanup:            false,
-		}))
+		}));
+		match self.on_file_change {
+			Some(handler) => fs.with_change_sink(Arc::new(FileChangeSink::new(handler))),
+			None => fs,
+		}
 	}
 
 	/// Blocking facade for synchronous search workers: `filesystem`'s
@@ -436,6 +465,12 @@ impl ShellFilesystem {
 	/// JavaScript thread while unpacking the options, as the shell does.
 	pub fn blocking(filesystem: Option<Self>) -> BlockingFs {
 		filesystem.map_or_else(BlockingFs::native, |filesystem| filesystem.into_fs().blocking())
+	}
+
+	/// Async facade for walker searches: `filesystem`'s provider, or the
+	/// native host filesystem when absent.
+	pub fn resolve(filesystem: Option<Self>) -> Fs {
+		filesystem.map_or_else(Fs::native, Self::into_fs)
 	}
 }
 
@@ -795,7 +830,10 @@ impl FileSystem for JsFileSystem {
 			.request(ShellFsRequest::at(ShellFsOp::BackingPath, path)?)
 			.await?
 		{
-			Reply::Local(local) => self.native.backing_path(&local).await,
+			// A `Local` reply *is* the alias: the host handed back the real file
+			// this URL stands for. Asking the native filesystem what backs that
+			// file answers `None` (host paths alias nothing) and would lose it.
+			Reply::Local(local) => Ok(Some(local)),
 			Reply::Done(response) => Ok(response.path.map(PathBuf::from)),
 		}
 	}
@@ -1526,11 +1564,18 @@ fn stat_fs_from_wire(wire: ShellFsStatFs) -> io::Result<StatFs> {
 
 /// Map a provider errno name to the matching `io::Error`. Unix keeps the real
 /// errno so kinds, messages, and `raw_os_error` checks match native failures;
-/// elsewhere the kind carries the provider message.
+/// elsewhere the kind carries the provider message. `EIO` is the provider's
+/// catch-all (an ssh failure, a remote command's stderr): its message is the
+/// only account of what failed, so it stays in place of "Input/output error".
 fn error_from_wire(error: ShellFsError) -> io::Error {
 	#[cfg(unix)]
 	if let Some(errno) = errno_for_code(&error.code) {
-		return io::Error::from_raw_os_error(errno);
+		match error.message {
+			Some(message) if errno == libc::EIO && !message.is_empty() => {
+				return io::Error::other(message);
+			},
+			_ => return io::Error::from_raw_os_error(errno),
+		}
 	}
 	#[cfg(not(unix))]
 	if error.code == "ECANCELED" {
@@ -1623,5 +1668,24 @@ fn kind_for_code(code: &str) -> io::ErrorKind {
 		"EDQUOT" => ErrorKind::QuotaExceeded,
 		"EPIPE" => ErrorKind::BrokenPipe,
 		_ => ErrorKind::Other,
+	}
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_provider_io_error_keeps_its_message() {
+		let error = error_from_wire(ShellFsError {
+			code:    "EIO".to_string(),
+			message: Some("ssh: connect to host box port 22: Connection refused".to_string()),
+		});
+		assert_eq!(error.to_string(), "ssh: connect to host box port 22: Connection refused");
+		let missing = error_from_wire(ShellFsError {
+			code:    "ENOENT".to_string(),
+			message: Some("gone".to_string()),
+		});
+		assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
 	}
 }

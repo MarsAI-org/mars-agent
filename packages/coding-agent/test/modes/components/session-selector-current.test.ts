@@ -1,13 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { getKeybindings, setKeybindings } from "@marsai-org/tui";
+import { KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import { SessionSelectorComponent } from "@marsai-org/tui/overlays/session-selector";
 import { initTheme, theme } from "@marsai-org/tui/theme";
 import type { SessionInfo } from "@marsai-org/coding-agent/session/session-listing";
 
+const previousKeybindings = getKeybindings();
+
 beforeAll(async () => {
 	await initTheme();
+	// The app installs its keymap before any picker opens; `getKeybindings()` alone knows only `tui.*` actions.
+	setKeybindings(KeybindingsManager.inMemory());
 });
 
 afterAll(async () => {
+	setKeybindings(previousKeybindings);
 	await initTheme();
 });
 
@@ -174,7 +181,7 @@ describe("SessionSelectorComponent current session marker", () => {
 			{
 				getTerminalRows: () => 100,
 				currentSessionPath: () => currentPath,
-				allSessions: [alpha, live, other],
+				allSessions: { sessions: [alpha, live, other] },
 				onDelete: async () => {
 					currentPath = "/work/fresh.jsonl";
 					return true;

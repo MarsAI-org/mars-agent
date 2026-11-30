@@ -13,7 +13,11 @@ import { CURRENT_SESSION_VERSION } from "@marsai-org/coding-agent/session/sessio
 import { createSubagentSettings } from "@marsai-org/coding-agent/task/executor";
 
 import { cfgAdvisorEnabled } from "@marsai-org/coding-agent/advisor/settings";
-import { cfgTaskAgentAdvisor, cfgTaskAgentPrewalk } from "@marsai-org/coding-agent/task/settings";
+import {
+	cfgTaskAgentAdvisor,
+	cfgTaskAgentPrewalk,
+	cfgTaskAgentPrewalkAuto,
+} from "@marsai-org/coding-agent/task/settings";
 
 describe("per-agent settings migrations", () => {
 	let agentDir = "";
@@ -22,7 +26,7 @@ describe("per-agent settings migrations", () => {
 	});
 
 	const load = async (configYml: string): Promise<Settings> => {
-		agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mars-advisor-migration-"));
+		agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-advisor-migration-"));
 		fs.writeFileSync(path.join(agentDir, "config.yml"), configYml);
 		return await Settings.loadReadOnly({ agentDir, cwd: agentDir });
 	};
@@ -49,11 +53,12 @@ describe("per-agent settings migrations", () => {
 		expect(cfgTaskAgentAdvisor.get(settings)).toEqual({ task: "off" });
 	});
 
-	it("normalizes boolean per-agent prewalk and advisor overrides", async () => {
+	it("normalizes boolean per-agent prewalk, prewalk-auto and advisor overrides", async () => {
 		const settings = await load(
-			"task:\n  agentPrewalk:\n    reviewer: true\n    task: false\n  agentAdvisor:\n    reviewer: false\n    task: true\n",
+			"task:\n  agentPrewalk:\n    reviewer: true\n    task: false\n  agentPrewalkAuto:\n    reviewer: true\n    task: false\n  agentAdvisor:\n    reviewer: false\n    task: true\n",
 		);
 		expect(cfgTaskAgentPrewalk.get(settings)).toEqual({ reviewer: "on", task: "off" });
+		expect(cfgTaskAgentPrewalkAuto.get(settings)).toEqual({ reviewer: "on", task: "off" });
 		expect(cfgTaskAgentAdvisor.get(settings)).toEqual({ reviewer: "off", task: "on" });
 	});
 });
@@ -109,7 +114,7 @@ function sessionFixtureJsonl(id: string): string {
 
 describe("subagent advisor transcript discovery", () => {
 	it("registers nested per-subagent __advisor.jsonl transcripts under their owning subagent", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mars-subagent-advisor-"));
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-subagent-advisor-"));
 		try {
 			// Main session advisor: <session>/__advisor.jsonl. Subagent advisor:
 			// one level deeper, <session>/<SubId>/__advisor.jsonl — the recorder

@@ -74,7 +74,7 @@ function renderMockEditor(width: number): string[] {
 function renderMockSurfaceRow(width: number): string {
 	const userPill = theme.bg(
 		"userMessageBg",
-		` ${theme.fg("accent", theme.symbol("user.prompt"))} ${theme.fgOnBg("userMessageText", "userMessageBg", "user prompt")} `,
+		` ${theme.fg("accent", ">")} ${theme.fgOnBg("userMessageText", "userMessageBg", "user prompt")} `,
 	);
 	const toolPill = theme.bg(
 		"toolSuccessBg",
@@ -446,6 +446,8 @@ class ThemeSceneController implements SetupSceneController {
 export const themeSetupScene: SetupScene = {
 	id: "theme",
 	title: "Pick a theme",
+	step: "Theme",
 	minVersion: 1,
+	ansiOnly: true,
 	mount: host => new ThemeSceneController(host),
 };

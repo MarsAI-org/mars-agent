@@ -3,7 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { AuthStorage, SqliteAuthCredentialStore } from "@marsai-org/ai";
-import { AuthBrokerClient, type AuthBrokerServerHandle, startAuthBroker } from "@marsai-org/ai/auth-broker";
+import { type AuthBrokerServerHandle, startAuthBroker } from "@marsai-org/ai/auth-broker";
+import * as compatAuth from "@marsai-org/catalog/compat/auth";
 import { runAuthBrokerCommand } from "@marsai-org/coding-agent/cli/auth-broker-cli";
 import { getAgentDbPath, removeWithRetries, setAgentDir } from "@marsai-org/utils";
 
@@ -27,7 +28,7 @@ async function runMigrateCapturingStdout(): Promise<string> {
 	return captured;
 }
 
-describe("auth-broker migrate (org-only dedupe)", () => {
+describe("auth-broker migrate", () => {
 	let agentDir = "";
 	let brokerAgentDir = "";
 	let brokerStore: SqliteAuthCredentialStore | undefined;
@@ -39,8 +40,8 @@ describe("auth-broker migrate (org-only dedupe)", () => {
 	beforeEach(async () => {
 		savedEnv.MARS_AUTH_BROKER_URL = process.env.MARS_AUTH_BROKER_URL;
 		savedEnv.MARS_AUTH_BROKER_TOKEN = process.env.MARS_AUTH_BROKER_TOKEN;
-		agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-migrate-client-"));
-		brokerAgentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-migrate-broker-"));
+		agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-migrate-client-"));
+		brokerAgentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-migrate-broker-"));
 		setAgentDir(agentDir);
 
 		brokerStore = await SqliteAuthCredentialStore.open(path.join(brokerAgentDir, "agent.db"));
@@ -57,6 +58,7 @@ describe("auth-broker migrate (org-only dedupe)", () => {
 	});
 
 	afterEach(async () => {
+		vi.restoreAllMocks();
 		await handle?.close();
 		brokerStorage?.close();
 		brokerStore?.close();
@@ -113,59 +115,93 @@ describe("auth-broker migrate (org-only dedupe)", () => {
 		expect(brokerStore!.listAuthCredentials("anthropic")).toHaveLength(1);
 	});
 
-	test("migrate --json emits a single valid JSON object and reports upload failures accurately", async () => {
+	test.each([
+		{
+			provider: "google-antigravity",
+			shared: "project",
+			identity: { projectId: "aicode-consumers" },
+			local: ["alice@gmail.com", "bob@gmail.com"],
+		},
+		{
+			provider: "openai-codex",
+			shared: "workspace",
+			identity: { accountId: "ws-team-2222", orgId: "ws-team-2222" },
+			local: ["alice@example.com"],
+		},
+	])(
+		"uploads $provider accounts that only share a $shared id with an account on the broker",
+		async ({ provider, identity, local }) => {
+			const oauth = (email: string, refresh: string) => ({
+				type: "oauth" as const,
+				access: `access-${email}`,
+				refresh,
+				expires: Date.now() + 3_600_000,
+				email,
+				...identity,
+			});
+			await brokerStore!.upsertAuthCredential(provider, oauth("carol@example.com", "refresh-broker-carol"));
+			await brokerStorage!.credentials.reload();
+			const localStore = await SqliteAuthCredentialStore.open(getAgentDbPath());
+			try {
+				for (const email of local) {
+					await localStore.upsertAuthCredential(provider, oauth(email, `refresh-local-${email}`));
+				}
+			} finally {
+				localStore.close();
+			}
+
+			await runMigrateCapturingStdout();
+			expect(brokerStore!.listAuthCredentials(provider).map(row => row.credential)).toMatchObject([
+				{ email: "carol@example.com", refresh: "refresh-broker-carol" },
+				...local.map(email => ({ email, refresh: `refresh-local-${email}` })),
+			]);
+		},
+	);
+
+	test.each([
+		{
+			// Stored before its email was recovered, so keyed by account: uploading the
+			// local row would claim it and overwrite the broker's token.
+			held: "an email-less row keyed by account",
+			provider: "anthropic",
+			onBroker: { accountId: "acct-3333", orgId: TEAM_ORG, orgName: "Team" },
+			local: { email: "alice@example.com", accountId: "acct-3333", orgId: TEAM_ORG, orgName: "Team" },
+		},
+		{
+			// Only the local row carries an account id, so the store keys the two apart:
+			// uploading would add a second row for the same account.
+			held: "a row keyed by email while the local one is keyed by account",
+			provider: "google-antigravity",
+			onBroker: { email: "alice@gmail.com", projectId: "aicode-consumers" },
+			local: { email: "alice@gmail.com", accountId: "acct-4444", projectId: "aicode-consumers" },
+		},
+	])("keeps the broker's newer token for an account it holds as $held", async ({ provider, onBroker, local }) => {
+		// Antigravity is paused in its auth rules; its credential rows still migrate.
+		vi.spyOn(compatAuth, "providerDisabledReason").mockReturnValue(undefined);
+		await brokerStore!.upsertAuthCredential(provider, {
+			type: "oauth",
+			...onBroker,
+			access: "access-broker",
+			refresh: "refresh-broker-newer",
+			expires: Date.now() + 7_200_000,
+		});
+		await brokerStorage!.credentials.reload();
 		const localStore = await SqliteAuthCredentialStore.open(getAgentDbPath());
 		try {
-			await localStore.upsertAuthCredential("anthropic", { type: "api_key", key: "sk-ant-ok" });
-			await localStore.upsertAuthCredential("openai", { type: "api_key", key: "sk-openai-fail" });
+			await localStore.upsertAuthCredential(provider, {
+				type: "oauth",
+				...local,
+				access: "access-local",
+				refresh: "refresh-local-stale",
+				expires: Date.now() + 3_600_000,
+			});
 		} finally {
 			localStore.close();
 		}
 
-		const originalUpload = AuthBrokerClient.prototype.uploadCredential;
-		const uploadSpy = vi
-			.spyOn(AuthBrokerClient.prototype, "uploadCredential")
-			.mockImplementation(async function (this: AuthBrokerClient, provider, credential) {
-				if (provider === "openai") {
-					throw new Error("broker rejected openai key");
-				}
-				return originalUpload.call(this, provider, credential);
-			});
-
-		const originalWrite = process.stdout.write.bind(process.stdout);
-		const prevExitCode = process.exitCode;
-		let captured = "";
-		process.stdout.write = ((chunk: string | Uint8Array): boolean => {
-			captured += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
-			return true;
-		}) as typeof process.stdout.write;
-		try {
-			await runAuthBrokerCommand({
-				action: "migrate",
-				flags: { fromLocal: true, json: true },
-			});
-			const parsed = JSON.parse(captured) as {
-				dryRun: boolean;
-				imported: Array<{ source: string; provider: string; identity: string }>;
-				failed: Array<{ source: string; provider: string; identity: string; error: string }>;
-				plan: Array<{ provider: string }>;
-			};
-			expect(parsed.dryRun).toBe(false);
-			expect(parsed.plan).toHaveLength(2);
-			expect(parsed.imported).toEqual([{ source: "local-sqlite", provider: "anthropic", identity: "(api key)" }]);
-			expect(parsed.failed).toEqual([
-				{
-					source: "local-sqlite",
-					provider: "openai",
-					identity: "(api key)",
-					error: "broker rejected openai key",
-				},
-			]);
-			expect(process.exitCode).toBe(1);
-		} finally {
-			process.stdout.write = originalWrite;
-			process.exitCode = prevExitCode ?? 0;
-			uploadSpy.mockRestore();
-		}
+		const output = await runMigrateCapturingStdout();
+		expect(output).toContain("already on broker");
+		expect(brokerStore!.listAuthCredentials(provider)).toHaveLength(1);
+		expect(brokerStore!.getOAuth(provider)?.refresh).toBe("refresh-broker-newer");
 	});
 });

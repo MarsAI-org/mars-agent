@@ -10,6 +10,7 @@ const COPILOT_PREMIUM_MULTIPLIERS: Record<string, number> = {
 };
 
 import * as path from "node:path";
+import { parseArgs } from "node:util";
 import { discoverAuthStorage } from "@marsai-org/ai/auth-broker/discover";
 import type { OAuthAccess } from "@marsai-org/ai/auth-storage";
 import type { OAuthProvider } from "@marsai-org/ai/oauth/types";
@@ -22,9 +23,10 @@ import { collapseVariants } from "../src/compat/collapse";
 import { providerEntries, providerEntry, seedModels } from "../src/compat/providers";
 import type { CompiledProvider } from "../src/compat/types";
 import { ANTIGRAVITY_PRIMARY_ENDPOINT, fetchAntigravityDiscoveryModels } from "../src/discovery/antigravity";
+import { encodeModelCatalog } from "../src/model-catalog-format";
 import { createModelManager } from "../src/model-manager";
 import { resolveModelTokenizer } from "../src/model-tokenizer";
-import prevModelsJson from "../src/models.json" with { type: "json" };
+import { getBundledModels, getBundledProviders } from "../src/models";
 import { toModelSpec } from "../src/provider-models/bundled-references";
 import {
 	allowsUnauthenticatedCatalogDiscovery,
@@ -37,14 +39,12 @@ import { filterModelsDevCatalogRows } from "../src/provider-models/models-dev-po
 import {
 	buildFireworksFastSeed,
 	buildXaiOAuthStaticSeed,
-	clampFireworksKimiMaxTokens,
-	clampKimiK27CodeMaxTokens,
 	fetchWellKnownModels,
-	isFireworksKimiK2ModelId,
-	isKimiK27CodeModelId,
 	kimiCodeMaxTokens,
 	MODELS_DEV_PROVIDER_DESCRIPTORS,
 	mapModelsDevToModels,
+	NANO_GPT_THINKING_SUFFIX_RE,
+	openCodeGoBaseUrlForApi,
 	projectOpenAIProReasoningAliases,
 	stripFireworksDeepSeekThinkingToggle,
 } from "../src/provider-models/openai-compat";
@@ -63,15 +63,23 @@ import {
 
 const packageRoot = path.join(import.meta.dir, "..");
 
+// Generator policies may mutate nested specs, so each snapshot row owns its values.
+const prevModelsJson: Record<string, Record<string, Model<Api>>> = Object.fromEntries(
+	getBundledProviders().map(provider => [
+		provider,
+		Object.fromEntries(getBundledModels(provider).map(model => [model.id, structuredClone(model)])),
+	]),
+);
+
 /**
- * Local/self-hosted providers (Ollama, vLLM, LM Studio, LiteLLM). Their model
+ * Local/self-hosted providers (Ollama, vLLM, LM Studio, LiteLLM, Bifrost). Their model
  * catalogs are whatever happens to be running on the machine that invokes the
  * generator — bundling them would leak machine-specific endpoints (e.g.
  * `http://localhost:4000/v1`) into the committed snapshot. They are discovered
  * dynamically at runtime instead, so they are never fetched during generation
  * and never written to models.json.
  */
-const DISCOVERY_ONLY_PROVIDERS = new Set(["ollama", "vllm", "lm-studio", "litellm"]);
+const DISCOVERY_ONLY_PROVIDERS = new Set(["ollama", "vllm", "lm-studio", "litellm", "bifrost"]);
 /**
  * Credential-scoped catalogs (Devin's Cascade roster is gated per account/team
  * via `allowed_model_uids`). Fetching them during generation would bake one
@@ -83,7 +91,15 @@ const DISCOVERY_ONLY_PROVIDERS = new Set(["ollama", "vllm", "lm-studio", "litell
  * runtime discovery is authoritative per credential (mirrors the GitLab Duo
  * fallback-only policy below).
  */
-const CREDENTIAL_SCOPED_PROVIDERS = new Set(["devin"]);
+const CREDENTIAL_SCOPED_PROVIDERS = new Set(["devin", "sambanova", "otari", "modal"]);
+/**
+ * Providers whose authored seed is the complete documented fallback
+ * catalog: their previous-snapshot rows are never resurrected, so an id
+ * the host retired (e.g. CoralBricks' GLM 5.3 Flash, 2026-10-07) cannot
+ * return as a previous-snapshot zombie. `local` lists exactly the on-device
+ * workers this build ships, so a replaced one (Kokoro → Phonon) drops out.
+ */
+const STATIC_SEED_COMPLETE_PROVIDERS = new Set(["yolo-auto", "coralbricks", "local"]);
 
 /**
  * The rows one provider's authored seed (`rules/providers/<id>.kdl`) contributes
@@ -148,9 +164,7 @@ export function mergePreviousSnapshotModels(
 				!fetchedKeys.has(`${model.provider}/${model.id}`) &&
 				!DISCOVERY_ONLY_PROVIDERS.has(model.provider) &&
 				!CREDENTIAL_SCOPED_PROVIDERS.has(model.provider) &&
-				// Yolo-Auto's documented static seed is the complete fallback
-				// catalog; never resurrect retired ids from the previous snapshot.
-				model.provider !== "yolo-auto" &&
+				!STATIC_SEED_COMPLETE_PROVIDERS.has(model.provider) &&
 				!isRetiredProvider(model.provider) &&
 				!excludedProviders.has(model.provider)
 			) {
@@ -260,8 +274,22 @@ async function loadModelsDevData(): Promise<ModelSpec[]> {
 }
 
 function createGlobalModelsDevReferenceMap(modelsDevModels: readonly ModelSpec[]): Map<string, ModelSpec> {
-	const references = new Map<string, ModelSpec>();
+	// NanoGPT publishes a model's thinking route as a separate `<id>:thinking`
+	// row, so its base row carries `reasoning: false`. The base is still
+	// reasoning-capable when that sibling exists; without this the sibling's
+	// larger limits make the non-thinking row the cross-provider reference and
+	// its `reasoning: false` overwrites every same-id row (#18673).
+	const thinkingBaseKeys = new Set<string>();
 	for (const model of modelsDevModels) {
+		const match = NANO_GPT_THINKING_SUFFIX_RE.exec(model.id);
+		if (match && model.reasoning) {
+			thinkingBaseKeys.add(`${model.provider}/${model.id.slice(0, match.index)}`);
+		}
+	}
+	const references = new Map<string, ModelSpec>();
+	for (const row of modelsDevModels) {
+		const model =
+			!row.reasoning && thinkingBaseKeys.has(`${row.provider}/${row.id}`) ? { ...row, reasoning: true } : row;
 		const existing = references.get(model.id);
 		if (!existing) {
 			references.set(model.id, model);
@@ -281,7 +309,7 @@ function createGlobalModelsDevReferenceMap(modelsDevModels: readonly ModelSpec[]
 	return references;
 }
 
-function applyGlobalModelsDevFallback(
+export function applyGlobalModelsDevFallback(
 	models: readonly ModelSpec[],
 	modelsDevModels: readonly ModelSpec[],
 ): ModelSpec[] {
@@ -404,28 +432,15 @@ function applyCodexPricingFallback(models: readonly ModelSpec[]): ModelSpec[] {
 }
 
 /**
- * Provider discovery sometimes reports context-sized Kimi output ceilings. Keep
- * the bundled catalog at the documented/provider-safe caps so request builders
- * that always send `max_tokens` do not over-allocate.
+ * Kimi Code discovery snapshots carried maxTokens=32000 uniformly (#6711); pin
+ * the documented per-family output ceilings and leave legacy K2 rows as-is.
+ * Other hosts' Kimi output caps are rule-owned (`max-tokens-ceiling`).
  */
-function applyKimiMaxTokensCap(models: readonly ModelSpec[]): ModelSpec[] {
-	const FIREWORKS_KIMI_PROVIDERS = new Set(["fireworks", "firepass"]);
+function applyKimiCodeMaxTokens(models: readonly ModelSpec[]): ModelSpec[] {
 	return models.map(model => {
-		if (FIREWORKS_KIMI_PROVIDERS.has(model.provider) && isFireworksKimiK2ModelId(model.id)) {
-			const capped = clampFireworksKimiMaxTokens(model.id, model.maxTokens);
-			return capped === model.maxTokens ? model : { ...model, maxTokens: capped };
-		}
-		if (model.provider === "venice" && isKimiK27CodeModelId(model.id)) {
-			const capped = clampKimiK27CodeMaxTokens(model.id, model.maxTokens);
-			return capped === model.maxTokens ? model : { ...model, maxTokens: capped };
-		}
-		if (model.provider === "kimi-code") {
-			// Discovery snapshots carried maxTokens=32000 uniformly (#6711); pin the
-			// documented per-family output ceilings and leave legacy K2 rows as-is.
-			const capped = kimiCodeMaxTokens(model.id, model.maxTokens);
-			return capped === model.maxTokens ? model : { ...model, maxTokens: capped };
-		}
-		return model;
+		if (model.provider !== "kimi-code") return model;
+		const capped = kimiCodeMaxTokens(model.id, model.maxTokens);
+		return capped === model.maxTokens ? model : { ...model, maxTokens: capped };
 	});
 }
 
@@ -461,11 +476,7 @@ async function getOAuthAccessFromStorage(provider: OAuthProvider): Promise<OAuth
 			// expired-but-refreshable credential gets rotated before discovery,
 			// and identity metadata (accountId/projectId/email) flows through
 			// for Codex/Antigravity downstream calls.
-			let access = await authStorage.oauth.access(provider);
-			if (!access && provider === "google-antigravity") {
-				access = await authStorage.oauth.access("google-gemini-cli");
-			}
-			return access ?? null;
+			return (await authStorage.oauth.access(provider)) ?? null;
 		} finally {
 			authStorage.close();
 		}
@@ -485,7 +496,7 @@ async function getOAuthAccessFromStorage(provider: OAuthProvider): Promise<OAuth
 async function fetchAntigravityModels(): Promise<ModelSpec<"google-gemini-cli">[]> {
 	const access = await getOAuthAccessFromStorage("google-antigravity");
 	if (!access) {
-		console.log("No Antigravity or Gemini CLI credentials found, will use previous models.");
+		console.log("No Antigravity credentials found, will use previous models.");
 		console.log("Tip: If you are logged in under a specific profile, run with MARS_PROFILE=<name>.");
 		return [];
 	}
@@ -493,6 +504,7 @@ async function fetchAntigravityModels(): Promise<ModelSpec<"google-gemini-cli">[
 		console.log("Fetching models from Antigravity API...");
 		const discovered = await fetchAntigravityDiscoveryModels({
 			token: access.accessToken,
+			projectId: access.projectId,
 			endpoint: ANTIGRAVITY_ENDPOINT,
 		});
 		if (discovered === null || discovered.rejectedStatus !== undefined) {
@@ -557,14 +569,23 @@ async function fetchCodexDiscoveryModels(): Promise<ModelSpec<"openai-codex-resp
 	return [...models];
 }
 
-async function generateModels() {
+async function generateModels(selectedProvider?: string) {
+	// Retire a single provider without refreshing unrelated model rows.
+	if (selectedProvider !== undefined && isRetiredProvider(selectedProvider)) {
+		const models = { ...prevModelsJson };
+		delete models[selectedProvider];
+		await Bun.write(path.join(packageRoot, "src/models.json"), encodeModelCatalog(models));
+		console.log(`Removed ${selectedProvider} from src/models.json`);
+		return;
+	}
 	// Fetch models from dynamic sources.
 	const modelsDevModels = await loadModelsDevData();
 	const catalogProviderDescriptors = PROVIDER_DESCRIPTORS.filter(
 		(descriptor): descriptor is CatalogProviderDescriptor =>
 			isCatalogDescriptor(descriptor) &&
 			!DISCOVERY_ONLY_PROVIDERS.has(descriptor.providerId) &&
-			!CREDENTIAL_SCOPED_PROVIDERS.has(descriptor.providerId),
+			!CREDENTIAL_SCOPED_PROVIDERS.has(descriptor.providerId) &&
+			(selectedProvider === undefined || descriptor.providerId === selectedProvider),
 	);
 	const catalogProviderModelBatches = await Promise.all(
 		catalogProviderDescriptors.map(async descriptor => ({
@@ -615,12 +636,14 @@ async function generateModels() {
 		{ label: "Codex", providerId: "openai-codex", authoritative: true, fetch: fetchCodexDiscoveryModels },
 	] as const;
 	const specialDiscoveries = await Promise.all(
-		specialDiscoverySources.map(async source => ({
-			label: source.label,
-			providerId: source.providerId,
-			authoritative: source.authoritative,
-			models: await source.fetch(),
-		})),
+		specialDiscoverySources
+			.filter(source => selectedProvider === undefined || source.providerId === selectedProvider)
+			.map(async source => ({
+				label: source.label,
+				providerId: source.providerId,
+				authoritative: source.authoritative,
+				models: await source.fetch(),
+			})),
 	);
 	const authoritativeSpecialDiscoveryProviders = new Set<string>();
 	for (const discovery of specialDiscoveries) {
@@ -654,11 +677,7 @@ async function generateModels() {
 	// Previous-snapshot entries may carry an older ThinkingConfig vocabulary;
 	// applyGeneratedModelPolicies re-bakes `thinking` for every model, so the
 	// inbound shape is irrelevant beyond identity/pricing/compat fields.
-	allModels = mergePreviousSnapshotModels(
-		allModels,
-		prevModelsJson as unknown as Record<string, Record<string, Model<Api>>>,
-		previousSnapshotExcludedProviders,
-	);
+	allModels = mergePreviousSnapshotModels(allModels, prevModelsJson, previousSnapshotExcludedProviders);
 	allModels = applyGlobalModelsDevFallback(allModels, modelsDevModels);
 	// Previous-snapshot fallbacks can retain a retired client fingerprint. Force
 	// every bundled Copilot model onto the same identity used by live discovery.
@@ -675,10 +694,15 @@ async function generateModels() {
 	allModels = applyPremiumMultiplierOverrides(allModels);
 	allModels = applyCodexPricingFallback(allModels);
 	allModels = applyPricingPeerFallback(allModels);
-	allModels = applyKimiMaxTokensCap(allModels);
+	allModels = applyKimiCodeMaxTokens(allModels);
 	allModels = applyFireworksDeepSeekReasoningShape(allModels);
 	allModels = filterModelsDevCatalogRows(allModels);
 	allModels = normalizeAntigravityEndpoint(allModels);
+	// Previous-snapshot fallbacks keep their old baseUrl; re-base every OpenCode
+	// Go row so retained rows follow gateway endpoint moves (#15722).
+	allModels = allModels.map(model =>
+		model.provider === "opencode-go" ? { ...model, baseUrl: openCodeGoBaseUrlForApi(model.api) } : model,
+	);
 	// Normalize display names: gateway author prefixes ("OpenAI: …"), alias
 	// markers ("(latest)"), provider attribution ("(Antigravity)"), and
 	// price/promo tags are model-extrinsic — strip them from the bundle.
@@ -731,20 +755,34 @@ async function generateModels() {
 	};
 
 	const modelSpecs: Record<string, Record<string, ModelSpec>> = sortObj(providers);
-	const MODELS: Record<string, Record<string, Model<Api>>> = {};
+	// Validated against the generated rows, not a descriptor list, so every
+	// source kind (descriptor, special discovery, models.dev, seed) is selectable
+	// and a typo fails before models.json is rewritten.
+	if (selectedProvider !== undefined && modelSpecs[selectedProvider] === undefined) {
+		throw new Error(`No catalog rows generated for provider: ${selectedProvider}`);
+	}
+	// A provider-only update must not re-bake unrelated snapshot metadata.
+	// Keep cross-provider inputs above for reference fills, but replace only
+	// the requested provider in the generated output.
+	const MODELS: Record<string, Record<string, Model<Api>>> = selectedProvider === undefined
+		? {}
+		: { ...prevModelsJson };
+	if (selectedProvider !== undefined) delete MODELS[selectedProvider];
 	for (const [provider, models] of Object.entries(modelSpecs)) {
+		if (selectedProvider !== undefined && provider !== selectedProvider) continue;
 		MODELS[provider] = Object.fromEntries(
 			Object.entries(sortObj(models)).map(([id, model]) => [id, buildGeneratedModel(model)]),
 		);
 	}
 
 	// Generate JSON file
-	await Bun.write(path.join(packageRoot, "src/models.json"), JSON.stringify(MODELS));
+	await Bun.write(path.join(packageRoot, "src/models.json"), encodeModelCatalog(sortObj(MODELS)));
 	console.log("Generated src/models.json");
 
-	// Print statistics
-	const totalModels = allModels.length;
-	const reasoningModels = allModels.filter(m => m.reasoning).length;
+	// Print statistics for the rows this run regenerated.
+	const writtenModels = selectedProvider === undefined ? allModels : Object.values(MODELS[selectedProvider] ?? {});
+	const totalModels = writtenModels.length;
+	const reasoningModels = writtenModels.filter(m => m.reasoning).length;
 
 	console.log(`
 Model Statistics:`);
@@ -752,6 +790,7 @@ Model Statistics:`);
 	console.log(`  Reasoning-capable models: ${reasoningModels}`);
 
 	for (const [provider, models] of Object.entries(MODELS)) {
+		if (selectedProvider !== undefined && provider !== selectedProvider) continue;
 		console.log(`  ${provider}: ${Object.keys(models).length} models`);
 	}
 }
@@ -791,5 +830,9 @@ export function buildGeneratedModel(model: ModelSpec<Api>): Model<Api> {
 }
 
 if (import.meta.main) {
-	generateModels().catch(console.error);
+	const { values } = parseArgs({ args: Bun.argv.slice(2), options: { provider: { type: "string" } } });
+	generateModels(values.provider).catch(error => {
+		console.error(error);
+		process.exitCode = 1;
+	});
 }

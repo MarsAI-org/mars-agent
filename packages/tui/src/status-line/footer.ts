@@ -49,7 +49,6 @@ export class FooterComponent implements Component {
 	#autoCompactEnabled: boolean = true;
 	#extensionStatuses: Map<string, string> = new Map();
 	#nativeMemo: { node: NativeNode; fingerprint: string } | undefined;
-	#usagePrefixMemo: UsagePrefixMemo | undefined;
 	#density: LayoutDensity | undefined;
 
 	constructor(
@@ -200,22 +199,11 @@ export class FooterComponent implements Component {
 	 */
 	describe(): NativeNode {
 		const state = this.session.state;
-		let input = 0;
-		let output = 0;
-		let cacheRead = 0;
-		let cacheWrite = 0;
-		let cost = 0;
-		let premiumRequests = 0;
-		for (const entry of this.session.sessionManager.getEntries()) {
-			if (entry.type === "message" && entry.message?.role === "assistant") {
-				input += entry.message.usage.input;
-				output += entry.message.usage.output;
-				cacheRead += entry.message.usage.cacheRead;
-				cacheWrite += entry.message.usage.cacheWrite;
-				cost += entry.message.usage.cost.total;
-				premiumRequests += entry.message.usage.premiumRequests ?? 0;
-			}
-		}
+		// Cumulative usage: the session manager's running rollup spans every entry
+		// in the session (so it survives compaction) and already folds in the usage
+		// completed `task` tool results carry, which is where subagent spend lands.
+		const { input, output, cacheRead, cacheWrite, cost, premiumRequests } =
+			this.session.sessionManager.getUsageStatistics();
 		const segs: NativeNode[] = [];
 		const seg = (key: string, props: TspProps<"seg">): void => {
 			segs.push(node("seg", { role: `omp.footer.${key}`, ...props }, undefined, key));
@@ -234,7 +222,7 @@ export class FooterComponent implements Component {
 		for (const [key, glyph, amount] of counters) {
 			if (amount) seg(key, { side: "left", priority: 1, spans: [span(`${glyph}${formatNumber(amount)}`, "dim")] });
 		}
-		const usingSubscription = state.model ? this.session.modelRegistry.isUsingOAuth(state.model) : false;
+		const usingSubscription = state.model ? this.session.modelRegistry.isUsingSubscription(state.model) : false;
 		const billing = formatBillingSummary({ cost, usingSubscription, premiumRequests, fractionDigits: 3 }, theme);
 		if (billing) seg("cost", { side: "left", priority: 3, spans: [span(billing, "dim")] });
 		const tokensPerSecond = this.session.getTokensPerSecond?.() ?? null;
@@ -285,72 +273,22 @@ export class FooterComponent implements Component {
 		return built;
 	}
 
-	#computeUsageTotals(): UsageTotals {
-		const entries = this.session.sessionManager.getEntries();
-		const prefixLen = Math.max(0, entries.length - 1);
-		const firstEntry = entries[0];
-		const memo = this.#usagePrefixMemo;
-
-		let totals: UsageTotals;
-		let startIdx = 0;
-		if (
-			memo !== undefined &&
-			memo.firstEntry === firstEntry &&
-			memo.prefixLength <= prefixLen &&
-			(memo.entriesRef === entries || memo.prefixLength > 0)
-		) {
-			totals = { ...memo.totals };
-			startIdx = memo.prefixLength;
-		} else {
-			totals = {
-				totalInput: 0,
-				totalOutput: 0,
-				totalCacheRead: 0,
-				totalCacheWrite: 0,
-				totalCost: 0,
-				totalPremiumRequests: 0,
-			};
-		}
-
-		for (let i = startIdx; i < prefixLen; i++) {
-			const entry = entries[i];
-			if (entry?.type === "message" && entry.message?.role === "assistant") {
-				totals.totalInput += entry.message.usage.input;
-				totals.totalOutput += entry.message.usage.output;
-				totals.totalCacheRead += entry.message.usage.cacheRead;
-				totals.totalCacheWrite += entry.message.usage.cacheWrite;
-				totals.totalCost += entry.message.usage.cost.total;
-				totals.totalPremiumRequests += entry.message.usage.premiumRequests ?? 0;
-			}
-		}
-
-		this.#usagePrefixMemo = {
-			entriesRef: entries,
-			prefixLength: prefixLen,
-			firstEntry,
-			totals: { ...totals },
-		};
-
-		const lastEntry = entries[prefixLen];
-		if (lastEntry?.type === "message" && lastEntry.message?.role === "assistant") {
-			totals.totalInput += lastEntry.message.usage.input;
-			totals.totalOutput += lastEntry.message.usage.output;
-			totals.totalCacheRead += lastEntry.message.usage.cacheRead;
-			totals.totalCacheWrite += lastEntry.message.usage.cacheWrite;
-			totals.totalCost += lastEntry.message.usage.cost.total;
-			totals.totalPremiumRequests += lastEntry.message.usage.premiumRequests ?? 0;
-		}
-
-		return totals;
-	}
-
 	render(width: number): readonly string[] {
 		const state = this.session.state;
 
-		// Calculate cumulative usage from ALL session entries (not just post-compaction messages)
-		const { totalInput, totalOutput, totalCacheRead, totalCacheWrite, totalCost, totalPremiumRequests } =
-			this.#computeUsageTotals();
-
+		// Cumulative usage comes from the session manager's running rollup, which
+		// spans every entry in the session and folds in the usage completed `task`
+		// tool results carry (subagent spend). Context usage below is a separate
+		// question and stays window-scoped on purpose. Destructured straight off the
+		// rollup: a repaint must not allocate a second copy of these six fields.
+		const {
+			input: totalInput,
+			output: totalOutput,
+			cacheRead: totalCacheRead,
+			cacheWrite: totalCacheWrite,
+			cost: totalCost,
+			premiumRequests: totalPremiumRequests,
+		} = this.session.sessionManager.getUsageStatistics();
 		// Calculate context usage from session (handles compaction correctly).
 		// After compaction, tokens are unknown until the next LLM response.
 		const contextUsage = this.session.getContextUsage();
@@ -403,7 +341,7 @@ export class FooterComponent implements Component {
 		}
 
 		// Show billing summary with subscription and premium-request indicators
-		const usingSubscription = state.model ? this.session.modelRegistry.isUsingOAuth(state.model) : false;
+		const usingSubscription = state.model ? this.session.modelRegistry.isUsingSubscription(state.model) : false;
 		const { auto: autoIcon } = theme.icon;
 		const billing = formatBillingSummary(
 			{ cost: totalCost, usingSubscription, premiumRequests: totalPremiumRequests, fractionDigits: 3 },

@@ -8,7 +8,7 @@ import {
 	type SessionHeader,
 	TITLE_CHANGE_ENTRY_TYPE,
 } from "@marsai-org/coding-agent/session/session-entries";
-import { resetSessionIndexForTests } from "@marsai-org/coding-agent/session/session-index";
+import { closeSessionIndex } from "@marsai-org/coding-agent/session/session-index";
 import { loadEntriesFromFile } from "@marsai-org/coding-agent/session/session-loader";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
 import { FileSessionStorage, type WriteTextAtomicOptions } from "@marsai-org/coding-agent/session/session-storage";
@@ -66,7 +66,7 @@ describe("session title source persistence", () => {
 	const fallbackAgentDir = path.join(getConfigRootDir(), "agent");
 
 	beforeEach(() => {
-		testAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "mars-title-source-"));
+		testAgentDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-title-source-"));
 		cwd = path.join(testAgentDir, "cwd");
 		fs.mkdirSync(cwd, { recursive: true });
 		setAgentDir(testAgentDir);
@@ -74,7 +74,7 @@ describe("session title source persistence", () => {
 
 	afterEach(() => {
 		// Title changes open history.db under testAgentDir; Windows cannot delete an open file.
-		resetSessionIndexForTests();
+		closeSessionIndex();
 		if (originalAgentDir) {
 			setAgentDir(originalAgentDir);
 		} else {

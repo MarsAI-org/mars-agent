@@ -6,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files(["Cargo.toml"])
 
 rust_library(
-    name = "pi-diff",
+    name = "diff",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "pi_diff",
@@ -17,8 +17,8 @@ rust_library(
 )
 
 rust_test(
-    name = "pi-diff_test",
-    crate = ":pi-diff",
+    name = "diff_test",
+    crate = ":diff",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True),

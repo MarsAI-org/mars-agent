@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getPluginsDir, getPluginsNodeModules, getProjectDir } from "@marsai-org/utils";
+import { runBunCli } from "./bun-cli";
+import { linkPluginDirectory } from "./directory-link";
 import { extractPackageName } from "./parser";
 import { type InstalledPlugin, resolvePluginManifest } from "./types";
 
@@ -44,25 +46,11 @@ export async function installPlugin(packageName: string): Promise<InstalledPlugi
 	const pkgJsonPath = path.join(pluginsDir, "package.json");
 	const pkgJson = Bun.file(pkgJsonPath);
 	if (!(await pkgJson.exists())) {
-		await pkgJson.write(JSON.stringify({ name: "mars-plugins", private: true, dependencies: {} }, null, 2));
+		await pkgJson.write(JSON.stringify({ name: "omp-plugins", private: true, dependencies: {} }, null, 2));
 	}
 
 	// Run bun install in plugins directory (`--` prevents flag injection)
-	const proc = Bun.spawn(["bun", "install", "--", packageName], {
-		cwd: pluginsDir,
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
-		windowsHide: true,
-	});
-
-	// Drain both pipes concurrently with proc.exited to avoid a pipe-buffer
-	// deadlock if bun install floods stdout/stderr.
-	const [exitCode, , stderr] = await Promise.all([
-		proc.exited,
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-	]);
+	const { exitCode, stderr } = await runBunCli(["install", "--", packageName], pluginsDir);
 	if (exitCode !== 0) {
 		throw new Error(`Failed to install ${packageName}: ${stderr}`);
 	}
@@ -95,19 +83,7 @@ export async function uninstallPlugin(name: string): Promise<void> {
 
 	await ensurePluginsDir();
 
-	const proc = Bun.spawn(["bun", "uninstall", "--", name], {
-		cwd: getPluginsDir(),
-		stdin: "ignore",
-		stdout: "pipe",
-		stderr: "pipe",
-		windowsHide: true,
-	});
-
-	const [exitCode] = await Promise.all([
-		proc.exited,
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-	]);
+	const { exitCode } = await runBunCli(["uninstall", "--", name], getPluginsDir());
 	if (exitCode !== 0) {
 		throw new Error(`Failed to uninstall ${name}`);
 	}
@@ -134,7 +110,7 @@ export async function listPlugins(): Promise<InstalledPlugin[]> {
 				name,
 				version: pkg.version,
 				path: pluginPath,
-				manifest: resolvePluginManifest(pkg) ?? { version: pkg.version },
+				manifest: pkg.omp || pkg.pi || { version: pkg.version },
 				enabledFeatures: null,
 				enabled: true,
 			});
@@ -211,6 +187,5 @@ export async function linkPlugin(localPath: string): Promise<void> {
 	// Whatever is there — a stale link, or a real directory from a git install.
 	await fs.rm(linkPath, { recursive: true, force: true });
 
-	// Junction on Windows: a plain directory symlink EPERMs outside developer mode.
-	await fs.symlink(realTarget, linkPath, process.platform === "win32" ? "junction" : "dir");
+	await linkPluginDirectory(realTarget, linkPath);
 }

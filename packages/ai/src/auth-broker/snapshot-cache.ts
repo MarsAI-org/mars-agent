@@ -8,8 +8,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isEnoent, logger, postmortem } from "@marsai-org/utils";
-import { asStrict } from "../providers/aws-sigv4";
+import { asStrictBytes, isEnoent, logger, postmortem } from "@marsai-org/utils";
 import type { SnapshotResponse } from "./types";
 
 const MAGIC = new Uint8Array([0x4f, 0x4d, 0x50, 0x53]); // "OMPS"
@@ -52,7 +51,7 @@ export interface WriteAuthBrokerSnapshotCacheOptions {
 /**
  * Cheap structural guard for a decrypted cache payload. The bytes are already
  * AES-256-GCM authenticated, so this only rejects shape/version drift (a cache
- * written by a different mars build, or a buggy write) — not tampering. A
+ * written by a different omp build, or a buggy write) — not tampering. A
  * mismatch returns null so the caller refetches a fresh snapshot.
  */
 function isSnapshotResponseShape(v: unknown): v is SnapshotResponse {
@@ -317,8 +316,8 @@ async function decryptCachePayload(data: Uint8Array, token: string, url: string)
 		return null;
 	}
 	const key = await deriveAesKey(token, ["decrypt"]);
-	const iv = asStrict(data.subarray(IV_OFFSET, HEADER_LENGTH));
-	const ciphertext = asStrict(data.subarray(HEADER_LENGTH));
+	const iv = asStrictBytes(data.subarray(IV_OFFSET, HEADER_LENGTH));
+	const ciphertext = asStrictBytes(data.subarray(HEADER_LENGTH));
 	try {
 		return new Uint8Array(
 			await globalThis.crypto.subtle.decrypt(

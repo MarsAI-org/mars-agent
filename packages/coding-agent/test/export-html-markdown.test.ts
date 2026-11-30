@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import * as vm from "node:vm";
 import { type Element, parseHTML } from "@marsai-org/utils/dom";
+import { Marked } from "@marsai-org/utils/marked";
 
-const [templateHtml, templateJs, markedJs] = await Promise.all([
-	Bun.file(new URL("../src/export/html/template.html", import.meta.url)).text(),
+const [templateHtml, shellHtml, templateJs] = await Promise.all([
+	Bun.file(new URL("../src/export/html/template.html.txt", import.meta.url)).text(),
+	Bun.file(new URL("../src/export/html/shell.html", import.meta.url)).text(),
 	Bun.file(new URL("../src/export/html/template.js", import.meta.url)).text(),
-	Bun.file(new URL("../src/export/html/vendor/marked.min.js", import.meta.url)).text(),
 ]);
 
 interface MinimalMessageEntry {
@@ -33,7 +34,7 @@ interface MinimalSession {
 }
 
 function renderSession(session: MinimalSession) {
-	const { document, window } = parseHTML(templateHtml);
+	const { document, window } = parseHTML(templateHtml.replace("</body>", `${shellHtml}</body>`));
 	const sessionData = document.getElementById("session-data");
 	if (!sessionData) throw new Error("Export template is missing session data");
 	sessionData.textContent = Buffer.from(JSON.stringify(session)).toBase64();
@@ -62,6 +63,7 @@ function renderSession(session: MinimalSession) {
 	const context = vm.createContext({
 		window,
 		document,
+		ompMarkdown: { Marked },
 		hljs: {
 			getLanguage: () => false,
 			highlight: () => ({ value: "" }),
@@ -77,8 +79,6 @@ function renderSession(session: MinimalSession) {
 		setTimeout: () => 0,
 		clearTimeout() {},
 	});
-	vm.runInContext(markedJs, context);
-	vm.runInContext("marked = new marked.Marked()", context);
 	vm.runInContext(templateJs, context);
 	return document;
 }
@@ -185,32 +185,5 @@ describe("HTML export Markdown", () => {
 		expect(document.querySelectorAll(".tree-node").length).toBe(1);
 		expect(document.querySelector(".tree-node.active")?.getAttribute("data-id")).toBe("message-0");
 		expect(document.querySelector("#messages")?.textContent).toContain("root");
-	});
-});
-
-describe("HTML export Markdown sanitization", () => {
-	test("renders raw HTML as text instead of live markup", () => {
-		const rendered = renderMarkdown('<img src=x onerror="window.__pwned=1"> <script>window.__pwned2=1</script>');
-
-		expect(rendered.querySelector("img")).toBeNull();
-		expect(rendered.querySelector("script")).toBeNull();
-		expect(rendered.textContent).toContain("<img src=x");
-		expect(rendered.textContent).toContain("<script>");
-	});
-
-	test("drops links and images whose scheme is not navigable", () => {
-		const rendered = renderMarkdown("[click](javascript:window.__clicked=1) ![i](javascript:alert(2))");
-
-		const anchors = [...rendered.querySelectorAll("a")];
-		expect(anchors).toHaveLength(0);
-		expect(rendered.querySelectorAll("img")).toHaveLength(0);
-		expect(rendered.textContent).toContain("click");
-	});
-
-	test("keeps http, https, and mailto links as anchors", () => {
-		const rendered = renderMarkdown("[a](https://example.com/x) [b](mailto:x@example.com)");
-
-		const hrefs = [...rendered.querySelectorAll("a")].map(anchor => anchor.getAttribute("href"));
-		expect(hrefs).toEqual(["https://example.com/x", "mailto:x@example.com"]);
 	});
 });

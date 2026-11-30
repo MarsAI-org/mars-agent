@@ -7,19 +7,25 @@ import { TempDir } from "@marsai-org/utils";
 const probePath = path.resolve(import.meta.dir, "fixtures", "legacy-pi-extension-cache-probe.ts");
 const healthProbePath = path.resolve(import.meta.dir, "fixtures", "legacy-pi-extension-cache-health-probe.ts");
 const cjsProbePath = path.resolve(import.meta.dir, "fixtures", "legacy-pi-extension-cjs-cache-probe.ts");
+const transpilerCacheProbePath = path.resolve(import.meta.dir, "fixtures", "legacy-pi-transpiler-cache-probe.ts");
 const tempDirs: TempDir[] = [];
 
-async function runProbe(cacheRoot: string, script: string = probePath, args: string[] = []): Promise<string> {
-	const env: Record<string, string | undefined> = { ...process.env, XDG_CACHE_HOME: cacheRoot };
+async function runProbe(
+	cacheRoot: string,
+	script: string = probePath,
+	args: string[] = [],
+	extraEnv: Record<string, string> = {},
+): Promise<string> {
+	const env: Record<string, string | undefined> = { ...process.env, XDG_CACHE_HOME: cacheRoot, ...extraEnv };
 	for (const key of ["PI_CODING_AGENT_DIR", "MARS_PROFILE", "PI_PROFILE", "PI_CONFIG_DIR"]) {
 		delete env[key];
 	}
 	// XDG is honored only on Linux/macOS; elsewhere point the config root
-	// (home/PI_CONFIG_DIR) at the same `<cacheRoot>/mars` layout.
+	// (home/PI_CONFIG_DIR) at the same `<cacheRoot>/omp` layout.
 	if (process.platform === "win32") {
 		env.HOME = cacheRoot;
 		env.USERPROFILE = cacheRoot;
-		env.PI_CONFIG_DIR = "mars";
+		env.PI_CONFIG_DIR = "omp";
 	}
 	const proc = Bun.spawn([process.execPath, script, ...args], {
 		cwd: path.resolve(import.meta.dir, "../.."),
@@ -44,11 +50,11 @@ test("warm extension analysis preserves import rewriting without reparsing", asy
 	const tempDir = TempDir.createSync("@legacy-pi-extension-cache-");
 	tempDirs.push(tempDir);
 	const cacheRoot = tempDir.path();
-	await fs.mkdir(path.join(cacheRoot, "mars"), { recursive: true });
+	await fs.mkdir(path.join(cacheRoot, "omp"), { recursive: true });
 
 	expect(await runProbe(cacheRoot)).toBe('import value from "./dependency.js?mtime=7";\n');
 
-	// Each real load uses a fresh tag; the warm run must still hit the cache.
+	// A same-process reload uses a fresh tag; the warm run must still hit the cache.
 	expect(await runProbe(cacheRoot, probePath, ["--expect-cache-hit", "--tag=8"])).toBe(
 		'import value from "./dependency.js?mtime=8";\n',
 	);
@@ -58,7 +64,7 @@ test("warm CommonJS classification of type-less script dependencies does not rep
 	const tempDir = TempDir.createSync("@legacy-pi-extension-cjs-cache-");
 	tempDirs.push(tempDir);
 	const cacheRoot = path.join(tempDir.path(), "cache");
-	await fs.mkdir(path.join(cacheRoot, "mars"), { recursive: true });
+	await fs.mkdir(path.join(cacheRoot, "omp"), { recursive: true });
 	// No `type` in package.json forces the source-level CommonJS syntax check
 	// on `dep.js`, the path every type-less npm dependency takes.
 	const extensionDir = path.join(tempDir.path(), "extension");
@@ -79,7 +85,7 @@ test("legacy extension parse cache drops obsolete CommonJS export-analysis colum
 	const tempDir = TempDir.createSync("@legacy-pi-extension-cache-schema-");
 	tempDirs.push(tempDir);
 	const cacheRoot = tempDir.path();
-	const cachePath = path.join(cacheRoot, "mars", "cache", "legacy-pi-extension-cache.db");
+	const cachePath = path.join(cacheRoot, "omp", "cache", "legacy-pi-extension-cache.db");
 	await fs.mkdir(path.dirname(cachePath), { recursive: true });
 
 	const seed = new Database(cachePath, { create: true });
@@ -109,15 +115,15 @@ test("legacy extension parse cache opens in WAL mode (#9549)", async () => {
 	const tempDir = TempDir.createSync("@legacy-pi-extension-cache-wal-");
 	tempDirs.push(tempDir);
 	const cacheRoot = tempDir.path();
-	await fs.mkdir(path.join(cacheRoot, "mars"), { recursive: true });
+	await fs.mkdir(path.join(cacheRoot, "omp"), { recursive: true });
 
 	await runProbe(cacheRoot);
 
 	// WAL is persisted in the db header, so a fresh connection reports it. The
 	// default delete-journal mode serialized cache writes behind per-entry
 	// journal create/delete + fsync and blocked startup for ~20s under
-	// concurrent mars processes.
-	const cachePath = path.join(cacheRoot, "mars", "cache", "legacy-pi-extension-cache.db");
+	// concurrent omp processes.
+	const cachePath = path.join(cacheRoot, "omp", "cache", "legacy-pi-extension-cache.db");
 	const db = new Database(cachePath);
 	try {
 		const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode;
@@ -131,7 +137,7 @@ test("oversized-cache eviction keeps the parse cache usable when a concurrent pr
 	const tempDir = TempDir.createSync("@legacy-pi-extension-cache-evict-");
 	tempDirs.push(tempDir);
 	const cacheRoot = tempDir.path();
-	const cachePath = path.join(cacheRoot, "mars", "cache", "legacy-pi-extension-cache.db");
+	const cachePath = path.join(cacheRoot, "omp", "cache", "legacy-pi-extension-cache.db");
 	await fs.mkdir(path.dirname(cachePath), { recursive: true });
 
 	// Seed a cache whose main db file exceeds the 8 MiB eviction cap.
@@ -143,8 +149,8 @@ test("oversized-cache eviction keeps the parse cache usable when a concurrent pr
 	seed.run("INSERT INTO extension_parse_cache VALUES ('big', 'module', ?, 0)", ["x".repeat(9 * 1024 * 1024)]);
 	seed.close();
 
-	// A concurrent mars process holds the cache open in WAL mode with
-	// uncheckpointed frames in its `-wal` (as a concurrently-starting mars does
+	// A concurrent omp process holds the cache open in WAL mode with
+	// uncheckpointed frames in its `-wal` (as a concurrently-starting omp does
 	// while writing its own parse-cache entries).
 	const concurrent = new Database(cachePath, { create: true });
 	try {
@@ -161,4 +167,28 @@ test("oversized-cache eviction keeps the parse cache usable when a concurrent pr
 	} finally {
 		concurrent.close();
 	}
+});
+
+test("relaunching with an unchanged extension adds no Bun transpiler cache entries", async () => {
+	const tempDir = TempDir.createSync("@legacy-pi-transpiler-cache-");
+	tempDirs.push(tempDir);
+	const cacheRoot = path.join(tempDir.path(), "cache");
+	const transpilerCache = path.join(tempDir.path(), "transpiler-cache");
+	const entry = path.join(tempDir.path(), "extension", "index.ts");
+	await fs.mkdir(path.join(cacheRoot, "omp"), { recursive: true });
+	await fs.mkdir(transpilerCache, { recursive: true });
+	// Bun caches only sources above a size floor (50 KiB in older releases). The
+	// entry is the module whose relative import the loader rewrites with a tag.
+	const padding = `// ${"x".repeat(1021)}\n`.repeat(64);
+	await Bun.write(entry, `import { value } from "./helper";\nexport const loaded = value;\n${padding}`);
+	await Bun.write(path.join(path.dirname(entry), "helper.ts"), 'export const value = "loaded";\n');
+	const env = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache };
+
+	expect(await runProbe(cacheRoot, transpilerCacheProbePath, [entry], env)).toBe("loaded\n");
+	const firstLaunch = (await fs.readdir(transpilerCache)).sort();
+	// The cache must be active, or the comparison below proves nothing.
+	expect(firstLaunch.length).toBeGreaterThan(0);
+
+	expect(await runProbe(cacheRoot, transpilerCacheProbePath, [entry], env)).toBe("loaded\n");
+	expect((await fs.readdir(transpilerCache)).sort()).toEqual(firstLaunch);
 });

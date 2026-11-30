@@ -20,11 +20,14 @@
 //! - Backtraces are captured via [`Backtrace::force_capture`], so they work
 //!   regardless of `RUST_BACKTRACE`.
 //! - The crash log path mirrors the JS side (`packages/utils/src/dirs.ts`):
-//!   `$XDG_STATE_HOME/mars/logs/` on Linux / macOS when the user has migrated
-//!   to XDG (i.e. that directory already exists and `MARS_CODING_AGENT_DIR`
-//!   isn't pointed somewhere custom), otherwise
-//!   `<home>/<MARS_CONFIG_DIR>/logs/` (defaulting to `~/.mars/logs/`). The
-//!   pre-rename `PI_*` names are honored as a fallback.
+//!   `$XDG_STATE_HOME/omp/logs/` on Linux / macOS when the user has migrated to
+//!   XDG (i.e. that directory already exists and `PI_CODING_AGENT_DIR` isn't
+//!   pointed somewhere custom), otherwise `<home>/<PI_CONFIG_DIR>/logs/`
+//!   (defaulting to `~/.omp/logs/`).
+//! - This crate's own unit-test build writes to a per-user temp dir instead
+//!   (see `test_logs_dir`). The release addon a `bun test` process loads is not
+//!   a test build, so its crash reports still go to the path above while that
+//!   process's JS logs go to the temp dir.
 //! - Hook installation is idempotent across repeated module loads.
 
 use std::{
@@ -32,7 +35,7 @@ use std::{
 	backtrace::Backtrace,
 	cell::Cell,
 	ffi::OsStr,
-	fmt::Write as _,
+	fmt::{NumBuffer, Write as _},
 	fs::{self, OpenOptions},
 	io::Write as _,
 	path::{Path, PathBuf},
@@ -45,14 +48,14 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Default directory name for Mars's per-user state (overridable via
-/// `MARS_CONFIG_DIR`, matching `packages/utils/src/dirs.ts`).
+/// Default directory name for OMP's per-user state (overridable via
+/// `PI_CONFIG_DIR`, matching `packages/utils/src/dirs.ts`).
 const DEFAULT_CONFIG_DIR: &str = ".mars";
 
-/// App name used as the XDG-root subdirectory (`$XDG_STATE_HOME/mars/`),
+/// App name used as the XDG-root subdirectory (`$XDG_STATE_HOME/omp/`),
 /// matching `APP_NAME` in `packages/utils/src/dirs.ts`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const APP_NAME: &str = "mars";
+const APP_NAME: &str = "omp";
 
 static INSTALL: Once = Once::new();
 static ALLOC_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -123,11 +126,11 @@ pub(crate) fn blocking_task_panic_scope<R>(f: impl FnOnce() -> R) -> R {
 
 	impl Drop for Guard {
 		fn drop(&mut self) {
-			BLOCKING_TASK_PANIC_SCOPE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+			BLOCKING_TASK_PANIC_SCOPE_DEPTH.update(|d| d.saturating_sub(1));
 		}
 	}
 
-	BLOCKING_TASK_PANIC_SCOPE_DEPTH.with(|d| d.set(d.get() + 1));
+	BLOCKING_TASK_PANIC_SCOPE_DEPTH.update(|d| d + 1);
 	let _guard = Guard;
 	f()
 }
@@ -198,20 +201,7 @@ fn report_header(kind: CrashKind) -> String {
 }
 fn write_alloc_failure_line(mut out: impl std::io::Write, size: usize) {
 	let _ = out.write_all(b"memory allocation of ");
-	let mut digits = [0u8; usize::MAX.ilog10() as usize + 1];
-	let mut pos = digits.len();
-	let mut value = size;
-	if value == 0 {
-		pos -= 1;
-		digits[pos] = b'0';
-	} else {
-		while value > 0 {
-			pos -= 1;
-			digits[pos] = b'0' + (value % 10) as u8;
-			value /= 10;
-		}
-	}
-	let _ = out.write_all(&digits[pos..]);
+	let _ = out.write_all(size.format_into(&mut NumBuffer::new()).as_bytes());
 	let _ = out.write_all(b" bytes failed\n");
 }
 
@@ -257,8 +247,26 @@ fn persist(report: &str, kind: CrashKind, echo_stderr: bool) {
 }
 
 fn crash_log_path(kind: CrashKind) -> Option<PathBuf> {
-	let dir = logs_dir()?;
+	// Unit tests panic, many on purpose; keep their reports out of the
+	// developer's real logs dir.
+	let dir = if cfg!(test) {
+		test_logs_dir()
+	} else {
+		logs_dir()?
+	};
 	Some(build_crash_log_path(&dir, kind, process::id(), unix_millis()))
+}
+
+/// Crash-report directory of the unit-test build. On Unix the uid suffix keeps
+/// users of a shared `/tmp` from owning each other's directory; Windows' temp
+/// dir is already per-user.
+fn test_logs_dir() -> PathBuf {
+	#[cfg(unix)]
+	// SAFETY: getuid takes no arguments and cannot fail.
+	let name = format!("pi-natives-test-logs-{}", unsafe { libc::getuid() });
+	#[cfg(not(unix))]
+	let name = String::from("pi-natives-test-logs");
+	std::env::temp_dir().join(name)
 }
 
 fn build_crash_log_path(dir: &Path, kind: CrashKind, pid: u32, now_ms: u128) -> PathBuf {
@@ -267,21 +275,9 @@ fn build_crash_log_path(dir: &Path, kind: CrashKind, pid: u32, now_ms: u128) -> 
 
 fn logs_dir() -> Option<PathBuf> {
 	let home = home_dir()?;
-	let config_override = config_dir_override();
+	let config_override = std::env::var_os("PI_CONFIG_DIR");
 	let xdg_logs = xdg_state_logs_from_env(&home, config_override.as_deref());
 	Some(resolve_logs_dir(&home, config_override.as_deref(), xdg_logs))
-}
-
-/// Read the config-root override, preferring canonical `MARS_CONFIG_DIR` and
-/// falling back to the legacy `PI_CONFIG_DIR` (matching the JS resolver).
-fn config_dir_override() -> Option<std::ffi::OsString> {
-	std::env::var_os("MARS_CONFIG_DIR").or_else(|| std::env::var_os("PI_CONFIG_DIR"))
-}
-
-/// Read the agent-directory override, preferring canonical
-/// `MARS_CODING_AGENT_DIR` and falling back to the legacy name.
-fn agent_dir_override() -> Option<std::ffi::OsString> {
-	std::env::var_os("MARS_CODING_AGENT_DIR").or_else(|| std::env::var_os("PI_CODING_AGENT_DIR"))
 }
 
 fn resolve_logs_dir(
@@ -289,7 +285,7 @@ fn resolve_logs_dir(
 	config_dir_override: Option<&OsStr>,
 	xdg_state_logs: Option<PathBuf>,
 ) -> PathBuf {
-	// XDG takes precedence so users who migrated to `$XDG_STATE_HOME/mars/logs/`
+	// XDG takes precedence so users who migrated to `$XDG_STATE_HOME/omp/logs/`
 	// see native crash reports in the same directory the JS logger rotates.
 	if let Some(p) = xdg_state_logs {
 		return p;
@@ -303,12 +299,12 @@ fn resolve_logs_dir(
 
 /// Compute the XDG-state logs dir if the runtime environment matches the
 /// JS-side eligibility rules in `packages/utils/src/dirs.ts`: linux/macos,
-/// `$XDG_STATE_HOME` set, `$XDG_STATE_HOME/mars` exists on disk, and
+/// `$XDG_STATE_HOME` set, `$XDG_STATE_HOME/omp` exists on disk, and
 /// `PI_CODING_AGENT_DIR` is unset or pointing at the default agent dir.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn xdg_state_logs_from_env(home: &Path, config_dir_override: Option<&OsStr>) -> Option<PathBuf> {
 	let default_agent_dir = default_agent_dir(home, config_dir_override);
-	let agent_override = agent_dir_override();
+	let agent_override = std::env::var_os("PI_CODING_AGENT_DIR");
 	let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
 	xdg_state_logs(
 		xdg_state_home.as_deref(),
@@ -325,14 +321,14 @@ fn xdg_state_logs_from_env(_home: &Path, _config_dir_override: Option<&OsStr>) -
 }
 
 /// Pure XDG-eligibility computation extracted for unit testing — no env
-/// reads, no fs reads. `mars_dir_exists` decides whether the candidate
-/// `<xdg_state_home>/mars` actually lives on disk.
+/// reads, no fs reads. `omp_dir_exists` decides whether the candidate
+/// `<xdg_state_home>/omp` actually lives on disk.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn xdg_state_logs(
 	xdg_state_home: Option<&OsStr>,
 	agent_dir_override: Option<&OsStr>,
 	default_agent_dir: &Path,
-	mars_dir_exists: impl FnOnce(&Path) -> bool,
+	omp_dir_exists: impl FnOnce(&Path) -> bool,
 ) -> Option<PathBuf> {
 	if let Some(ov) = agent_dir_override.filter(|s| !s.is_empty()) {
 		// `path.resolve(value)` on the JS side: make absolute against cwd
@@ -344,11 +340,11 @@ fn xdg_state_logs(
 		}
 	}
 	let xdg = xdg_state_home.filter(|s| !s.is_empty())?;
-	let mars_dir = Path::new(xdg).join(APP_NAME);
-	if !mars_dir_exists(&mars_dir) {
+	let omp_dir = Path::new(xdg).join(APP_NAME);
+	if !omp_dir_exists(&omp_dir) {
 		return None;
 	}
-	Some(mars_dir.join("logs"))
+	Some(omp_dir.join("logs"))
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn default_agent_dir(home: &Path, config_dir_override: Option<&OsStr>) -> PathBuf {
@@ -460,19 +456,19 @@ mod tests {
 	}
 
 	#[test]
-	fn resolve_logs_dir_defaults_under_dot_mars() {
+	fn resolve_logs_dir_defaults_under_dot_omp() {
 		let dir = resolve_logs_dir(Path::new("/tmp/pi-natives-test-home"), None, None);
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars/logs"));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp/logs"));
 	}
 
 	#[test]
 	fn resolve_logs_dir_honors_relative_pi_config_dir() {
 		let dir = resolve_logs_dir(
 			Path::new("/tmp/pi-natives-test-home"),
-			Some(OsStr::new(".mars-dev")),
+			Some(OsStr::new(".omp-dev")),
 			None,
 		);
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars-dev/logs"));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp-dev/logs"));
 	}
 
 	#[test]
@@ -493,10 +489,10 @@ mod tests {
 	fn resolve_logs_dir_normalizes_parent_components_like_path_join() {
 		let dir = resolve_logs_dir(
 			Path::new("/tmp/pi-natives-test-home"),
-			Some(OsStr::new("nested/../.mars-dev")),
+			Some(OsStr::new("nested/../.omp-dev")),
 			None,
 		);
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars-dev/logs"));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp-dev/logs"));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -507,17 +503,17 @@ mod tests {
 		let dir = xdg_state_logs(
 			Some(OsStr::new("/xdg/state")),
 			Some(OsStr::new("")),
-			Path::new("/tmp/pi-natives-test-home/.mars/agent"),
+			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/mars/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/omp/logs")));
 	}
 
 	#[test]
 	fn resolve_logs_dir_ignores_empty_pi_config_dir() {
 		let dir =
 			resolve_logs_dir(Path::new("/tmp/pi-natives-test-home"), Some(OsStr::new("")), None);
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars/logs"));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp/logs"));
 	}
 
 	#[test]
@@ -525,9 +521,9 @@ mod tests {
 		let dir = resolve_logs_dir(
 			Path::new("/tmp/pi-natives-test-home"),
 			None,
-			Some(PathBuf::from("/xdg/state/mars/logs")),
+			Some(PathBuf::from("/xdg/state/omp/logs")),
 		);
-		assert_eq!(dir, PathBuf::from("/xdg/state/mars/logs"));
+		assert_eq!(dir, PathBuf::from("/xdg/state/omp/logs"));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -536,19 +532,19 @@ mod tests {
 		let dir = xdg_state_logs(
 			Some(OsStr::new("/xdg/state")),
 			None,
-			Path::new("/tmp/pi-natives-test-home/.mars/agent"),
+			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/mars/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/omp/logs")));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
 	#[test]
-	fn xdg_state_logs_skipped_when_mars_dir_missing() {
+	fn xdg_state_logs_skipped_when_omp_dir_missing() {
 		let dir = xdg_state_logs(
 			Some(OsStr::new("/xdg/state")),
 			None,
-			Path::new("/tmp/pi-natives-test-home/.mars/agent"),
+			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| false,
 		);
 		assert_eq!(dir, None);
@@ -557,7 +553,7 @@ mod tests {
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
 	#[test]
 	fn xdg_state_logs_skipped_when_xdg_state_home_unset_or_empty() {
-		let default_agent = Path::new("/tmp/pi-natives-test-home/.mars/agent");
+		let default_agent = Path::new("/tmp/pi-natives-test-home/.omp/agent");
 		assert_eq!(xdg_state_logs(None, None, default_agent, |_p| true), None);
 		assert_eq!(xdg_state_logs(Some(OsStr::new("")), None, default_agent, |_p| true), None);
 	}
@@ -570,7 +566,7 @@ mod tests {
 		let dir = xdg_state_logs(
 			Some(OsStr::new("/xdg/state")),
 			Some(OsStr::new("/some/custom/agent")),
-			Path::new("/tmp/pi-natives-test-home/.mars/agent"),
+			Path::new("/tmp/pi-natives-test-home/.omp/agent"),
 			|_p| true,
 		);
 		assert_eq!(dir, None);
@@ -579,42 +575,55 @@ mod tests {
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
 	#[test]
 	fn xdg_state_logs_honored_when_agent_override_matches_default() {
-		let default_agent = std::path::absolute(Path::new("./.mars/agent")).unwrap();
+		let default_agent = std::path::absolute(Path::new("./.omp/agent")).unwrap();
 		let dir = xdg_state_logs(
 			Some(OsStr::new("/xdg/state")),
-			Some(OsStr::new("./.mars/agent")),
+			Some(OsStr::new("./.omp/agent")),
 			&default_agent,
 			|_p| true,
 		);
-		assert_eq!(dir, Some(PathBuf::from("/xdg/state/mars/logs")));
+		assert_eq!(dir, Some(PathBuf::from("/xdg/state/omp/logs")));
 	}
 
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
 	#[test]
-	fn default_agent_dir_uses_dot_mars_by_default() {
+	fn default_agent_dir_uses_dot_omp_by_default() {
 		let dir = default_agent_dir(Path::new("/tmp/pi-natives-test-home"), None);
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars/agent"));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp/agent"));
 	}
 	#[cfg(any(target_os = "linux", target_os = "macos"))]
 	#[test]
 	fn default_agent_dir_respects_pi_config_dir() {
 		let dir =
-			default_agent_dir(Path::new("/tmp/pi-natives-test-home"), Some(OsStr::new(".mars-dev")));
-		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.mars-dev/agent"));
+			default_agent_dir(Path::new("/tmp/pi-natives-test-home"), Some(OsStr::new(".omp-dev")));
+		assert_eq!(dir, PathBuf::from("/tmp/pi-natives-test-home/.omp-dev/agent"));
 	}
 
 	#[test]
 	fn build_crash_log_path_tags_kind_and_pid() {
-		let dir = Path::new("/tmp/pi-natives-test-home/.mars/logs");
+		let dir = Path::new("/tmp/pi-natives-test-home/.omp/logs");
 		let panic_log = build_crash_log_path(dir, CrashKind::Panic, 4242, 1_700_000_000_000);
 		assert_eq!(
 			panic_log,
-			PathBuf::from("/tmp/pi-natives-test-home/.mars/logs/native-panic-4242-1700000000000.log")
+			PathBuf::from("/tmp/pi-natives-test-home/.omp/logs/native-panic-4242-1700000000000.log")
 		);
 		let alloc_log = build_crash_log_path(dir, CrashKind::Alloc, 99, 1);
 		assert_eq!(
 			alloc_log,
-			PathBuf::from("/tmp/pi-natives-test-home/.mars/logs/native-alloc-99-1.log")
+			PathBuf::from("/tmp/pi-natives-test-home/.omp/logs/native-alloc-99-1.log")
 		);
+	}
+
+	#[test]
+	fn unit_test_crash_reports_stay_out_of_the_real_logs_dir() {
+		let test_logs = test_logs_dir();
+		assert!(test_logs.starts_with(std::env::temp_dir()));
+		// SAFETY: getuid takes no arguments and cannot fail.
+		#[cfg(unix)]
+		assert!(test_logs.ends_with(format!("pi-natives-test-logs-{}", unsafe { libc::getuid() })));
+		for kind in [CrashKind::Panic, CrashKind::Alloc] {
+			let path = crash_log_path(kind).expect("a test build always has a crash log path");
+			assert_eq!(path.parent(), Some(test_logs.as_path()));
+		}
 	}
 }

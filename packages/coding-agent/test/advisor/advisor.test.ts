@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "bun:test";
-import { scaledTimeout } from "../test-timeout";
 import { type } from "@marsai-org/omptype";
 import { type AgentMessage, type AgentTelemetryConfig, Tokenizer } from "@marsai-org/agent-core";
 import {
@@ -38,6 +37,7 @@ import {
 	resolveAdvisorDeliveryChannel,
 } from "../../src/advisor";
 import { createAdvisorMessageCard } from "@marsai-org/tui/chat/advisor-message";
+import { setChatTranscriptDisplayPreferences } from "@marsai-org/tui/chat/display-preferences";
 import { getThemeByName } from "@marsai-org/tui/theme";
 import { obfuscateMessages } from "../../src/secrets/message-transform";
 import { SecretObfuscator } from "../../src/secrets/obfuscator";
@@ -336,13 +336,7 @@ describe("advisor", () => {
 					id: "ask-1",
 					name: "ask",
 					arguments: {
-						questions: [
-							{
-								id: "deploy",
-								question: "Authorize deployment?",
-								options: [{ label: "Yes" }, { label: "No" }],
-							},
-						],
+						html: '<form><p>Authorize deployment?</p><label><input type="radio" name="deploy" value="yes"> Yes</label><label><input type="radio" name="deploy" value="no"> No</label></form>',
 					},
 				},
 			],
@@ -352,8 +346,8 @@ describe("advisor", () => {
 			role: "toolResult",
 			toolCallId: "ask-1",
 			toolName: "ask",
-			content: [{ type: "text", text: "User selected: Yes" }],
-			details: { selectedOptions: ["Yes"] },
+			content: [{ type: "text", text: 'User answers:\n{\n  "deploy": "yes"\n}' }],
+			details: { answers: [{ name: "deploy", question: "Authorize deployment?", answer: "Yes" }] },
 			isError: false,
 			timestamp: 2,
 		} as unknown as AgentMessage;
@@ -365,28 +359,22 @@ describe("advisor", () => {
 				expandToolIO: true,
 			});
 
-			expect(compact).not.toContain("User selected: Yes");
-			expect(expanded).toContain('"question": "Authorize deployment?"');
-			expect(expanded).toContain('"label": "Yes"');
-			expect(expanded).toContain("User selected: Yes");
+			expect(compact).not.toContain('"deploy": "yes"');
+			expect(expanded).toContain("<p>Authorize deployment?</p>");
+			expect(expanded).toContain('value="no"> No</label>');
+			expect(expanded).toContain('"deploy": "yes"');
 		});
 
-		it("bounds long ask questions and custom answers with visible head and tail context", () => {
+		it("bounds long ask forms and answers with visible head and tail context", () => {
 			const questionEnd = "question-at-end";
 			const answerEnd = "answer-at-end";
 			const longQuestion = {
-				...(askCall as unknown as { content: { arguments: { questions: unknown[] } }[] }),
+				...(askCall as unknown as Record<string, unknown>),
 				content: [
 					{
 						...(askCall as unknown as { content: Record<string, unknown>[] }).content[0],
 						arguments: {
-							questions: [
-								{
-									id: "deploy",
-									question: `question-start ${"context ".repeat(1200)}${questionEnd}`,
-									options: [{ label: "Custom" }],
-								},
-							],
+							html: `<form><p>question-start ${"context\n".repeat(1200)}${questionEnd}</p><textarea name="answer"></textarea></form>`,
 						},
 					},
 				],
@@ -411,18 +399,8 @@ describe("advisor", () => {
 				role: "toolResult",
 				toolCallId: "ask-orphan",
 				toolName: "ask",
-				content: [{ type: "text", text: "deploy: Yes" }],
-				details: {
-					results: [
-						{
-							id: "deploy",
-							question: "Authorize production deployment?",
-							options: ["Yes", "No"],
-							multi: false,
-							selectedOptions: ["Yes"],
-						},
-					],
-				},
+				content: [{ type: "text", text: 'User answers:\n{\n  "deploy": "yes"\n}' }],
+				details: { answers: [{ name: "deploy", question: "Authorize production deployment?", answer: "Yes" }] },
 				isError: false,
 				timestamp: 2,
 			} as unknown as AgentMessage;
@@ -430,7 +408,7 @@ describe("advisor", () => {
 			const expanded = formatSessionHistoryMarkdown([orphan], { expandToolIO: true });
 
 			expect(expanded).toContain("Authorize production deployment?");
-			expect(expanded).toContain("deploy: Yes");
+			expect(expanded).toContain('"deploy": "yes"');
 		});
 
 		it("bounds expanded tool results with visible head and tail context", () => {
@@ -1128,6 +1106,19 @@ describe("advisor", () => {
 			expect(delivered).toEqual(["Queued but never flushed."]);
 		});
 
+		it("emits nothing from a cancelled review", async () => {
+			const delivered: string[] = [];
+			const tool = new AdviseTool(note => delivered.push(note));
+			const cancelled = new AbortController();
+			cancelled.abort();
+			tool.beginUpdate(false);
+			await tool.execute("x-0", { note: "Stale finding.", severity: "blocker" }, cancelled.signal);
+			expect(delivered).toEqual([]);
+			// Nothing was admitted either: a later review may raise it.
+			await tool.execute("x-1", { note: "Stale finding.", severity: "blocker" });
+			expect(delivered).toEqual(["Stale finding."]);
+		});
+
 		it("validates parameters using ArkType", () => {
 			const onAdvice = vi.fn();
 			const tool = new AdviseTool(onAdvice);
@@ -1701,6 +1692,52 @@ describe("advisor", () => {
 			expect(review).toContain("inspect the retry config");
 			expect(review).toContain("now raise the limit");
 		});
+		it("omits primary thinking blocks when includeReasoning is false, including across model switches", async () => {
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const agent = makeAgent(promptInputs);
+			let currentModelIdentity = "anthropic/claude-opus-5-5";
+			const messages: AgentMessage[] = [
+				{ role: "user", content: "verify the patch", timestamp: 1 } as AgentMessage,
+				{
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "Internal hypothesis that might anchor the reviewer." },
+						{ type: "text", text: "Observable answer with file:line evidence." },
+					],
+					timestamp: 2,
+				} as unknown as AgentMessage,
+			];
+			const runtime = new AdvisorRuntime(agent, {
+				snapshotMessages: () => messages,
+				includeReasoning: false,
+				getModelIdentity: () => currentModelIdentity,
+			});
+
+			runtime.onTurnEnd(messages);
+			await runtime.waitForCatchup(1_000, 1);
+			expect(promptInputs).toHaveLength(1);
+			const firstReview = promptText(promptInputs[0]);
+			expect(firstReview).toContain("Observable answer with file:line evidence.");
+			expect(firstReview).not.toContain("Internal hypothesis that might anchor the reviewer.");
+			expect(firstReview).not.toContain("_thinking:_");
+
+			// Switch advisor model identity and verify includeReasoning: false stays enforced
+			currentModelIdentity = "google-antigravity/gemini-4-argon";
+			messages.push({
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "Second turn private reasoning." },
+					{ type: "text", text: "Second turn observable output." },
+				],
+				timestamp: 3,
+			} as unknown as AgentMessage);
+			runtime.onTurnEnd(messages);
+			await runtime.waitForCatchup(1_000, 1);
+			expect(promptInputs).toHaveLength(2);
+			const secondReview = promptText(promptInputs[1]);
+			expect(secondReview).toContain("Second turn observable output.");
+			expect(secondReview).not.toContain("Second turn private reasoning.");
+		});
 
 		it("preserves the next user turn when an accepted empty stop is pruned", async () => {
 			const promptInputs: Array<string | AgentMessage[]> = [];
@@ -2068,6 +2105,43 @@ describe("advisor", () => {
 			expect(updateStates).toEqual([false]);
 		});
 
+		it("supersede cancels the review in flight and holds its update for the next dispatch", async () => {
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const firstStarted = Promise.withResolvers<void>();
+			const firstRelease = Promise.withResolvers<void>();
+			const secondStarted = Promise.withResolvers<void>();
+			const agent: AdvisorAgent = {
+				prompt: async input => {
+					promptInputs.push(input);
+					if (promptInputs.length === 1) {
+						firstStarted.resolve();
+						await firstRelease.promise;
+					} else {
+						secondStarted.resolve();
+					}
+				},
+				abort: () => firstRelease.resolve(),
+				reset: () => {},
+				state: { messages: [] },
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "handoff", timestamp: 1 } as AgentMessage];
+			const runtime = new AdvisorRuntime(agent, { snapshotMessages: () => messages });
+
+			runtime.onTurnEnd(messages);
+			await firstStarted.promise;
+			expect(runtime.supersede()).toBe(true);
+			// The cancelled review no longer counts as backlog.
+			expect(await runtime.waitForCatchup(1_000, 1)).toBe(true);
+			expect(promptInputs).toHaveLength(1);
+
+			messages.push({ role: "user", content: "fix", timestamp: 2 } as AgentMessage);
+			runtime.onTurnEnd(messages);
+			await secondStarted.promise;
+			const second = promptText(promptInputs[1]!);
+			expect(second).toContain("handoff");
+			expect(second).toContain("fix");
+		});
+
 		it("sends the batch when context maintenance fails", async () => {
 			const promptInputs: Array<string | AgentMessage[]> = [];
 			const { promise: promptStarted, resolve: startPrompt } = Promise.withResolvers<void>();
@@ -2142,6 +2216,122 @@ describe("advisor", () => {
 			expect(promptInputs).toHaveLength(1);
 			expect(promptText(promptInputs[0])).toContain(placeholder);
 			expect(promptText(promptInputs[0])).not.toContain(secret);
+		});
+
+		it("drops a tool call's replay signature when it rewrites the call arguments", async () => {
+			const secret = "ADVISOR_SIGNED_ARG_SECRET_123";
+			const obfuscator = new SecretObfuscator([{ type: "plain", content: secret }]);
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			// The Gemini signature attests to the arguments it was computed over,
+			// so it cannot ride along once those arguments are rewritten.
+			// https://ai.google.dev/gemini-api/docs/thought-signatures
+			const assistant = {
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: "call_1",
+						name: "bash",
+						arguments: { command: `deploy --token ${secret}` },
+						thoughtSignature: "c2lnbmVkLW9yaWdpbmFsLWNhbGw=",
+					},
+				],
+				api: "google-generative-ai",
+				provider: "google",
+				model: "gemini-3.5-flash",
+				usage: {
+					input: 1,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 2,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "toolUse",
+				timestamp: 1,
+			} as AssistantMessage;
+			// The advisor's own conversation replays this history to its model, so
+			// it goes through the same re-obfuscation the primary transcript does.
+			const agent: AdvisorAgent = {
+				prompt: async input => {
+					promptInputs.push(input);
+				},
+				abort: () => {},
+				reset: () => {},
+				state: { messages: [assistant] as AgentMessage[] },
+			};
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => [{ role: "user", content: "deploy it", timestamp: 2 } as AgentMessage],
+				obfuscator,
+			};
+			const runtime = new AdvisorRuntime(agent, host);
+
+			runtime.onTurnEnd();
+			await Promise.resolve();
+
+			expect(promptText(promptInputs[0])).not.toContain(secret);
+			const replayed = agent.state.messages[0];
+			expect(replayed?.role).toBe("assistant");
+			const block = (replayed as AssistantMessage).content[0];
+			expect(block?.type).toBe("toolCall");
+			expect(JSON.stringify(block?.type === "toolCall" ? block.arguments : {})).not.toContain(secret);
+			expect(block?.type === "toolCall" ? block.thoughtSignature : "kept").toBeUndefined();
+		});
+
+		it("drops a chat-completions reasoning_details envelope when it rewrites a later thinking block", async () => {
+			const secret = "ADVISOR_DETAILS_SECRET_123";
+			const obfuscator = new SecretObfuscator([{ type: "plain", content: secret }]);
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			// The first thinking block holds the turn's received `reasoning_details`,
+			// which carry the second block's raw text.
+			const assistant = {
+				role: "assistant",
+				content: [
+					{
+						type: "thinking",
+						thinking: "Plan.",
+						thinkingSignature: JSON.stringify({
+							reasoningDetails: [{ type: "reasoning.text", text: `Plan.Use ${secret} now.`, index: 0 }],
+							field: "reasoning",
+						}),
+					},
+					{ type: "text", text: "Working." },
+					{ type: "thinking", thinking: `Use ${secret} now.`, thinkingSignature: "reasoning" },
+				],
+				api: "openai-completions",
+				provider: "openrouter",
+				model: "google/gemini-3-pro-preview",
+				usage: {
+					input: 1,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 2,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: 1,
+			} as AssistantMessage;
+			const agent: AdvisorAgent = {
+				prompt: async input => {
+					promptInputs.push(input);
+				},
+				abort: () => {},
+				reset: () => {},
+				state: { messages: [assistant] as AgentMessage[] },
+			};
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => [{ role: "user", content: "go on", timestamp: 2 } as AgentMessage],
+				obfuscator,
+			};
+			const runtime = new AdvisorRuntime(agent, host);
+
+			runtime.onTurnEnd();
+			await Promise.resolve();
+
+			expect(JSON.stringify(agent.state.messages)).not.toContain(secret);
+			const first = (agent.state.messages[0] as AssistantMessage).content[0];
+			expect(first).toMatchObject({ type: "thinking", thinking: "Plan.", thinkingSignature: "reasoning" });
 		});
 
 		it("falls back to one redacted update when a regex secret spans source messages", async () => {
@@ -2423,6 +2613,176 @@ describe("advisor", () => {
 			const rendered = promptText(promptInputs[0]);
 			expect(rendered).toContain("elided");
 			expect(leakedSecretPieces(rendered, secret)).toEqual([]);
+		});
+
+		it("redacts one-line command previews before truncating them", async () => {
+			// Both secrets start inside the ~120-char preview and end past its cut.
+			const toolSecret = distinctSecret(120);
+			const userSecret = distinctSecret(240).slice(120);
+			const obfuscator = new SecretObfuscator([
+				{ type: "plain", content: toolSecret },
+				{ type: "plain", content: userSecret },
+			]);
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const agent = makeAgent(promptInputs);
+			const messages: AgentMessage[] = [
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "toolCall",
+							id: "c1",
+							name: "bash",
+							arguments: {
+								command: `cd /srv/app/releases/current && env DEPLOY_TOKEN=${toolSecret} ./deploy.sh`,
+							},
+						},
+					],
+					timestamp: 1,
+				} as unknown as AgentMessage,
+				{
+					role: "toolResult",
+					toolCallId: "c1",
+					toolName: "bash",
+					content: "deployed",
+					isError: false,
+					timestamp: 2,
+				} as unknown as AgentMessage,
+				{
+					role: "bashExecution",
+					command: `curl -sS https://api.example.com/v1/rotate -H "Authorization: Bearer ${userSecret}"`,
+					output: "rotated",
+					exitCode: 0,
+					cancelled: false,
+					truncated: false,
+					timestamp: 3,
+				} as unknown as AgentMessage,
+			];
+			const runtime = new AdvisorRuntime(agent, { snapshotMessages: () => messages, obfuscator });
+
+			runtime.onTurnEnd();
+			await runtime.waitForCatchup(1_000, 1);
+
+			const rendered = promptText(promptInputs[0]);
+			expect(rendered).toContain("→ bash(cd /srv/app/releases/current && env DEPLOY_TOKEN=");
+			expect(rendered).toContain("→ user-bash! curl -sS https://api.example.com/v1/rotate");
+			expect(leakedSecretPieces(rendered, toolSecret)).toEqual([]);
+			expect(leakedSecretPieces(rendered, userSecret)).toEqual([]);
+		});
+
+		it("redacts preview secrets that cross the cut at a space or run past any fixed window", async () => {
+			// Reviewer repros: a two-word plain secret straddling the cut, a regex
+			// secret longer than 8 KiB starting inside the visible part, a regex
+			// whose lookahead context lies past the cut (the secret itself fits),
+			// and a short replacement that pulls a later secret into view.
+			const spaced = "SECRETONE SECRETTWO";
+			const longToken = `tok_${"z".repeat(9 * 1024)}`;
+			const pulledIn = `SECRET_${"b".repeat(200)}`;
+			const obfuscator = new SecretObfuscator([
+				{ type: "plain", content: spaced },
+				{ type: "plain", content: pulledIn },
+				{ type: "regex", content: "tok_[a-z0-9]+" },
+				{ type: "regex", content: "LOOKSECRET(?= LOOKTAIL)" },
+				{ type: "regex", content: "A{100}(?= x{40}END)", mode: "replace", replacement: "[redacted]" },
+			]);
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const agent = makeAgent(promptInputs);
+			const messages: AgentMessage[] = [
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "toolCall",
+							id: "c1",
+							name: "bash",
+							arguments: { command: `${"p".repeat(110)}${spaced} suffix` },
+						},
+						{
+							type: "toolCall",
+							id: "c2",
+							name: "bash",
+							arguments: { command: `${"r".repeat(109)}LOOKSECRET LOOKTAIL suffix` },
+						},
+					],
+					timestamp: 1,
+				} as unknown as AgentMessage,
+				{
+					role: "toolResult",
+					toolCallId: "c1",
+					toolName: "bash",
+					content: "ok",
+					isError: false,
+					timestamp: 2,
+				} as unknown as AgentMessage,
+				{
+					role: "toolResult",
+					toolCallId: "c2",
+					toolName: "bash",
+					content: "ok",
+					isError: false,
+					timestamp: 2,
+				} as unknown as AgentMessage,
+				{
+					role: "bashExecution",
+					command: `${"q".repeat(100)} ${longToken}`,
+					output: "",
+					exitCode: 0,
+					timestamp: 3,
+				} as unknown as AgentMessage,
+				{
+					role: "bashExecution",
+					command: `${"A".repeat(100)} ${"x".repeat(40)}END ${pulledIn} suffix`,
+					output: "",
+					exitCode: 0,
+					timestamp: 4,
+				} as unknown as AgentMessage,
+			];
+			const runtime = new AdvisorRuntime(agent, { snapshotMessages: () => messages, obfuscator });
+
+			runtime.onTurnEnd();
+			await runtime.waitForCatchup(1_000, 1);
+
+			const rendered = promptText(promptInputs[0]);
+			expect(rendered).toContain(`→ bash(${"p".repeat(110)}`);
+			expect(rendered).toContain(`→ user-bash! ${"q".repeat(100)}`);
+			expect(rendered).not.toContain("SECRETONE");
+			expect(rendered).not.toContain("LOOKSECRET");
+			expect(rendered).not.toContain("tok_zzz");
+			expect(rendered).not.toContain("SECRET_b");
+		});
+
+		it("redacts user execution sources in advisor history before cutting their previews", async () => {
+			const secret = distinctSecret(80);
+			const obfuscator = new SecretObfuscator([{ type: "plain", content: secret }]);
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const agent = makeAgent(promptInputs);
+			const prefix = "x".repeat(103);
+			agent.state.messages.push(
+				{
+					role: "bashExecution",
+					command: `echo ${prefix}${secret}`,
+					exitCode: 0,
+					timestamp: 1,
+				} as unknown as AgentMessage,
+				{
+					role: "pythonExecution",
+					code: `print("${prefix}${secret}")`,
+					exitCode: 0,
+					timestamp: 2,
+				} as unknown as AgentMessage,
+			);
+			const runtime = new AdvisorRuntime(agent, {
+				snapshotMessages: () => [{ role: "user", content: "review the execution", timestamp: 3 } as AgentMessage],
+				obfuscator,
+			});
+
+			runtime.onTurnEnd();
+			await runtime.waitForCatchup(1_000, 1);
+
+			const bash = agent.state.messages[0] as AgentMessage & { command: string };
+			const python = agent.state.messages[1] as AgentMessage & { code: string };
+			expect(leakedSecretPieces(bash.command, secret)).toEqual([]);
+			expect(leakedSecretPieces(python.code, secret)).toEqual([]);
 		});
 		it("does not scan tool-call arguments hidden by the primary-argument preview", async () => {
 			const obfuscator = new SecretObfuscator([
@@ -4307,185 +4667,167 @@ describe("advisor", () => {
 			expect(promptInputs).toHaveLength(promptsAtHalt);
 		});
 
-		it(
-			"never holds the primary agent on the catch-up gate while the advisor is failing",
-			async () => {
-				// CRITICAL contract: a broken advisor (wrong model, dead endpoint)
-				// must not stall the primary agent — not even for one hook. The
-				// onTurnError hook here NEVER resolves, simulating a wedged host
-				// callback; a parked waiter must still be released the moment the
-				// advisor turn fails, and later waits must resolve immediately while
-				// the advisor is mid-failure.
-				const agent: AdvisorAgent = {
-					prompt: async () => {
-						throw new Error("socket hang up");
-					},
-					abort: () => {},
-					reset: () => {},
-					state: { messages: [] },
-				};
-				const messages: AgentMessage[] = [{ role: "user", content: "aaa", timestamp: 1 } as AgentMessage];
-				const host: AdvisorRuntimeHost = {
-					snapshotMessages: () => messages,
-					onTurnError: () => new Promise<undefined>(() => {}),
-				};
-				const runtime = new AdvisorRuntime(agent, host, 60_000);
+		it("never holds the primary agent on the catch-up gate while the advisor is failing", async () => {
+			// CRITICAL contract: a broken advisor (wrong model, dead endpoint)
+			// must not stall the primary agent — not even for one hook. The
+			// onTurnError hook here NEVER resolves, simulating a wedged host
+			// callback; a parked waiter must still be released the moment the
+			// advisor turn fails, and later waits must resolve immediately while
+			// the advisor is mid-failure.
+			const agent: AdvisorAgent = {
+				prompt: async () => {
+					throw new Error("socket hang up");
+				},
+				abort: () => {},
+				reset: () => {},
+				state: { messages: [] },
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "aaa", timestamp: 1 } as AgentMessage];
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => messages,
+				onTurnError: () => new Promise<undefined>(() => {}),
+			};
+			const runtime = new AdvisorRuntime(agent, host, 60_000);
 
-				runtime.onTurnEnd(messages);
-				const started = performance.now();
-				// Parked with a huge budget: must release on the failure, not the timer.
-				await runtime.waitForCatchup(60_000, 1);
-				expect(performance.now() - started).toBeLessThan(2_000);
+			runtime.onTurnEnd(messages);
+			const started = performance.now();
+			// Parked with a huge budget: must release on the failure, not the timer.
+			await runtime.waitForCatchup(60_000, 1);
+			expect(performance.now() - started).toBeLessThan(2_000);
 
-				// While the advisor is mid-failure (retry pending), new waits are free.
-				const again = performance.now();
-				await runtime.waitForCatchup(60_000, 1);
-				expect(performance.now() - again).toBeLessThan(100);
-				runtime.dispose();
-			},
-			scaledTimeout(10000),
-		);
+			// While the advisor is mid-failure (retry pending), new waits are free.
+			const again = performance.now();
+			await runtime.waitForCatchup(60_000, 1);
+			expect(performance.now() - again).toBeLessThan(100);
+			runtime.dispose();
+		}, 10_000);
 
-		it(
-			"holds a recovery-aware catch-up through the failure but releases it on a terminal quota pause",
-			async () => {
-				// Headless shutdown drains wait through a failing turn so disposal cannot
-				// abort the host's fallback switch. A recovery that ends in a quota pause
-				// can never drain, so the waiter must be released then — not held to its
-				// (ten-minute, in print mode) deadline.
-				const agent: AdvisorAgent = {
-					prompt: async () => {
-						throw new Error("insufficient_quota: you have exceeded your rate limit");
-					},
-					abort: () => {},
-					reset: () => {},
-					state: { messages: [] },
-				};
-				const messages: AgentMessage[] = [{ role: "user", content: "quota-turn", timestamp: 1 } as AgentMessage];
-				const recoveryStarted = Promise.withResolvers<void>();
-				const recoveryResult = Promise.withResolvers<boolean>();
-				const host: AdvisorRuntimeHost = {
-					snapshotMessages: () => messages,
-					onTurnError: () => {
-						recoveryStarted.resolve();
-						return recoveryResult.promise;
-					},
-					notifyQuotaExhausted: () => {},
-				};
-				const runtime = new AdvisorRuntime(agent, host, 0);
+		it("holds a recovery-aware catch-up through the failure but releases it on a terminal quota pause", async () => {
+			// Headless shutdown drains wait through a failing turn so disposal cannot
+			// abort the host's fallback switch. A recovery that ends in a quota pause
+			// can never drain, so the waiter must be released then — not held to its
+			// (ten-minute, in print mode) deadline.
+			const agent: AdvisorAgent = {
+				prompt: async () => {
+					throw new Error("insufficient_quota: you have exceeded your rate limit");
+				},
+				abort: () => {},
+				reset: () => {},
+				state: { messages: [] },
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "quota-turn", timestamp: 1 } as AgentMessage];
+			const recoveryStarted = Promise.withResolvers<void>();
+			const recoveryResult = Promise.withResolvers<boolean>();
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => messages,
+				onTurnError: () => {
+					recoveryStarted.resolve();
+					return recoveryResult.promise;
+				},
+				notifyQuotaExhausted: () => {},
+			};
+			const runtime = new AdvisorRuntime(agent, host, 0);
 
-				runtime.onTurnEnd(messages);
-				let settled = false;
-				const catchup = runtime
-					.waitForCatchup(60_000, 1, undefined, { waitThroughRecovery: true })
-					.then(caughtUp => {
-						settled = true;
-						return caughtUp;
-					});
-				// A failure-released waiter settles before onTurnError runs, so its
-				// continuation is already queued ahead of this one.
-				await recoveryStarted.promise;
-				expect(settled).toBe(false);
+			runtime.onTurnEnd(messages);
+			let settled = false;
+			const catchup = runtime.waitForCatchup(60_000, 1, undefined, { waitThroughRecovery: true }).then(caughtUp => {
+				settled = true;
+				return caughtUp;
+			});
+			// A failure-released waiter settles before onTurnError runs, so its
+			// continuation is already queued ahead of this one.
+			await recoveryStarted.promise;
+			expect(settled).toBe(false);
 
-				// No fallback available: the runtime latches its quota pause.
-				const released = performance.now();
-				recoveryResult.resolve(false);
-				expect(await catchup).toBe(false);
-				expect(performance.now() - released).toBeLessThan(2_000);
-				expect(runtime.quotaExhausted).toBe(true);
-				runtime.dispose();
-			},
-			scaledTimeout(10000),
-		);
+			// No fallback available: the runtime latches its quota pause.
+			const released = performance.now();
+			recoveryResult.resolve(false);
+			expect(await catchup).toBe(false);
+			expect(performance.now() - released).toBeLessThan(2_000);
+			expect(runtime.quotaExhausted).toBe(true);
+			runtime.dispose();
+		}, 10_000);
 
-		it(
-			"releases a recovery-aware catch-up created while a session transition is paused",
-			async () => {
-				// A paused runtime cannot drain until the transition resumes, which never
-				// happens on a shutdown path. A drain waiter created after the pause must
-				// release at once instead of parking for its (ten-minute) budget.
-				let abortPrompt: ((reason: unknown) => void) | undefined;
-				const agent: AdvisorAgent = {
-					prompt: () => {
-						const { promise, reject } = Promise.withResolvers<void>();
-						abortPrompt = reject;
-						return promise;
-					},
-					abort: reason => abortPrompt?.(new Error(String(reason))),
-					reset: () => {},
-					state: { messages: [] },
-				};
-				const messages: AgentMessage[] = [{ role: "user", content: "paused-turn", timestamp: 1 } as AgentMessage];
-				const host: AdvisorRuntimeHost = { snapshotMessages: () => messages };
-				const runtime = new AdvisorRuntime(agent, host, 0);
+		it("releases a recovery-aware catch-up created while a session transition is paused", async () => {
+			// A paused runtime cannot drain until the transition resumes, which never
+			// happens on a shutdown path. A drain waiter created after the pause must
+			// release at once instead of parking for its (ten-minute) budget.
+			let abortPrompt: ((reason: unknown) => void) | undefined;
+			const agent: AdvisorAgent = {
+				prompt: () => {
+					const { promise, reject } = Promise.withResolvers<void>();
+					abortPrompt = reject;
+					return promise;
+				},
+				abort: reason => abortPrompt?.(new Error(String(reason))),
+				reset: () => {},
+				state: { messages: [] },
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "paused-turn", timestamp: 1 } as AgentMessage];
+			const host: AdvisorRuntimeHost = { snapshotMessages: () => messages };
+			const runtime = new AdvisorRuntime(agent, host, 0);
 
-				runtime.onTurnEnd(messages);
-				await settleUntil(() => abortPrompt !== undefined);
-				await runtime.pauseForSessionTransition();
-				expect(runtime.backlog).toBeGreaterThan(0);
+			runtime.onTurnEnd(messages);
+			await settleUntil(() => abortPrompt !== undefined);
+			await runtime.pauseForSessionTransition();
+			expect(runtime.backlog).toBeGreaterThan(0);
 
-				const started = performance.now();
-				expect(await runtime.waitForCatchup(60_000, 1, undefined, { waitThroughRecovery: true })).toBe(false);
-				expect(performance.now() - started).toBeLessThan(100);
-				runtime.dispose();
-			},
-			scaledTimeout(10000),
-		);
+			const started = performance.now();
+			expect(await runtime.waitForCatchup(60_000, 1, undefined, { waitThroughRecovery: true })).toBe(false);
+			expect(performance.now() - started).toBeLessThan(100);
+			runtime.dispose();
+		}, 10_000);
 
-		it(
-			"survives a poisoned message without throwing into the caller or losing the delta",
-			async () => {
-				// CRITICAL contract: an advisor render failure (throwing getter,
-				// formatter bug) must neither propagate into the primary agent's
-				// turn-end callback nor park it on the catch-up gate — and the
-				// unrendered delta must survive for the next turn.
-				const promptInputs: Array<string | AgentMessage[]> = [];
-				const agent: AdvisorAgent = {
-					prompt: async input => {
-						promptInputs.push(input);
-					},
-					abort: () => {},
-					reset: () => {},
-					state: { messages: [] },
-				};
-				const messages: AgentMessage[] = [{ role: "user", content: "aaa", timestamp: 1 } as AgentMessage];
-				const host: AdvisorRuntimeHost = {
-					snapshotMessages: () => messages,
-				};
-				const runtime = new AdvisorRuntime(agent, host, 0);
-				runtime.onTurnEnd(messages);
-				await settleUntil(() => promptInputs.length >= 1);
-				expect(promptInputs).toHaveLength(1);
+		it("survives a poisoned message without throwing into the caller or losing the delta", async () => {
+			// CRITICAL contract: an advisor render failure (throwing getter,
+			// formatter bug) must neither propagate into the primary agent's
+			// turn-end callback nor park it on the catch-up gate — and the
+			// unrendered delta must survive for the next turn.
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const agent: AdvisorAgent = {
+				prompt: async input => {
+					promptInputs.push(input);
+				},
+				abort: () => {},
+				reset: () => {},
+				state: { messages: [] },
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "aaa", timestamp: 1 } as AgentMessage];
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => messages,
+			};
+			const runtime = new AdvisorRuntime(agent, host, 0);
+			runtime.onTurnEnd(messages);
+			await settleUntil(() => promptInputs.length >= 1);
+			expect(promptInputs).toHaveLength(1);
 
-				// Poison: reading `content` throws — during the size probe or render.
-				const poisoned = {
-					role: "user",
-					get content(): string {
-						throw new Error("poisoned message");
-					},
-					timestamp: 2,
-				} as AgentMessage;
-				messages.push(poisoned);
-				runtime.onTurnEnd(messages);
-				// A parked primary must not wait out the catch-up budget.
-				const started = performance.now();
-				await runtime.waitForCatchup(60_000, 1);
-				expect(performance.now() - started).toBeLessThan(2_000);
-				await settleUntil(() => runtime.backlog === 0);
+			// Poison: reading `content` throws — during the size probe or render.
+			const poisoned = {
+				role: "user",
+				get content(): string {
+					throw new Error("poisoned message");
+				},
+				timestamp: 2,
+			} as AgentMessage;
+			messages.push(poisoned);
+			runtime.onTurnEnd(messages);
+			// A parked primary must not wait out the catch-up budget.
+			const started = performance.now();
+			await runtime.waitForCatchup(60_000, 1);
+			expect(performance.now() - started).toBeLessThan(2_000);
+			await settleUntil(() => runtime.backlog === 0);
 
-				// Replace the poison with a healthy message: the cursor was restored,
-				// so the next turn re-renders from the failed position.
-				messages[1] = { role: "user", content: "bbb-recovered", timestamp: 2 } as AgentMessage;
-				messages.push({ role: "user", content: "ccc", timestamp: 3 } as AgentMessage);
-				runtime.onTurnEnd(messages);
-				await settleUntil(() => promptInputs.length >= 2);
-				expect(promptInputs).toHaveLength(2);
-				expect(promptText(promptInputs[1])).toContain("bbb-recovered");
-				expect(promptText(promptInputs[1])).toContain("ccc");
-				runtime.dispose();
-			},
-			scaledTimeout(10000),
-		);
+			// Replace the poison with a healthy message: the cursor was restored,
+			// so the next turn re-renders from the failed position.
+			messages[1] = { role: "user", content: "bbb-recovered", timestamp: 2 } as AgentMessage;
+			messages.push({ role: "user", content: "ccc", timestamp: 3 } as AgentMessage);
+			runtime.onTurnEnd(messages);
+			await settleUntil(() => promptInputs.length >= 2);
+			expect(promptInputs).toHaveLength(2);
+			expect(promptText(promptInputs[1])).toContain("bbb-recovered");
+			expect(promptText(promptInputs[1])).toContain("ccc");
+			runtime.dispose();
+		}, 10_000);
 
 		// The live incident shape: ONE agent + ONE advisor froze the whole
 		// process when a post-reset replay rendered a multi-MB transcript. These
@@ -4508,191 +4850,171 @@ describe("advisor", () => {
 				timeoutMs = 10_000,
 			): Promise<void> => settleUntil(() => prompts.length >= count, timeoutMs);
 
-			it(
-				"delivers a multi-MB transcript replay completely",
-				async () => {
-					const promptInputs: Array<string | AgentMessage[]> = [];
-					const agent: AdvisorAgent = {
-						prompt: async input => {
-							promptInputs.push(input);
-						},
-						abort: () => {},
-						reset: () => {},
-						state: { messages: [] },
-					};
-					// ~2000 × 5KB ≈ 10MB replay — the post-reset/first-enable shape.
-					const messages = Array.from({ length: 2000 }, (_, i) => bigMessage(i));
-					const host: AdvisorRuntimeHost = {
-						snapshotMessages: () => messages,
-					};
-					const runtime = new AdvisorRuntime(agent, host, 0);
-					runtime.onTurnEnd(messages);
-					await waitForPrompts(promptInputs, 1);
-					expect(promptInputs).toHaveLength(1);
-					// Nothing dropped: first and last transcript messages both rendered.
-					expect(promptText(promptInputs[0])).toContain("msg-0 ");
-					expect(promptText(promptInputs[0])).toContain("msg-1999 ");
-					runtime.dispose();
-				},
-				scaledTimeout(20000),
-			);
+			it("delivers a multi-MB transcript replay completely", async () => {
+				const promptInputs: Array<string | AgentMessage[]> = [];
+				const agent: AdvisorAgent = {
+					prompt: async input => {
+						promptInputs.push(input);
+					},
+					abort: () => {},
+					reset: () => {},
+					state: { messages: [] },
+				};
+				// ~2000 × 5KB ≈ 10MB replay — the post-reset/first-enable shape.
+				const messages = Array.from({ length: 2000 }, (_, i) => bigMessage(i));
+				const host: AdvisorRuntimeHost = {
+					snapshotMessages: () => messages,
+				};
+				const runtime = new AdvisorRuntime(agent, host, 0);
+				runtime.onTurnEnd(messages);
+				await waitForPrompts(promptInputs, 1);
+				expect(promptInputs).toHaveLength(1);
+				// Nothing dropped: first and last transcript messages both rendered.
+				expect(promptText(promptInputs[0])).toContain("msg-0 ");
+				expect(promptText(promptInputs[0])).toContain("msg-1999 ");
+				runtime.dispose();
+			}, 20_000);
 
-			it(
-				"pairs a toolCall with its non-adjacent toolResult inside one update",
-				async () => {
-					const promptInputs: Array<string | AgentMessage[]> = [];
-					const agent: AdvisorAgent = {
-						prompt: async input => {
-							promptInputs.push(input);
-						},
-						abort: () => {},
-						reset: () => {},
-						state: { messages: [] },
-					};
-					// The toolCall sits at index 99 and its result arrives 49 messages
-					// later (index 148), far past any adjacency window: only the
-					// whole-delta result index can pair them.
-					const messages: AgentMessage[] = Array.from({ length: 150 }, (_, i) => bigMessage(i, 64));
-					messages[99] = {
-						role: "assistant",
-						content: [{ type: "toolCall", id: "call-split", name: "read", arguments: { path: "x" } }],
-						timestamp: 99,
-					} as unknown as AgentMessage;
-					messages[100] = {
-						role: "custom",
-						customType: "hook",
-						content: "interleaved",
-						timestamp: 100,
-					} as AgentMessage;
-					messages[148] = {
-						role: "toolResult",
-						toolCallId: "call-split",
-						content: [{ type: "text", text: "result-body" }],
-						timestamp: 148,
-					} as AgentMessage;
-					const host: AdvisorRuntimeHost = {
-						snapshotMessages: () => messages,
-					};
-					const runtime = new AdvisorRuntime(agent, host, 0);
-					runtime.onTurnEnd(messages);
-					await waitForPrompts(promptInputs, 1);
-					expect(promptInputs).toHaveLength(1);
-					expect(promptText(promptInputs[0])).toContain("read(");
-					// The call+result pair rendered as completed, never as a spurious
-					// in-flight call.
-					expect(promptText(promptInputs[0])).toContain("⇒ ok");
-					expect(promptText(promptInputs[0])).not.toContain("⇒ pending");
-					runtime.dispose();
-				},
-				scaledTimeout(20000),
-			);
+			it("pairs a toolCall with its non-adjacent toolResult inside one update", async () => {
+				const promptInputs: Array<string | AgentMessage[]> = [];
+				const agent: AdvisorAgent = {
+					prompt: async input => {
+						promptInputs.push(input);
+					},
+					abort: () => {},
+					reset: () => {},
+					state: { messages: [] },
+				};
+				// The toolCall sits at index 99 and its result arrives 49 messages
+				// later (index 148), far past any adjacency window: only the
+				// whole-delta result index can pair them.
+				const messages: AgentMessage[] = Array.from({ length: 150 }, (_, i) => bigMessage(i, 64));
+				messages[99] = {
+					role: "assistant",
+					content: [{ type: "toolCall", id: "call-split", name: "read", arguments: { path: "x" } }],
+					timestamp: 99,
+				} as unknown as AgentMessage;
+				messages[100] = {
+					role: "custom",
+					customType: "hook",
+					content: "interleaved",
+					timestamp: 100,
+				} as AgentMessage;
+				messages[148] = {
+					role: "toolResult",
+					toolCallId: "call-split",
+					content: [{ type: "text", text: "result-body" }],
+					timestamp: 148,
+				} as AgentMessage;
+				const host: AdvisorRuntimeHost = {
+					snapshotMessages: () => messages,
+				};
+				const runtime = new AdvisorRuntime(agent, host, 0);
+				runtime.onTurnEnd(messages);
+				await waitForPrompts(promptInputs, 1);
+				expect(promptInputs).toHaveLength(1);
+				expect(promptText(promptInputs[0])).toContain("read(");
+				// The call+result pair rendered as completed, never as a spurious
+				// in-flight call.
+				expect(promptText(promptInputs[0])).toContain("⇒ ok");
+				expect(promptText(promptInputs[0])).not.toContain("⇒ pending");
+				runtime.dispose();
+			}, 20_000);
 
-			it(
-				"delivers a single turn carrying a multi-MB payload",
-				async () => {
-					const promptInputs: Array<string | AgentMessage[]> = [];
-					const agent: AdvisorAgent = {
-						prompt: async input => {
-							promptInputs.push(input);
-						},
-						abort: () => {},
-						reset: () => {},
-						state: { messages: [] },
-					};
-					const messages: AgentMessage[] = [{ role: "user", content: "before", timestamp: 1 } as AgentMessage];
-					const host: AdvisorRuntimeHost = {
-						snapshotMessages: () => messages,
-					};
-					const runtime = new AdvisorRuntime(agent, host, 0);
-					runtime.onTurnEnd(messages);
-					await waitForPrompts(promptInputs, 1);
-					expect(promptInputs).toHaveLength(1);
+			it("delivers a single turn carrying a multi-MB payload", async () => {
+				const promptInputs: Array<string | AgentMessage[]> = [];
+				const agent: AdvisorAgent = {
+					prompt: async input => {
+						promptInputs.push(input);
+					},
+					abort: () => {},
+					reset: () => {},
+					state: { messages: [] },
+				};
+				const messages: AgentMessage[] = [{ role: "user", content: "before", timestamp: 1 } as AgentMessage];
+				const host: AdvisorRuntimeHost = {
+					snapshotMessages: () => messages,
+				};
+				const runtime = new AdvisorRuntime(agent, host, 0);
+				runtime.onTurnEnd(messages);
+				await waitForPrompts(promptInputs, 1);
+				expect(promptInputs).toHaveLength(1);
 
-					// One turn, one message, multi-MB body (an edit-diff-sized payload)
-					// must deliver completely.
-					messages.push({
-						role: "assistant",
-						content: [{ type: "text", text: `huge ${"y".repeat(3_000_000)}` }],
-						timestamp: 2,
-					} as AgentMessage);
-					runtime.onTurnEnd(messages);
-					await waitForPrompts(promptInputs, 2);
-					expect(promptInputs).toHaveLength(2);
-					expect(promptText(promptInputs[1])).toContain("huge ");
-					runtime.dispose();
-				},
-				scaledTimeout(20000),
-			);
+				// One turn, one message, multi-MB body (an edit-diff-sized payload)
+				// must deliver completely.
+				messages.push({
+					role: "assistant",
+					content: [{ type: "text", text: `huge ${"y".repeat(3_000_000)}` }],
+					timestamp: 2,
+				} as AgentMessage);
+				runtime.onTurnEnd(messages);
+				await waitForPrompts(promptInputs, 2);
+				expect(promptInputs).toHaveLength(2);
+				expect(promptText(promptInputs[1])).toContain("huge ");
+				runtime.dispose();
+			}, 20_000);
 
-			it(
-				"replays the full transcript after a reset lands between renders",
-				async () => {
-					const promptInputs: Array<string | AgentMessage[]> = [];
-					const agent: AdvisorAgent = {
-						prompt: async input => {
-							promptInputs.push(input);
-						},
-						abort: () => {},
-						reset: () => {},
-						state: { messages: [] },
-					};
-					const messages = Array.from({ length: 400 }, (_, i) => bigMessage(i));
-					const host: AdvisorRuntimeHost = {
-						snapshotMessages: () => messages,
-					};
-					const runtime = new AdvisorRuntime(agent, host, 0);
-					runtime.onTurnEnd(messages);
-					runtime.reset();
-					runtime.onTurnEnd(messages);
-					await waitForPrompts(promptInputs, 1);
-					// The aborted pre-reset render must not have advanced the cursor:
-					// the post-reset replay carries the whole transcript.
-					const replay = promptInputs.find(
-						input => promptText(input).includes("msg-0 ") && promptText(input).includes("msg-399 "),
-					);
-					expect(replay).toBeDefined();
-					runtime.dispose();
-				},
-				scaledTimeout(20000),
-			);
+			it("replays the full transcript after a reset lands between renders", async () => {
+				const promptInputs: Array<string | AgentMessage[]> = [];
+				const agent: AdvisorAgent = {
+					prompt: async input => {
+						promptInputs.push(input);
+					},
+					abort: () => {},
+					reset: () => {},
+					state: { messages: [] },
+				};
+				const messages = Array.from({ length: 400 }, (_, i) => bigMessage(i));
+				const host: AdvisorRuntimeHost = {
+					snapshotMessages: () => messages,
+				};
+				const runtime = new AdvisorRuntime(agent, host, 0);
+				runtime.onTurnEnd(messages);
+				runtime.reset();
+				runtime.onTurnEnd(messages);
+				await waitForPrompts(promptInputs, 1);
+				// The aborted pre-reset render must not have advanced the cursor:
+				// the post-reset replay carries the whole transcript.
+				const replay = promptInputs.find(
+					input => promptText(input).includes("msg-0 ") && promptText(input).includes("msg-399 "),
+				);
+				expect(replay).toBeDefined();
+				runtime.dispose();
+			}, 20_000);
 
-			it(
-				"delivers interleaved turns in order without loss",
-				async () => {
-					const promptInputs: Array<string | AgentMessage[]> = [];
-					const agent: AdvisorAgent = {
-						prompt: async input => {
-							promptInputs.push(input);
-						},
-						abort: () => {},
-						reset: () => {},
-						state: { messages: [] },
-					};
-					const messages = Array.from({ length: 300 }, (_, i) => bigMessage(i));
-					const host: AdvisorRuntimeHost = {
-						snapshotMessages: () => messages,
-					};
-					const runtime = new AdvisorRuntime(agent, host, 0);
-					runtime.onTurnEnd(messages);
-					// Second turn arrives immediately behind the first.
-					messages.push({ role: "user", content: "late-arrival tail", timestamp: 300 } as AgentMessage);
-					runtime.onTurnEnd(messages);
-					await settleUntil(
-						() => promptInputs.some(input => promptText(input).includes("late-arrival tail")),
-						10_000,
-					);
-					const combined = promptInputs.map(i => promptText(i)).join("\n");
-					// Every message exactly once, ordering preserved.
-					expect(combined).toContain("msg-0 ");
-					expect(combined).toContain("msg-299 ");
-					expect(combined.indexOf("msg-299 ")).toBeGreaterThan(combined.indexOf("msg-0 "));
-					expect(combined.indexOf("late-arrival tail")).toBeGreaterThan(combined.indexOf("msg-299 "));
-					expect(combined.match(/msg-150 /g)).toHaveLength(1);
-					expect(combined.match(/late-arrival tail/g)).toHaveLength(1);
-					runtime.dispose();
-				},
-				scaledTimeout(20000),
-			);
+			it("delivers interleaved turns in order without loss", async () => {
+				const promptInputs: Array<string | AgentMessage[]> = [];
+				const agent: AdvisorAgent = {
+					prompt: async input => {
+						promptInputs.push(input);
+					},
+					abort: () => {},
+					reset: () => {},
+					state: { messages: [] },
+				};
+				const messages = Array.from({ length: 300 }, (_, i) => bigMessage(i));
+				const host: AdvisorRuntimeHost = {
+					snapshotMessages: () => messages,
+				};
+				const runtime = new AdvisorRuntime(agent, host, 0);
+				runtime.onTurnEnd(messages);
+				// Second turn arrives immediately behind the first.
+				messages.push({ role: "user", content: "late-arrival tail", timestamp: 300 } as AgentMessage);
+				runtime.onTurnEnd(messages);
+				await settleUntil(
+					() => promptInputs.some(input => promptText(input).includes("late-arrival tail")),
+					10_000,
+				);
+				const combined = promptInputs.map(i => promptText(i)).join("\n");
+				// Every message exactly once, ordering preserved.
+				expect(combined).toContain("msg-0 ");
+				expect(combined).toContain("msg-299 ");
+				expect(combined.indexOf("msg-299 ")).toBeGreaterThan(combined.indexOf("msg-0 "));
+				expect(combined.indexOf("late-arrival tail")).toBeGreaterThan(combined.indexOf("msg-299 "));
+				expect(combined.match(/msg-150 /g)).toHaveLength(1);
+				expect(combined.match(/late-arrival tail/g)).toHaveLength(1);
+				runtime.dispose();
+			}, 20_000);
 		});
 
 		it("treats a clean prompt resolution with state.error as a failed turn (real Agent contract)", async () => {
@@ -5124,6 +5446,60 @@ describe("advisor", () => {
 			expect(failures).toEqual([]);
 		});
 
+		it("goes straight to the model fallback when the refused batch carried no reasoning", async () => {
+			const promptInputs: Array<string | AgentMessage[]> = [];
+			const failures: unknown[] = [];
+			const state: { messages: AgentMessage[]; error?: string } = { messages: [] };
+			let modelRefuses = true;
+			const agent: AdvisorAgent = {
+				prompt: async input => {
+					promptInputs.push(input);
+					state.error = modelRefuses ? "Refusal (bio): blocked under Anthropic's Usage Policy" : undefined;
+					state.messages.push({
+						role: "assistant",
+						content: [],
+						stopReason: modelRefuses ? "error" : "stop",
+						stopDetails: modelRefuses ? { type: "refusal", category: "bio" } : undefined,
+						errorMessage: state.error,
+						timestamp: promptInputs.length + 1,
+					} as unknown as AgentMessage);
+				},
+				abort: () => {},
+				reset: () => {},
+				rollbackTo: count => {
+					state.messages.length = count;
+					state.error = undefined;
+				},
+				state,
+			};
+			const messages = [
+				{ role: "assistant", content: [{ type: "text", text: "answer" }], timestamp: 1 } as AgentMessage,
+			];
+			let fallbackCalls = 0;
+			const runtime = new AdvisorRuntime(
+				agent,
+				{
+					snapshotMessages: () => messages,
+					notifyFailure: error => failures.push(error),
+					onTurnError: async () => {
+						fallbackCalls++;
+						modelRefuses = false;
+						return true;
+					},
+				},
+				0,
+			);
+
+			runtime.onTurnEnd(messages);
+			await settleUntil(() => runtime.backlog === 0);
+
+			// Stripping reasoning cannot change this batch, so the refused request is
+			// not resent byte-for-byte: refuse, switch models, the fallback answers.
+			expect(fallbackCalls).toBe(1);
+			expect(promptInputs).toHaveLength(2);
+			expect(failures).toEqual([]);
+		});
+
 		it("starts a fresh fallback cascade after the host declines to switch models", async () => {
 			const promptInputs: Array<string | AgentMessage[]> = [];
 			const failures: unknown[] = [];
@@ -5425,6 +5801,38 @@ describe("advisor", () => {
 			expect(error.message).toBe("provider failed");
 			expect(events).toEqual(["prompt:1", "hook:provider failed", "prompt:2"]);
 			expect(runtime.backlog).toBe(0);
+		});
+
+		it("backs off between consecutive failures and honors a provider retry hint", async () => {
+			const promptTimes: number[] = [];
+			const state: { messages: AgentMessage[]; error?: string } = { messages: [] };
+			const agent: AdvisorAgent = {
+				prompt: async () => {
+					promptTimes.push(performance.now());
+					// The 1st failure carries a 150 ms hint (above the 40 ms base); the 2nd has none.
+					state.error = promptTimes.length === 1 ? "429 rate limited retry-after-ms=150" : "provider failed";
+				},
+				abort: () => {},
+				reset: () => {
+					state.error = undefined;
+				},
+				state,
+			};
+			const messages: AgentMessage[] = [{ role: "user", content: "aaa", timestamp: 1 } as AgentMessage];
+			const failures: unknown[] = [];
+			const host: AdvisorRuntimeHost = {
+				snapshotMessages: () => messages,
+				notifyFailure: error => failures.push(error),
+			};
+			const runtime = new AdvisorRuntime(agent, host, 40);
+
+			runtime.onTurnEnd(messages);
+			await settleUntil(() => failures.length >= 1 && runtime.backlog === 0);
+
+			expect(promptTimes).toHaveLength(3);
+			// Hint wins over the 40 ms jittered base; the second wait is 80 ms doubled, minus at most 25% jitter.
+			expect(promptTimes[1] - promptTimes[0]).toBeGreaterThanOrEqual(145);
+			expect(promptTimes[2] - promptTimes[1]).toBeGreaterThanOrEqual(58);
 		});
 
 		it("calls onTurnError for each consecutive failure including the dropped third turn", async () => {
@@ -6638,6 +7046,24 @@ describe("advisor", () => {
 			const text = strip(card.render(30));
 			expect(text).toContain("truncated.");
 		});
+
+		it("caps collapsed note rows at advisorCollapsedLines and shows every row when expanded", async () => {
+			const uiTheme = await getThemeByName("dark");
+			if (!uiTheme) throw new Error("theme unavailable");
+			const note =
+				"This is a very long advisor note that will definitely exceed the restricted width constraint of thirty characters and should therefore wrap across multiple lines rather than getting truncated.";
+			const details = { notes: [{ note, severity: "concern" as const }] };
+			try {
+				setChatTranscriptDisplayPreferences({ advisorCollapsedLines: 1 });
+				const rows = createAdvisorMessageCard(details, () => false, uiTheme).render(30);
+				expect(rows.length).toBe(2);
+				expect(strip(rows)).not.toContain("truncated.");
+				const expanded = createAdvisorMessageCard(details, () => true, uiTheme);
+				expect(strip(expanded.render(30))).toContain("truncated.");
+			} finally {
+				setChatTranscriptDisplayPreferences({ advisorCollapsedLines: 0 });
+			}
+		});
 	});
 
 	// Regression: the advisor must not withhold interrupting advice from a turn
@@ -6658,6 +7084,7 @@ describe("advisor", () => {
 				expect(
 					resolveAdvisorDeliveryChannel({
 						severity,
+						continueSeverity: "nit",
 						autoResumeSuppressed: false,
 						streaming: false,
 						aborting: false,
@@ -6672,6 +7099,7 @@ describe("advisor", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "nit",
+					continueSeverity: "concern",
 					autoResumeSuppressed: false,
 					streaming: true,
 					aborting: false,
@@ -6682,6 +7110,7 @@ describe("advisor", () => {
 				expect(
 					resolveAdvisorDeliveryChannel({
 						severity,
+						continueSeverity: "concern",
 						autoResumeSuppressed: false,
 						streaming: true,
 						aborting: false,
@@ -6691,10 +7120,12 @@ describe("advisor", () => {
 			}
 		});
 
-		it("routes a non-interrupting nit to the aside queue regardless of state", () => {
+		it("routes a non-interrupting nit to the aside queue unless the primary is idle on a terminal answer", () => {
+			// A `nit` continue threshold only governs the terminal-answer case.
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "nit",
+					continueSeverity: "nit",
 					autoResumeSuppressed: true,
 					streaming: true,
 					aborting: true,
@@ -6703,6 +7134,7 @@ describe("advisor", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: undefined,
+					continueSeverity: "nit",
 					autoResumeSuppressed: false,
 					streaming: false,
 					aborting: false,
@@ -6716,6 +7148,7 @@ describe("advisor", () => {
 					expect(
 						resolveAdvisorDeliveryChannel({
 							severity,
+							continueSeverity: "blocker",
 							autoResumeSuppressed: false,
 							streaming,
 							aborting: false,
@@ -6725,85 +7158,52 @@ describe("advisor", () => {
 			}
 		});
 
-		it("preserves a late concern when the primary already ended with a terminal answer", () => {
-			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "concern",
-					autoResumeSuppressed: false,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-				}),
-			).toBe("preserve");
-		});
+		it.each([
+			{ severity: undefined, continueSeverity: "nit", channel: "steer" },
+			{ severity: "nit", continueSeverity: "concern", channel: "preserve" },
+			{ severity: "concern", continueSeverity: "concern", channel: "steer" },
+			{ severity: "concern", continueSeverity: "blocker", channel: "preserve" },
+			// #5628: a blocker always continues the run past a terminal answer.
+			{ severity: "blocker", continueSeverity: "blocker", channel: "steer" },
+		] as const)(
+			"after a terminal answer, $severity at continueSeverity=$continueSeverity → $channel",
+			({ severity, continueSeverity, channel }) => {
+				expect(
+					resolveAdvisorDeliveryChannel({
+						severity,
+						continueSeverity,
+						autoResumeSuppressed: false,
+						streaming: false,
+						aborting: false,
+						terminalAnswerNoQueuedWork: true,
+					}),
+				).toBe(channel);
+			},
+		);
 
-		it("steers a late blocker after a terminal answer so the primary continues and acknowledges it (#5628)", () => {
+		it("preserves a terminal continuation blocked by stop suppression, preserveOnly, or the cooldown", () => {
+			const terminal = {
+				severity: "concern",
+				continueSeverity: "concern",
+				autoResumeSuppressed: false,
+				streaming: false,
+				aborting: false,
+				terminalAnswerNoQueuedWork: true,
+			} as const;
+			expect(resolveAdvisorDeliveryChannel({ ...terminal, autoResumeSuppressed: true })).toBe("preserve");
+			expect(resolveAdvisorDeliveryChannel({ ...terminal, preserveOnly: true })).toBe("preserve");
+			// An aside would sit unseen in the idle yield queue; the card stays visible.
+			expect(resolveAdvisorDeliveryChannel({ ...terminal, interruptImmuneTurnActive: true })).toBe("preserve");
 			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "blocker",
-					autoResumeSuppressed: false,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-				}),
+				resolveAdvisorDeliveryChannel({ ...terminal, severity: "blocker", interruptImmuneTurnActive: true }),
 			).toBe("steer");
-		});
-
-		it("opts a late concern into steering with allowTerminalConcernSteering, without bypassing other guards", () => {
-			// Final-review continuation policy: a concern against a terminal answer
-			// MAY steer one continuation when the caller opts in — but stop/abort
-			// suppression, preserveOnly, and the immune-turn cooldown still win.
-			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "concern",
-					autoResumeSuppressed: false,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-					allowTerminalConcernSteering: true,
-				}),
-			).toBe("steer");
-			// Stop/abort suppression is not bypassed.
-			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "concern",
-					autoResumeSuppressed: true,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-					allowTerminalConcernSteering: true,
-				}),
-			).toBe("preserve");
-			// preserveOnly (headless/terminal-yield drain) is not bypassed.
-			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "concern",
-					autoResumeSuppressed: false,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-					allowTerminalConcernSteering: true,
-					preserveOnly: true,
-				}),
-			).toBe("preserve");
-			// The immune-turn cooldown is not bypassed.
-			expect(
-				resolveAdvisorDeliveryChannel({
-					severity: "concern",
-					autoResumeSuppressed: false,
-					streaming: false,
-					aborting: false,
-					terminalAnswerNoQueuedWork: true,
-					interruptImmuneTurnActive: true,
-					allowTerminalConcernSteering: true,
-				}),
-			).toBe("aside");
 		});
 
 		it("downgrades concern to aside during immune turns, but still steers a blocker (#5628)", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "concern",
+					continueSeverity: "concern",
 					autoResumeSuppressed: false,
 					streaming: true,
 					aborting: false,
@@ -6813,6 +7213,7 @@ describe("advisor", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "blocker",
+					continueSeverity: "concern",
 					autoResumeSuppressed: false,
 					streaming: false,
 					aborting: false,
@@ -6822,6 +7223,7 @@ describe("advisor", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "blocker",
+					continueSeverity: "concern",
 					autoResumeSuppressed: true,
 					streaming: false,
 					aborting: false,
@@ -6834,6 +7236,7 @@ describe("advisor", () => {
 				expect(
 					resolveAdvisorDeliveryChannel({
 						severity,
+						continueSeverity: "concern",
 						autoResumeSuppressed: true,
 						streaming: false,
 						aborting: false,
@@ -6848,6 +7251,7 @@ describe("advisor", () => {
 			expect(
 				resolveAdvisorDeliveryChannel({
 					severity: "blocker",
+					continueSeverity: "concern",
 					autoResumeSuppressed: true,
 					streaming: true,
 					aborting: true,
@@ -6860,6 +7264,7 @@ describe("advisor", () => {
 				expect(
 					resolveAdvisorDeliveryChannel({
 						severity,
+						continueSeverity: "concern",
 						autoResumeSuppressed: true,
 						streaming: true,
 						aborting: false,

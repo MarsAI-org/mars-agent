@@ -1,8 +1,7 @@
 //! Session-scoped snapshots, clipboard registers, and no-op loop state.
 
 use std::{
-	collections::{BTreeSet, HashMap},
-	mem::size_of,
+	collections::{BTreeSet, HashMap, VecDeque},
 	path::{Path, PathBuf},
 	sync::{Arc, LazyLock},
 };
@@ -19,10 +18,22 @@ pub const DEFAULT_MAX_VERSIONS_PER_PATH: usize = 4;
 /// bytes. Hash-map buckets, allocator rounding, and caller-held snapshots are
 /// outside this budget.
 pub const DEFAULT_MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-/// Files larger than this are never snapshotted from disk.
+/// Files larger than this are never snapshotted from disk: they get a tag
+/// (up to [`MAX_TAGGED_FILE_BYTES`]) but no retained text.
 pub const MAX_SNAPSHOT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Files larger than this get no tag at all: hashing them on every read
+/// costs more than anchored edits on them are worth.
+pub const MAX_TAGGED_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Consecutive identical no-ops before the guard escalates.
 pub const NOOP_HARD_LIMIT: u32 = 3;
+/// Displayed-line ranges kept, across all evicted versions, so a version
+/// recorded again after eviction regains what the session displayed of it.
+const MAX_RETIRED_RANGES: usize = 64 * 1024;
+/// Added plus removed lines past which a version change stops aligning the two
+/// texts to carry seen lines (a formatter pass, a wholesale rewrite); only the
+/// unchanged leading lines, and trailing ones when the line count holds, carry.
+/// Bounds the diff to `O(lines × CARRY_MAX_EDITS)`.
+const CARRY_MAX_EDITS: usize = 1024;
 
 /// One full-file version observed at a point in time.
 #[derive(Debug, Clone)]
@@ -64,10 +75,7 @@ impl Clipboard {
 	/// Merge named registers from a completed transaction.
 	pub fn commit_from(&mut self, fork: &Self) {
 		let Some(named) = &fork.named else { return };
-		self
-			.named
-			.get_or_insert_with(HashMap::new)
-			.extend(named.clone());
+		self.named.get_or_insert_default().extend(named.clone());
 	}
 }
 
@@ -122,8 +130,13 @@ pub fn seen_lines_from_body(body: &str) -> Vec<u32> {
 	seen
 }
 
+#[derive(Clone)]
 struct StoredSnapshot {
 	snapshot: Snapshot,
+	/// Lines carried from the version this one replaced, held back while the
+	/// version is unrestricted (no seen set, or an empty one): folding them in
+	/// would restrict it. They join the seen set once it holds a line.
+	carried:  Vec<u32>,
 }
 
 impl StoredSnapshot {
@@ -132,16 +145,24 @@ impl StoredSnapshot {
 		let text_bytes =
 			(snapshot.text.len() + 2 * size_of::<usize>()).next_multiple_of(size_of::<usize>());
 		let seen_bytes = snapshot.seen_lines.as_ref().map_or(0, |lines| {
-			// BTreeSet does not expose node capacity; include an allowance for
-			// links and unused slots.
+			// BTreeSet does not expose its nodes. Half-full u32 leaves (56 B, 5 of
+			// 11 keys) cost about 11 B per key and internal nodes at most 6 B
+			// more, so 20 B per line is an upper bound; sorted inserts
+			// pack nodes and overcount up to 4×, which only evicts
+			// sooner.
 			2 * size_of::<usize>()
 				+ size_of::<BTreeSet<u32>>()
 				+ lines.len() * (size_of::<u32>() + 2 * size_of::<usize>())
 		});
-		snapshot.path.capacity() + snapshot.hash.capacity() + text_bytes + seen_bytes
+		snapshot.path.capacity()
+			+ snapshot.hash.capacity()
+			+ text_bytes
+			+ seen_bytes
+			+ self.carried.capacity() * size_of::<u32>()
 	}
 }
 
+#[derive(Clone)]
 struct PathHistory {
 	versions: Vec<StoredSnapshot>,
 	touched:  u64,
@@ -159,8 +180,24 @@ impl PathHistory {
 	}
 }
 
+/// Provenance of an evicted version: what the session displayed of one exact
+/// text, kept after its text is dropped. Recording that text again (a re-read
+/// after eviction) restores the lines instead of starting from the new
+/// display alone, which would narrow what earlier reads showed.
+#[derive(Clone)]
+struct RetiredProvenance {
+	path:      PathBuf,
+	/// 64-bit hash of the full text; the 16-bit tag is too weak to key on.
+	text_hash: u64,
+	/// Displayed lines as inclusive ranges.
+	seen:      Vec<(u32, u32)>,
+}
+
+#[derive(Clone)]
 struct StoreState {
 	histories:       HashMap<PathBuf, PathHistory>,
+	retired:         VecDeque<RetiredProvenance>,
+	retired_ranges:  usize,
 	clipboard:       Clipboard,
 	noop:            HashMap<PathBuf, (u64, u32)>,
 	clock:           u64,
@@ -174,6 +211,8 @@ impl Default for StoreState {
 	fn default() -> Self {
 		Self {
 			histories:       HashMap::new(),
+			retired:         VecDeque::new(),
+			retired_ranges:  0,
 			clipboard:       Clipboard::default(),
 			noop:            HashMap::new(),
 			clock:           0,
@@ -203,13 +242,52 @@ impl EditStore {
 		Self { inner: Arc::new(Mutex::new(state)) }
 	}
 
+	/// Independent copy of the current state (snapshot texts are shared, not
+	/// copied). A dry-run staging pass works against a fork: staging records
+	/// reveals, reply provenance, and clipboard registers, and none of that may
+	/// outlive a probe — a consumed unseen-lines reveal would let the real
+	/// apply through.
+	pub fn fork(&self) -> Self {
+		Self { inner: Arc::new(Mutex::new(self.inner.lock().clone())) }
+	}
+
 	/// Record normalized text under a canonical path and return its tag.
+	///
+	/// Content that differs from the path's current version is a change made
+	/// outside the edit tool (formatter, build step, another writer): the lines
+	/// the current version displayed keep counting as displayed where they keep
+	/// their number and content.
 	pub fn record(&self, path: &Path, text: &str, seen_lines: Option<&[u32]>) -> String {
+		self.record_version(path, text, seen_lines, None)
+	}
+
+	/// Record `after`, which an edit wrote over `before`, and return its tag.
+	/// Lines displayed from `before` keep counting as displayed where they keep
+	/// their number and content, and restrict the new version the edit's
+	/// response rows then join. With no retained version of `before` (or an
+	/// unrestricted one) the edit could anchor anywhere, so every such line
+	/// carries.
+	pub fn record_edit(&self, path: &Path, before: &str, after: &str) -> String {
+		self.record_version(path, after, None, Some(before))
+	}
+
+	/// `parent` names the text `text` was derived from; `None` takes the
+	/// path's current version.
+	fn record_version(
+		&self,
+		path: &Path,
+		text: &str,
+		seen_lines: Option<&[u32]>,
+		parent: Option<&str>,
+	) -> String {
 		let hash = file_hash(text);
+		// Diffed outside the lock: the version change may span a large file.
+		let carried = self.carried_from_parent(path, text, parent);
 		let mut state = self.inner.lock();
 		state.clock = state.clock.wrapping_add(1);
 		let touched = state.clock;
 		let max_versions = state.max_versions;
+		let restored = take_retired(&mut state, path, text);
 		let mut previous_bytes = 0;
 		let entry = state.histories.entry(path.to_owned());
 		let path_bytes = entry.key().capacity();
@@ -217,24 +295,37 @@ impl EditStore {
 			.and_modify(|history| previous_bytes = history.retained_bytes(path_bytes))
 			.or_insert_with(|| PathHistory { versions: Vec::new(), touched });
 		history.touched = touched;
-		if let Some(index) = history
+		let stored = if let Some(index) = history
 			.versions
 			.iter()
 			.position(|version| version.snapshot.hash == hash && &*version.snapshot.text == text)
 		{
-			let mut snapshot = history.versions.remove(index);
-			merge_seen(&mut snapshot.snapshot, seen_lines);
+			let snapshot = history.versions.remove(index);
 			history.versions.insert(0, snapshot);
+			history.versions.first_mut()
 		} else if max_versions > 0 {
-			let mut snapshot = Snapshot {
-				path:       path.to_owned(),
-				text:       Arc::from(text),
-				hash:       hash.clone(),
-				seen_lines: None,
-			};
-			merge_seen(&mut snapshot, seen_lines);
-			history.versions.insert(0, StoredSnapshot { snapshot });
+			history.versions.insert(0, StoredSnapshot {
+				snapshot: Snapshot {
+					path:       path.to_owned(),
+					text:       Arc::from(text),
+					hash:       hash.clone(),
+					seen_lines: None,
+				},
+				carried:  Vec::new(),
+			});
 			history.versions.truncate(max_versions);
+			history.versions.first_mut()
+		} else {
+			None
+		};
+		if let Some(stored) = stored {
+			merge_seen(stored, restored.as_deref());
+			merge_seen(stored, seen_lines);
+			if parent.is_some() && !carried.is_empty() {
+				merge_seen(stored, Some(&carried));
+			} else {
+				carry_into(stored, carried);
+			}
 		}
 		let current_bytes = history.retained_bytes(path_bytes);
 		state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
@@ -242,17 +333,58 @@ impl EditStore {
 		hash
 	}
 
+	/// Lines of the parent version (`parent`, else the current version) that
+	/// `text` keeps at the same number with the same content, filtered by what
+	/// the parent displayed.
+	fn carried_from_parent(&self, path: &Path, text: &str, parent: Option<&str>) -> Vec<u32> {
+		let (head, parent_seen) = {
+			let state = self.inner.lock();
+			let versions = state
+				.histories
+				.get(path)
+				.map_or(&[][..], |history| history.versions.as_slice());
+			match parent {
+				Some(before) => (
+					None,
+					versions
+						.iter()
+						.find(|version| &*version.snapshot.text == before)
+						.and_then(|version| version.snapshot.seen_lines.clone()),
+				),
+				None => match versions.first() {
+					Some(version) => {
+						(Some(version.snapshot.text.clone()), version.snapshot.seen_lines.clone())
+					},
+					None => return Vec::new(),
+				},
+			}
+		};
+		let Some(parent) = parent.or(head.as_deref()) else {
+			return Vec::new();
+		};
+		if parent == text {
+			return Vec::new();
+		}
+		carried_seen_lines(parent, text, parent_seen.as_deref())
+	}
+
 	/// Read, normalize, and record a file if it is readable and at most 4 MiB.
+	///
+	/// A larger file (up to [`MAX_TAGGED_FILE_BYTES`]) only gets its tag: no
+	/// text or provenance is retained, so an edit under that tag applies while
+	/// the live file still hashes to it, with no stale-tag recovery and no
+	/// seen-line check beyond the display column cap.
 	pub fn record_file(&self, absolute: &Path, seen_lines: Option<&[u32]>) -> Option<String> {
-		if std::fs::metadata(absolute).ok()?.len() > MAX_SNAPSHOT_FILE_BYTES {
+		let size = std::fs::metadata(absolute).ok()?.len();
+		if size > MAX_TAGGED_FILE_BYTES {
 			return None;
 		}
 		let raw = std::fs::read_to_string(absolute).ok()?;
-		if raw.len() as u64 > MAX_SNAPSHOT_FILE_BYTES {
-			return None;
-		}
 		let (_, without_bom) = crate::text::strip_bom(&raw);
 		let normalized = crate::text::normalize_to_lf(without_bom);
+		if raw.len() as u64 > MAX_SNAPSHOT_FILE_BYTES {
+			return Some(file_hash(&normalized));
+		}
 		let key = crate::path_policy::canonical_key(absolute);
 		Some(self.record(&key, &normalized, seen_lines))
 	}
@@ -267,7 +399,7 @@ impl EditStore {
 			.and_then(|h| h.versions.iter_mut().find(|v| v.snapshot.hash == hash))
 		{
 			let previous_bytes = version.retained_bytes();
-			merge_seen(&mut version.snapshot, Some(lines));
+			merge_seen(version, Some(lines));
 			let current_bytes = version.retained_bytes();
 			state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
 			evict(&mut state);
@@ -302,7 +434,7 @@ impl EditStore {
 	pub fn versions(&self, path: &Path) -> Vec<Snapshot> {
 		let mut state = self.inner.lock();
 		touch(&mut state, path);
-		state.histories.get(path).map_or_else(Vec::new, |history| {
+		state.histories.get(path).map_or_default(|history| {
 			history
 				.versions
 				.iter()
@@ -366,6 +498,15 @@ impl EditStore {
 		if let Some((path, history)) = state.histories.remove_entry(path) {
 			state.retained_bytes -= history.retained_bytes(path.capacity());
 		}
+		let mut dropped = 0;
+		state.retired.retain(|retired| {
+			let keep = retired.path != path;
+			if !keep {
+				dropped += retired.seen.len();
+			}
+			keep
+		});
+		state.retired_ranges -= dropped;
 	}
 
 	/// Move source history and provenance to a destination path.
@@ -389,6 +530,9 @@ impl EditStore {
 		let mut hashes = BTreeSet::new();
 		merged.retain(|version| hashes.insert(version.snapshot.hash.clone()));
 		merged.truncate(max_versions);
+		// `extend` can leave room for both histories; keep only the slots a path
+		// may use.
+		merged.shrink_to(max_versions);
 		let history = PathHistory { versions: merged, touched };
 		let path = to.to_owned();
 		state.retained_bytes += history.retained_bytes(path.capacity());
@@ -430,11 +574,100 @@ impl EditStore {
 	}
 }
 
-fn merge_seen(snapshot: &mut Snapshot, lines: Option<&[u32]>) {
+/// Union displayed lines into a version; held-back carried lines join once the
+/// set restricts anchors.
+///
+/// An empty set is authored content (a `write`): the model knows every line,
+/// so a later partial display of the same content must not narrow it to the
+/// rows that display showed.
+fn merge_seen(stored: &mut StoredSnapshot, lines: Option<&[u32]>) {
 	let Some(lines) = lines else { return };
+	if stored
+		.snapshot
+		.seen_lines
+		.as_ref()
+		.is_some_and(|seen| seen.is_empty())
+	{
+		return;
+	}
 	// Copies the set only while a lookup still holds the previous version.
-	Arc::make_mut(snapshot.seen_lines.get_or_insert_with(Arc::default))
-		.extend(lines.iter().copied());
+	let seen = Arc::make_mut(stored.snapshot.seen_lines.get_or_insert_default());
+	seen.extend(lines.iter().copied());
+	if !seen.is_empty() {
+		seen.extend(std::mem::take(&mut stored.carried));
+	}
+}
+
+/// Credit a version with lines carried from the version it replaced: into a
+/// restricted seen set directly, held back on a version with no provenance
+/// yet, dropped on authored content (an empty set), which stays unrestricted.
+fn carry_into(stored: &mut StoredSnapshot, carried: Vec<u32>) {
+	if carried.is_empty() {
+		return;
+	}
+	match stored.snapshot.seen_lines.as_mut() {
+		Some(seen) if !seen.is_empty() => Arc::make_mut(seen).extend(carried),
+		Some(_) => {},
+		None => {
+			stored.carried.extend(carried);
+			stored.carried.sort_unstable();
+			stored.carried.dedup();
+		},
+	}
+}
+
+/// Parent lines that keep both their number and content in `child`: every
+/// unchanged run the change did not shift (the leading run, plus runs below
+/// line-neutral hunks), filtered by `seen`. A missing or empty `seen` is an
+/// unrestricted parent, whose every such line carries. Shifted lines never
+/// carry: their old numbers name other content.
+fn carried_seen_lines(parent: &str, child: &str, seen: Option<&BTreeSet<u32>>) -> Vec<u32> {
+	let seen = seen.filter(|seen| !seen.is_empty());
+	let old_lines: Vec<&str> = parent.split('\n').collect();
+	let new_lines: Vec<&str> = child.split('\n').collect();
+	let (old_ids, new_ids) = pi_diff::intern(&old_lines, &new_lines);
+	let mut unshifted = Vec::new();
+	if let Some(runs) = pi_diff::myers_diff_within(&old_ids, &new_ids, CARRY_MAX_EDITS) {
+		let (mut old_line, mut new_line) = (1_u32, 1_u32);
+		for run in runs {
+			if run.added {
+				new_line += run.count;
+			} else if run.removed {
+				old_line += run.count;
+			} else {
+				if old_line == new_line {
+					unshifted.push(old_line..old_line + run.count);
+				}
+				old_line += run.count;
+				new_line += run.count;
+			}
+		}
+	} else {
+		let prefix = old_ids
+			.iter()
+			.zip(&new_ids)
+			.take_while(|(old, new)| old == new)
+			.count() as u32;
+		unshifted.push(1..prefix + 1);
+		if old_ids.len() == new_ids.len() {
+			let len = old_ids.len() as u32;
+			let suffix = old_ids
+				.iter()
+				.rev()
+				.zip(new_ids.iter().rev())
+				.take_while(|(old, new)| old == new)
+				.count() as u32;
+			unshifted.push(len - suffix + 1..len + 1);
+		}
+	}
+	let mut carried = Vec::new();
+	for range in unshifted {
+		match seen {
+			Some(seen) => carried.extend(seen.range(range)),
+			None => carried.extend(range),
+		}
+	}
+	carried
 }
 
 fn touch(state: &mut StoreState, path: &Path) {
@@ -460,8 +693,67 @@ fn evict(state: &mut StoreState) {
 		};
 		if let Some((path, history)) = state.histories.remove_entry(&oldest) {
 			state.retained_bytes -= history.retained_bytes(path.capacity());
+			retire(state, &path, &history);
 		}
 	}
+}
+
+/// Keep what the session displayed of each version of an evicted history.
+fn retire(state: &mut StoreState, path: &Path, history: &PathHistory) {
+	for version in &history.versions {
+		let Some(seen) = version
+			.snapshot
+			.seen_lines
+			.as_ref()
+			.filter(|seen| !seen.is_empty())
+		else {
+			continue;
+		};
+		let mut ranges: Vec<(u32, u32)> = Vec::new();
+		for &line in seen.iter() {
+			match ranges.last_mut() {
+				Some((_, end)) if *end + 1 == line => *end = line,
+				_ => ranges.push((line, line)),
+			}
+		}
+		if ranges.len() > MAX_RETIRED_RANGES {
+			continue;
+		}
+		state.retired_ranges += ranges.len();
+		state.retired.push_back(RetiredProvenance {
+			path:      path.to_owned(),
+			text_hash: xxh64(version.snapshot.text.as_bytes(), 0),
+			seen:      ranges,
+		});
+	}
+	while state.retired_ranges > MAX_RETIRED_RANGES {
+		let Some(oldest) = state.retired.pop_front() else {
+			break;
+		};
+		state.retired_ranges -= oldest.seen.len();
+	}
+}
+
+/// Displayed lines an evicted version of exactly `text` at `path` kept, taken
+/// out of the retired list.
+fn take_retired(state: &mut StoreState, path: &Path, text: &str) -> Option<Vec<u32>> {
+	if !state.retired.iter().any(|retired| retired.path == path) {
+		return None;
+	}
+	let text_hash = xxh64(text.as_bytes(), 0);
+	let index = state
+		.retired
+		.iter()
+		.position(|retired| retired.path == path && retired.text_hash == text_hash)?;
+	let retired = state.retired.remove(index)?;
+	state.retired_ranges -= retired.seen.len();
+	Some(
+		retired
+			.seen
+			.into_iter()
+			.flat_map(|(start, end)| start..=end)
+			.collect(),
+	)
 }
 
 #[cfg(test)]
@@ -526,6 +818,99 @@ mod tests {
 		let head = store.head(path).unwrap();
 		assert_eq!(&*head.text, "one");
 		assert_eq!(*head.seen_lines.unwrap(), BTreeSet::from([1, 3]));
+	}
+
+	fn lines(count: u32, edit: impl Fn(u32) -> Option<String>) -> String {
+		(1..=count)
+			.map(|n| edit(n).unwrap_or_else(|| format!("line {n}")))
+			.collect::<Vec<_>>()
+			.join("\n")
+	}
+
+	#[test]
+	fn outside_change_carries_only_unshifted_unchanged_seen_lines() {
+		let path = Path::new("f.txt");
+		let partial_read: Vec<u32> = (47..=55).collect();
+		let read_after = |changed: String| {
+			let store = EditStore::new();
+			store.record(path, &lines(60, |_| None), Some(&(1..=60).collect::<Vec<_>>()));
+			store.record(path, &changed, Some(&partial_read));
+			store.head(path).unwrap().seen_lines.unwrap()
+		};
+
+		let line_50 = read_after(lines(60, |n| (n == 50).then(|| "line FIFTY".into())));
+		assert!(line_50.contains(&5) && line_50.contains(&60), "unchanged lines keep their numbers");
+
+		let shifted = read_after(format!("new top\n{}", lines(60, |_| None)));
+		assert!(!shifted.contains(&5), "an insertion above shifts line 5");
+		assert!(shifted.contains(&50), "the partial read itself still counts");
+
+		let rewritten = read_after(lines(60, |n| (n == 5).then(|| "line FIVE".into())));
+		assert!(!rewritten.contains(&5), "a changed line carries nothing");
+	}
+
+	#[test]
+	fn version_without_provenance_holds_carried_lines_until_it_is_restricted() {
+		let store = EditStore::new();
+		let path = Path::new("f.txt");
+		store.record(path, &lines(10, |_| None), Some(&[5]));
+		let changed = lines(10, |n| (n == 9).then(|| "line NINE".into()));
+		let tag = store.record(path, &changed, None);
+		assert!(
+			store.head(path).unwrap().seen_lines.is_none(),
+			"carrying must not restrict a version before it is displayed"
+		);
+		store.record_seen_lines(path, &tag, &[9]);
+		assert_eq!(*store.head(path).unwrap().seen_lines.unwrap(), BTreeSet::from([5, 9]));
+	}
+
+	#[test]
+	fn rereading_an_evicted_version_restores_what_earlier_reads_displayed() {
+		let store = EditStore::with_limits(1, 4, DEFAULT_MAX_TOTAL_BYTES);
+		let path = Path::new("read.txt");
+		let text = lines(100, |_| None);
+		store.record(path, &text, Some(&(1..=60).collect::<Vec<_>>()));
+		store.record(Path::new("other.txt"), "other", Some(&[1]));
+		assert!(store.head(path).is_none(), "the one-path limit evicts read.txt");
+		store.record(path, &text, Some(&[90]));
+		let seen = store.head(path).unwrap().seen_lines.unwrap();
+		assert!(seen.contains(&1) && seen.contains(&60) && seen.contains(&90));
+		assert!(!seen.contains(&61));
+
+		let changed = lines(100, |n| (n == 5).then(|| "line FIVE".into()));
+		store.record(Path::new("other.txt"), "other", Some(&[1]));
+		store.record(path, &changed, Some(&[90]));
+		assert_eq!(
+			*store.head(path).unwrap().seen_lines.unwrap(),
+			BTreeSet::from([90]),
+			"other content regains nothing"
+		);
+	}
+
+	#[test]
+	fn authored_version_stays_unrestricted_after_a_partial_display() {
+		let store = EditStore::new();
+		let path = Path::new("f.txt");
+		store.record(path, &lines(10, |_| None), Some(&[5]));
+		let written = lines(10, |n| (n == 9).then(|| "line NINE".into()));
+		let tag = store.record(path, &written, Some(&[]));
+		store.record_seen_lines(path, &tag, &[2, 3]);
+		store.record(path, &written, Some(&[4]));
+		assert!(store.head(path).unwrap().seen_lines.unwrap().is_empty());
+	}
+
+	#[test]
+	fn rewrite_past_the_diff_bound_carries_only_the_unchanged_head_and_tail() {
+		let store = EditStore::new();
+		let path = Path::new("f.txt");
+		let count = 3 * CARRY_MAX_EDITS as u32;
+		store.record(path, &lines(count, |_| None), Some(&(1..=count).collect::<Vec<_>>()));
+		let rewritten =
+			lines(count, |n| (n > 100 && n <= count - 100 && n % 2 == 0).then(|| format!("{n}!")));
+		store.record(path, &rewritten, Some(&[0]));
+		let seen = store.head(path).unwrap().seen_lines.unwrap();
+		let expected: BTreeSet<u32> = (0..=101).chain(count - 99..=count).collect();
+		assert_eq!(*seen, expected);
 	}
 
 	#[test]
@@ -673,8 +1058,10 @@ mod tests {
 
 	#[test]
 	fn relocation_releases_duplicate_and_truncated_versions() {
-		// 64-bit: initially 8_632 data + 12 slots; the limit leaves 504 B spare.
-		let store = EditStore::with_limits(10, 2, 9_136 + 12 * size_of::<StoredSnapshot>());
+		// 64-bit: initially 8_632 data + 12 slots, 504 B less two slots under the
+		// limit. Relocation leaves `to` two slots, so after the filler
+		// 9_112 data + 10 slots sit 24 B under it.
+		let store = EditStore::with_limits(10, 2, 9_136 + 10 * size_of::<StoredSnapshot>());
 		let from = Path::new("from");
 		let to = Path::new("to");
 		let emoji = "😀".repeat(500);
@@ -750,11 +1137,26 @@ mod tests {
 	}
 
 	#[test]
-	fn oversized_file_is_not_read() {
+	fn oversized_file_is_tagged_without_a_snapshot() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("large.txt");
+		let text = "row\n".repeat(MAX_SNAPSHOT_FILE_BYTES as usize / 4 + 1);
+		std::fs::write(&path, &text).unwrap();
+		let store = EditStore::new();
+		assert_eq!(store.record_file(&path, Some(&[1])), Some(file_hash(&text)));
+		assert!(
+			store
+				.head(&crate::path_policy::canonical_key(&path))
+				.is_none()
+		);
+	}
+
+	#[test]
+	fn file_past_the_tag_limit_is_not_read() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("large");
 		let file = std::fs::File::create(&path).unwrap();
-		file.set_len(MAX_SNAPSHOT_FILE_BYTES + 1).unwrap();
+		file.set_len(MAX_TAGGED_FILE_BYTES + 1).unwrap();
 		assert!(EditStore::new().record_file(&path, None).is_none());
 	}
 }

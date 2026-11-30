@@ -5,7 +5,7 @@ import * as path from "node:path";
 import {
 	__resetProfileSnapshotForTests,
 	getAgentDir,
-	getGlobalDaemonRuntimeDir,
+	getDaemonDir,
 	getPredictStateDir,
 	getSkillDescriptionsDbPath,
 	setAgentDir,
@@ -38,7 +38,7 @@ describe("XDG-aware runtime paths", () => {
 		originalEnv = {};
 		for (const key of ENV_KEYS) originalEnv[key] = process.env[key];
 		tempRoot = path.join(os.tmpdir(), "pi-utils-dirs-xdg", Snowflake.next());
-		configDir = `.mars-dirs-xdg-${Snowflake.next()}`;
+		configDir = `.omp-dirs-xdg-${Snowflake.next()}`;
 		defaultAgentDir = path.join(os.homedir(), configDir, "agent");
 		await fs.mkdir(tempRoot, { recursive: true });
 		process.env.PI_CONFIG_DIR = configDir;
@@ -95,19 +95,19 @@ describe("XDG-aware runtime paths", () => {
 		expect(await Bun.file(path.join(stateDir, "cursor.json")).json()).toEqual({ historyId: 42 });
 	});
 
-	it.skipIf(!xdgPlatform)("shares the global daemon runtime dir across profiles and custom agent dirs", async () => {
+	it.skipIf(!xdgPlatform)("shares the daemon runtime dir across profiles and custom agent dirs", async () => {
 		const xdgState = path.join(tempRoot, "state");
 		await fs.mkdir(path.join(xdgState, "mars"), { recursive: true });
 		process.env.XDG_STATE_HOME = xdgState;
-		const shared = path.join(xdgState, "mars", "run", "daemons", "global", "text-predict");
+		const shared = path.join(xdgState, "mars", "run", "daemon");
 
 		setAgentDir(defaultAgentDir);
-		expect(getGlobalDaemonRuntimeDir("text-predict")).toBe(shared);
+		expect(getDaemonDir()).toBe(shared);
 		setProfile("profile-a");
-		expect(getGlobalDaemonRuntimeDir("text-predict")).toBe(shared);
+		expect(getDaemonDir()).toBe(shared);
 		setProfile(undefined);
 		setAgentDir(path.join(tempRoot, "custom-agent"));
-		expect(getGlobalDaemonRuntimeDir("text-predict")).toBe(shared);
+		expect(getDaemonDir()).toBe(shared);
 	});
 
 	it("keeps paths under an explicit custom agent dir, ignoring XDG", async () => {

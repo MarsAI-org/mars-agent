@@ -7,7 +7,6 @@
  * (re-root) the session rather than opening against a missing directory.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { scaledTimeout } from "./test-timeout";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
@@ -16,6 +15,7 @@ import { type Args, parseArgs } from "@marsai-org/coding-agent/cli/args";
 import * as modelResolverModule from "@marsai-org/coding-agent/config/model-resolver";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
 import * as pluginHelpers from "@marsai-org/coding-agent/discovery/helpers";
+import { clearOmpExtensionCliRoots } from "@marsai-org/coding-agent/discovery/omp-extension-roots";
 import { createSessionManager, runRootCommand } from "@marsai-org/coding-agent/main";
 import { AuthStorage } from "@marsai-org/coding-agent/session/auth-storage";
 import type { SessionHeader } from "@marsai-org/coding-agent/session/session-entries";
@@ -45,11 +45,13 @@ function restoreEnv(key: string, value: string | undefined): void {
 }
 
 beforeEach(async () => {
-	agentDirRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-xproj-agent-dir-"));
+	agentDirRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-xproj-agent-dir-"));
 	setAgentDir(path.join(agentDirRoot, "agent"));
 });
 
 afterEach(async () => {
+	// `runRootCommand` registers the CLI's extension roots (`--no-extensions` → explicit-only) process-wide.
+	clearOmpExtensionCliRoots();
 	restoreEnv("PI_CODING_AGENT_DIR", originalAgentDir);
 	restoreEnv("PI_PROFILE", originalPiProfile);
 	restoreEnv("MARS_PROFILE", originalOmpProfile);
@@ -95,7 +97,7 @@ describe("createSessionManager — cross-project --resume", () => {
 	let existingProject: string;
 
 	beforeEach(async () => {
-		existingProject = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-xproj-"));
+		existingProject = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-xproj-"));
 		const match = buildGlobalMatch(existingProject);
 		await Bun.write(
 			match.session.path,
@@ -133,7 +135,7 @@ describe("createSessionManager — cross-project --resume", () => {
 
 describe("SessionManager.open — recorded cwd adoption", () => {
 	it("keeps the launch cwd when the recorded cwd cannot be probed", async () => {
-		const root = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-xproj-denied-"));
+		const root = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-xproj-denied-"));
 		const launchProject = path.join(root, "launch");
 		const deniedProject = path.join(root, "denied");
 		await fsp.mkdir(launchProject);
@@ -176,7 +178,7 @@ describe("SessionManager.open — recorded cwd adoption", () => {
 	});
 
 	it("keeps the launch cwd when the recorded cwd denies search permission", async () => {
-		const root = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-xproj-noexec-"));
+		const root = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-xproj-noexec-"));
 		const launchProject = path.join(root, "launch");
 		const deniedProject = path.join(root, "denied");
 		await fsp.mkdir(launchProject);
@@ -223,7 +225,7 @@ describe("runRootCommand — cross-project --resume", () => {
 
 	beforeEach(async () => {
 		originalProject = getProjectDir();
-		root = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-xproj-root-"));
+		root = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-xproj-root-"));
 		launchProject = path.join(root, "launch");
 		resumedProject = path.join(root, "resumed");
 		await Promise.all([fsp.mkdir(launchProject), fsp.mkdir(resumedProject)]);
@@ -246,74 +248,70 @@ describe("runRootCommand — cross-project --resume", () => {
 		await fsp.rm(root, { recursive: true, force: true });
 	});
 
-	it(
-		"uses the destination cwd after access returns during resume",
-		async () => {
-			const match = buildGlobalMatch(resumedProject);
-			vi.spyOn(sessionListingModule, "resolveResumableSession").mockResolvedValue(match);
-			const settings = Settings.isolated({ "marketplace.autoUpdate": "off" });
-			const reloadForCwd = vi.spyOn(settings, "reloadForCwd");
-			const preloadedCwds: (string | undefined)[] = [];
-			vi.spyOn(pluginHelpers, "preloadPluginRoots").mockImplementation(async (_home, cwd) => {
-				preloadedCwds.push(cwd);
-			});
-			const realAccess = fs.promises.access.bind(fs.promises);
-			let deniedProbes = 2;
-			const access = vi.spyOn(fs.promises, "access").mockImplementation(async (target, mode) => {
-				if (deniedProbes > 0 && path.basename(String(target)) === "resumed") {
-					deniedProbes -= 1;
-					throw Object.assign(new Error("permission denied"), { code: "EACCES" });
-				}
-				return realAccess(target, mode);
-			});
-			const authStorage = await AuthStorage.create(path.join(root, "auth.db"));
-			const rawArgs = ["--cwd", launchProject, "--resume", "019e84ed", "--print"];
-			const parsed = parseArgs(rawArgs);
-			parsed.noExtensions = true;
-			parsed.noSkills = true;
-			parsed.noRules = true;
-			parsed.noTools = true;
-			parsed.noLsp = true;
-			let resumedManager: SessionManager | undefined;
-
-			let preloadedDestinationAtCreation = false;
-			let sessionOptionsCwd: string | undefined;
-
-			try {
-				await runRootCommand(parsed, rawArgs, {
-					discoverAuthStorage: async () => authStorage,
-					settings,
-					createAgentSession: async options => {
-						if (!options) throw new Error("Expected session options");
-						resumedManager = options.sessionManager;
-						sessionOptionsCwd = options.cwd;
-						// Awaited during the switch, so by session creation the destination
-						// preload has already been requested for the resumed project.
-						preloadedDestinationAtCreation = preloadedCwds.includes(resumedProject);
-						throw new Error("stop after session options");
-					},
-				});
-			} catch (error) {
-				if (!(error instanceof Error) || error.message !== "stop after session options") throw error;
-			} finally {
-				access.mockRestore();
-				authStorage.close();
-				await resumedManager?.close();
+	it("uses the destination cwd after access returns during resume", async () => {
+		const match = buildGlobalMatch(resumedProject);
+		vi.spyOn(sessionListingModule, "resolveResumableSession").mockResolvedValue(match);
+		const settings = Settings.isolated({ "marketplace.autoUpdate": "off" });
+		const reloadForCwd = vi.spyOn(settings, "reloadForCwd");
+		const preloadedCwds: (string | undefined)[] = [];
+		vi.spyOn(pluginHelpers, "preloadPluginRoots").mockImplementation(async (_home, cwd) => {
+			preloadedCwds.push(cwd);
+		});
+		const realAccess = fs.promises.access.bind(fs.promises);
+		let deniedProbes = 2;
+		const access = vi.spyOn(fs.promises, "access").mockImplementation(async (target, mode) => {
+			if (deniedProbes > 0 && path.basename(String(target)) === "resumed") {
+				deniedProbes -= 1;
+				throw Object.assign(new Error("permission denied"), { code: "EACCES" });
 			}
-			expect(deniedProbes).toBe(0);
+			return realAccess(target, mode);
+		});
+		const authStorage = await AuthStorage.create(path.join(root, "auth.db"));
+		const rawArgs = ["--cwd", launchProject, "--resume", "019e84ed", "--print"];
+		const parsed = parseArgs(rawArgs);
+		parsed.noExtensions = true;
+		parsed.noSkills = true;
+		parsed.noRules = true;
+		parsed.noTools = true;
+		parsed.noLsp = true;
+		let resumedManager: SessionManager | undefined;
 
-			expect(getProjectDir()).toBe(resumedProject);
-			// process.cwd() reports the physical path (/private/var/... on macOS) while
-			// the fixture path keeps the /var symlink form — compare canonicalized.
-			expect(normalizePathForComparison(process.cwd())).toBe(normalizePathForComparison(resumedProject));
-			expect(reloadForCwd).toHaveBeenCalledWith(resumedProject);
-			expect(resumedManager?.getCwd()).toBe(resumedProject);
-			expect(parsed.cwd).toBe(resumedProject);
-			expect(sessionOptionsCwd).toBe(resumedProject);
-			expect(preloadedDestinationAtCreation).toBe(true);
-		},
-		scaledTimeout(15000),
-	);
+		let preloadedDestinationAtCreation = false;
+		let sessionOptionsCwd: string | undefined;
+
+		try {
+			await runRootCommand(parsed, rawArgs, {
+				discoverAuthStorage: async () => authStorage,
+				settings,
+				createAgentSession: async options => {
+					if (!options) throw new Error("Expected session options");
+					resumedManager = options.sessionManager;
+					sessionOptionsCwd = options.cwd;
+					// Awaited during the switch, so by session creation the destination
+					// preload has already been requested for the resumed project.
+					preloadedDestinationAtCreation = preloadedCwds.includes(resumedProject);
+					throw new Error("stop after session options");
+				},
+			});
+		} catch (error) {
+			if (!(error instanceof Error) || error.message !== "stop after session options") throw error;
+		} finally {
+			access.mockRestore();
+			authStorage.close();
+			await resumedManager?.close();
+		}
+		expect(deniedProbes).toBe(0);
+
+		expect(getProjectDir()).toBe(resumedProject);
+		// process.cwd() reports the physical path (/private/var/... on macOS) while
+		// the fixture path keeps the /var symlink form — compare canonicalized.
+		expect(normalizePathForComparison(process.cwd())).toBe(normalizePathForComparison(resumedProject));
+		expect(reloadForCwd).toHaveBeenCalledWith(resumedProject);
+		expect(resumedManager?.getCwd()).toBe(resumedProject);
+		expect(parsed.cwd).toBe(resumedProject);
+		expect(sessionOptionsCwd).toBe(resumedProject);
+		expect(preloadedDestinationAtCreation).toBe(true);
+	}, 15_000);
 
 	it("re-scopes Settings back to the launch project when destination rescope fails", async () => {
 		const match = buildGlobalMatch(resumedProject);
@@ -402,54 +400,50 @@ describe("runRootCommand — cross-project --resume", () => {
 		expect(resumedManager?.getCwd()).toBe(launchProject);
 	});
 
-	it(
-		"re-resolves the model scope from the resumed project's enabledModels after the switch",
-		async () => {
-			const match = buildGlobalMatch(resumedProject);
-			vi.spyOn(sessionListingModule, "resolveResumableSession").mockResolvedValue(match);
-			// enabledModels scoped only to the resumed project: the launch scope
-			// yields no patterns, so any resolveModelScope call proves the recompute
-			// ran against the destination settings rather than the launch directory.
-			const settings = Settings.isolated({
-				"marketplace.autoUpdate": "off",
-				enabledModels: [{ paths: [resumedProject], models: ["model-resumed"] }],
+	it("re-resolves the model scope from the resumed project's enabledModels after the switch", async () => {
+		const match = buildGlobalMatch(resumedProject);
+		vi.spyOn(sessionListingModule, "resolveResumableSession").mockResolvedValue(match);
+		// enabledModels scoped only to the resumed project: the launch scope
+		// yields no patterns, so any resolveModelScope call proves the recompute
+		// ran against the destination settings rather than the launch directory.
+		const settings = Settings.isolated({
+			"marketplace.autoUpdate": "off",
+			enabledModels: [{ paths: [resumedProject], models: ["model-resumed"] }],
+		});
+		const resolveModelScope = vi
+			.spyOn(modelResolverModule, "resolveModelScope")
+			.mockResolvedValue([{ model: { id: "model-resumed" } } as modelResolverModule.ScopedModel]);
+		const authStorage = await AuthStorage.create(path.join(root, "auth.db"));
+		const parsed = parseArgs(["--resume", "019e84ed", "--print"]);
+		parsed.noExtensions = true;
+		parsed.noSkills = true;
+		parsed.noRules = true;
+		parsed.noTools = true;
+		parsed.noLsp = true;
+		let resumedManager: SessionManager | undefined;
+
+		try {
+			await runRootCommand(parsed, ["--resume", "019e84ed", "--print"], {
+				discoverAuthStorage: async () => authStorage,
+				settings,
+				createAgentSession: async options => {
+					if (!options) throw new Error("Expected session options");
+					resumedManager = options.sessionManager;
+					throw new Error("stop after session options");
+				},
 			});
-			const resolveModelScope = vi
-				.spyOn(modelResolverModule, "resolveModelScope")
-				.mockResolvedValue([{ model: { id: "model-resumed" } } as modelResolverModule.ScopedModel]);
-			const authStorage = await AuthStorage.create(path.join(root, "auth.db"));
-			const parsed = parseArgs(["--resume", "019e84ed", "--print"]);
-			parsed.noExtensions = true;
-			parsed.noSkills = true;
-			parsed.noRules = true;
-			parsed.noTools = true;
-			parsed.noLsp = true;
-			let resumedManager: SessionManager | undefined;
+		} catch (error) {
+			if (!(error instanceof Error) || error.message !== "stop after session options") throw error;
+		} finally {
+			authStorage.close();
+			await resumedManager?.close();
+		}
 
-			try {
-				await runRootCommand(parsed, ["--resume", "019e84ed", "--print"], {
-					discoverAuthStorage: async () => authStorage,
-					settings,
-					createAgentSession: async options => {
-						if (!options) throw new Error("Expected session options");
-						resumedManager = options.sessionManager;
-						throw new Error("stop after session options");
-					},
-				});
-			} catch (error) {
-				if (!(error instanceof Error) || error.message !== "stop after session options") throw error;
-			} finally {
-				authStorage.close();
-				await resumedManager?.close();
-			}
-
-			// Launch scope had no patterns, so the only resolution is the post-switch
-			// one; the pre-fix code never recomputed and would not call it at all.
-			expect(resolveModelScope).toHaveBeenCalledTimes(1);
-			expect(resolveModelScope.mock.calls[0]?.[0]).toEqual(["model-resumed"]);
-		},
-		scaledTimeout(15000),
-	);
+		// Launch scope had no patterns, so the only resolution is the post-switch
+		// one; the pre-fix code never recomputed and would not call it at all.
+		expect(resolveModelScope).toHaveBeenCalledTimes(1);
+		expect(resolveModelScope.mock.calls[0]?.[0]).toEqual(["model-resumed"]);
+	}, 15_000);
 });
 
 describe("createSessionManager — cross-project --resume relocation (moved worktree)", () => {
@@ -457,7 +451,7 @@ describe("createSessionManager — cross-project --resume relocation (moved work
 	let missingProject: string;
 
 	beforeEach(async () => {
-		missingRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "mars-moved-xproj-"));
+		missingRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "omp-moved-xproj-"));
 		missingProject = path.join(missingRoot, "worktree-gone");
 	});
 

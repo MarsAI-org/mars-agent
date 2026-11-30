@@ -1,5 +1,5 @@
 /**
- * `mars render` — draw a session's entire thread through the production
+ * `omp render` — draw a session's entire thread through the production
  * transcript pipeline, headlessly.
  *
  * Replays the session into a real `InteractiveMode` + `TUI` wired to an
@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { Agent } from "@marsai-org/agent-core";
 import type { Terminal, TerminalAppearance, TerminalAppearanceRequestToken } from "@marsai-org/tui/terminal";
 import type { RenderScheduler } from "@marsai-org/tui/tui";
-import { formatBytes, getProjectDir, isEnoent, logger, TempDir } from "@marsai-org/utils";
+import { formatBytes, getProjectDir, logger, TempDir } from "@marsai-org/utils";
 import { VERSION } from "@marsai-org/utils/dirs";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
@@ -26,7 +26,7 @@ import { InteractiveMode } from "../modes/interactive-mode";
 import { initTheme } from "@marsai-org/tui/theme";
 import { AgentSession } from "../session/agent-session";
 import { AuthStorage, SqliteAuthCredentialStore } from "../session/auth-storage";
-import { findMostRecentSession, resolveResumableSession } from "../session/session-listing";
+import { resolveSessionFileArg } from "./session-arg";
 import { SessionManager } from "../session/session-manager";
 
 export interface RenderCommandArgs {
@@ -132,28 +132,6 @@ class DrainScheduler implements RenderScheduler {
 	}
 }
 
-/** Resolve the target session file from a path, id prefix, or cwd default. */
-async function resolveTargetSession(sessionArg: string | undefined, cwd: string): Promise<string> {
-	if (sessionArg) {
-		if (sessionArg.includes("/") || sessionArg.includes("\\") || sessionArg.endsWith(".jsonl")) {
-			const resolved = path.resolve(sessionArg);
-			try {
-				await fs.access(resolved);
-				return resolved;
-			} catch (err) {
-				if (isEnoent(err)) throw new Error(`Session file not found: ${resolved}`);
-				throw err;
-			}
-		}
-		const match = await resolveResumableSession(sessionArg, cwd);
-		if (!match) throw new Error(`Session "${sessionArg}" not found.`);
-		return match.session.path;
-	}
-	const recent = await findMostRecentSession(SessionManager.getDefaultSessionDir(cwd));
-	if (!recent) throw new Error(`No sessions found for ${cwd}. Pass a session file or id.`);
-	return recent;
-}
-
 function formatMs(ms: number): string {
 	return `${ms.toFixed(0)} ms`;
 }
@@ -164,13 +142,13 @@ export async function runRenderCommand(args: RenderCommandArgs): Promise<number>
 	const settings = await Settings.init({ cwd });
 	await initTheme();
 
-	const sourcePath = await resolveTargetSession(args.session, cwd);
+	const sourcePath = await resolveSessionFileArg(args.session, cwd);
 	const sourceSize = (await fs.stat(sourcePath)).size;
 
 	// Copy before opening: SessionManager.open takes the single-writer lock and
 	// session teardown appends a session_exit entry — neither may touch a live
-	// session file the user has open in another mars.
-	const tempDir = TempDir.createSync("@mars-render-");
+	// session file the user has open in another omp.
+	const tempDir = TempDir.createSync("@omp-render-");
 	const workingCopy = path.join(tempDir.path(), path.basename(sourcePath));
 
 	const width = args.width ?? (process.stdout.isTTY ? process.stdout.columns : undefined) ?? 120;
@@ -204,7 +182,7 @@ export async function runRenderCommand(args: RenderCommandArgs): Promise<number>
 			tuiOptions: { renderScheduler: scheduler },
 			preferences: { quiet: true },
 		});
-		mode = new InteractiveMode(session, VERSION, undefined, undefined, undefined, undefined, undefined, composer);
+		mode = new InteractiveMode(session, VERSION, undefined, undefined, undefined, undefined, composer);
 		await mode.init({ suppressWelcomeIntro: true });
 		scheduler.drain();
 
@@ -269,7 +247,7 @@ export async function runRenderCommand(args: RenderCommandArgs): Promise<number>
 			mode?.stop();
 			await session?.dispose();
 		} catch (err) {
-			logger.debug("mars render teardown failed", { error: String(err) });
+			logger.debug("omp render teardown failed", { error: String(err) });
 		}
 		tempDir.removeSync();
 	}

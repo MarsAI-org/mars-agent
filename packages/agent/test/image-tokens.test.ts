@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { Tokenizer } from "@marsai-org/agent-core";
-import { trimRemoteCompactionInputToContextWindow } from "@marsai-org/agent-core/compaction/openai";
+import {
+	countResponsesHistoryTokens,
+	trimRemoteCompactionInputToContextWindow,
+} from "@marsai-org/agent-core/compaction/openai";
 import { estimateImageTokens } from "@marsai-org/agent-core/image-tokens";
-import type { UserMessage } from "@marsai-org/ai/types";
+import type { Model, UserMessage } from "@marsai-org/ai/types";
+import { getBundledModel } from "@marsai-org/catalog/models";
 
 /** Base64 PNG whose IHDR declares `width`x`height`; the pixel data is irrelevant to sizing. */
 function pngWithSize(width: number, height: number): string {
@@ -32,8 +36,54 @@ describe("estimateImageTokens", () => {
 	});
 });
 
+describe("image pricing by the reading model", () => {
+	function reader(provider: "anthropic" | "google" | "openai-codex", id: string): Model {
+		const model = getBundledModel(provider, id);
+		if (!model) throw new Error(`missing bundled model ${provider}/${id}`);
+		return model as Model;
+	}
+	const image = { type: "image" as const, data: pngWithSize(1000, 1000), mimeType: "image/png" };
+
+	test.each([
+		// Claude's 28px patches: ⌈1000/28⌉² = 36².
+		["Claude", reader("anthropic", "claude-opus-5-5"), 1296],
+		// Gemini 3 bills a fixed budget per image.
+		["Gemini", reader("google", "gemini-3-pro-preview"), 1120],
+	] as const)("a user image costs what %s bills for it", (_reader, model, expected) => {
+		const message: UserMessage = { role: "user", content: [image], timestamp: 0 };
+		expect(new Tokenizer(model).countMessage(message)).toBe(expected);
+	});
+
+	test("a user image without a reader keeps the OpenAI wire's estimate", () => {
+		// 32px patches × 1.2, the generic estimate main applied to every reader.
+		const message: UserMessage = { role: "user", content: [image], timestamp: 0 };
+		expect(new Tokenizer().countMessage(message)).toBe(1229);
+	});
+
+	test("the remote-compaction probe charges an image what the local count charges", () => {
+		const tokenizer = new Tokenizer(reader("openai-codex", "gpt-6.1-sol"));
+		const charges = (width: number, height: number) => {
+			const data = pngWithSize(width, height);
+			const local = tokenizer.countMessage({
+				role: "user",
+				content: [{ type: "image", data, mimeType: "image/png", detail: "original" }],
+				timestamp: 0,
+			});
+			const item = { type: "input_image", detail: "original", image_url: `data:image/png;base64,${data}` };
+			return { local, remote: countResponsesHistoryTokens([{ role: "user", content: [item] }], tokenizer) };
+		};
+		const large = charges(4000, 4000);
+		const tiny = charges(1, 1);
+
+		// GPT-5.6+ `original` has no patch budget: 125² patches × 1.2.
+		expect(large.local).toBe(18_750);
+		// Both histories serialize to the same text, so the difference is the image price alone.
+		expect(large.remote - tiny.remote).toBe(large.local - tiny.local);
+	});
+});
+
 describe("image-heavy remote compaction sizing", () => {
-	// 1568px is mars's default resize cap, so this is what screenshots look like on the wire.
+	// 1568px is omp's default resize cap, so this is what screenshots look like on the wire.
 	const screenshot = pngWithSize(1568, 882);
 	const imageCount = 25;
 

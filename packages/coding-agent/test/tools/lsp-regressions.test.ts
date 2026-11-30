@@ -1,24 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { scaledTimeout } from "../test-timeout";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult, RenderResultOptions } from "@marsai-org/agent-core";
 import { arkToWireSchema } from "@marsai-org/ai/utils/schema";
+import { validateToolArguments } from "@marsai-org/ai/utils/validation";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
 import { preloadPluginRoots } from "@marsai-org/coding-agent/discovery/helpers";
+import { rejectionOf, trackUnhandled } from "../helpers/rejection";
 import { restoreEnvValue } from "../helpers/settings-test-state";
 import { createLspWritethrough, LspTool } from "@marsai-org/coding-agent/lsp";
 import * as lspClient from "@marsai-org/coding-agent/lsp/client";
 import * as lspConfig from "@marsai-org/coding-agent/lsp/config";
-import {
-	configCache,
-	getConfig,
-	getServersForFile,
-	type LspConfig,
-	loadConfig,
-} from "@marsai-org/coding-agent/lsp/config";
+import { configCache, getServersForFile, type LspConfig, loadConfig } from "@marsai-org/coding-agent/lsp/config";
 import { waitForDiagnostics } from "@marsai-org/coding-agent/lsp/diagnostics";
 import {
 	applyTextEditsToString,
@@ -32,6 +27,7 @@ import {
 	type CreateFile,
 	type DeleteFile,
 	type Diagnostic,
+	FileChangeType,
 	type LspClient,
 	lspSchema,
 	type RenameFile,
@@ -102,7 +98,7 @@ function fifoRefusal(fifo: string): string {
 async function withOpenDocumentSwappedForFifo(
 	run: (client: LspClient, filePath: string) => Promise<void>,
 ): Promise<void> {
-	const tempDir = TempDir.createSync("@mars-lsp-special-refresh-");
+	const tempDir = TempDir.createSync("@omp-lsp-special-refresh-");
 	const filePath = path.join(tempDir.path(), "input.ts");
 	try {
 		await Bun.write(filePath, "export const value = 1;\n");
@@ -125,7 +121,7 @@ interface RpcMessage {
 	method?: string;
 	params?: unknown;
 	result?: unknown;
-	error?: { code: number; message?: string };
+	error?: { code: number; message?: string; data?: unknown };
 }
 
 interface FakeLspServer {
@@ -316,6 +312,24 @@ function documentUri(params: unknown): string | undefined {
 	return doc.uri;
 }
 
+/** Longer than the window after which an unused document closes when the next one opens. */
+const PAST_DOCUMENT_IDLE_MS = 6 * 60 * 1000;
+
+/** Write `name` under the client's cwd and open it through `client`. */
+async function openDocument(client: LspClient, name: string): Promise<string> {
+	const filePath = path.join(client.cwd, name);
+	await Bun.write(filePath, `export const value = "${name}";\n`);
+	await lspClient.ensureFileOpen(client, filePath);
+	return filePath;
+}
+
+/** Age an open document as if no operation had used it for `idleMs`. */
+function ageDocument(client: LspClient, filePath: string, idleMs: number): void {
+	const info = client.openFiles.get(fileToUri(filePath));
+	if (!info) throw new Error(`${filePath} is not open`);
+	info.lastUsedAt = Date.now() - idleMs;
+}
+
 type BunSpawnOptions = Bun.SpawnOptions.SpawnOptions<
 	Bun.SpawnOptions.Writable,
 	Bun.SpawnOptions.Readable,
@@ -368,7 +382,7 @@ function textResult(result: AgentToolResult<LspToolDetails>): string {
 }
 
 /**
- * `loadConfig` walks the user config directories (~/.mars/agent, ~/.pi/agent,
+ * `loadConfig` walks the user config directories (~/.omp/agent, ~/.pi/agent,
  * ~/.claude), which resolve from os.homedir(). A developer with a real
  * lsp.json there flips loadConfig off its auto-detect path onto the override
  * path, where their rootMarkers replace the packaged ones — so these tests
@@ -380,7 +394,7 @@ let lspOriginalHome: string | undefined;
 
 beforeEach(() => {
 	lspOriginalHome = process.env.HOME;
-	lspHomeOverride = fs.mkdtempSync(path.join(os.tmpdir(), "mars-lsp-test-home-"));
+	lspHomeOverride = fs.mkdtempSync(path.join(os.tmpdir(), "omp-lsp-test-home-"));
 	process.env.HOME = lspHomeOverride;
 	// Bun's os.homedir() reads the passwd entry rather than $HOME, so the env
 	// var alone does not redirect the config walk.
@@ -413,7 +427,7 @@ describe("lsp regressions", () => {
 		expect(arkToWireSchema(lspSchema)).toMatchObject({
 			properties: {
 				timeout: {
-					description: "Timeout in seconds (default 20; range 5–300).",
+					description: "Timeout in seconds; raises or lowers the default (range 5–300).",
 					maximum: 300,
 					minimum: 5,
 				},
@@ -422,7 +436,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("keeps equivalent LSP configs shared but isolates distinct process and initialization semantics", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-client-identity-");
+		const tempDir = TempDir.createSync("@omp-lsp-client-identity-");
 		try {
 			installHandshakeLsp();
 			const base: ServerConfig = {
@@ -489,19 +503,19 @@ describe("lsp regressions", () => {
 	});
 
 	it("uses a custom server languageId for disk and in-memory document opens", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-language-id-");
+		const tempDir = TempDir.createSync("@omp-lsp-language-id-");
 		const filePath = path.join(tempDir.path(), "foo.gd");
 		const syncedFilePath = path.join(tempDir.path(), "unsaved.gd");
 		try {
 			await Bun.write(
-				path.join(tempDir.path(), ".mars", "lsp.json"),
+				path.join(tempDir.path(), ".omp", "lsp.json"),
 				JSON.stringify({
 					servers: {
 						"fake-gd": {
 							command: process.execPath,
 							fileTypes: [".gd"],
 							languageId: "gdscript",
-							rootMarkers: [".mars"],
+							rootMarkers: [".omp"],
 						},
 					},
 				}),
@@ -537,10 +551,31 @@ describe("lsp regressions", () => {
 		}
 	});
 
+	it("opens ERB templates in the bundled ruby-lsp as erb, which it would otherwise parse as Ruby", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-erb-language-id-");
+		const filePath = path.join(tempDir.path(), "_header.html.erb");
+		try {
+			await Bun.write(filePath, "<h1><%= title %></h1>\n");
+			const server = installHandshakeLsp();
+			const config = { servers: DEFAULTS as unknown as Record<string, ServerConfig> };
+			const rubyLsp = getServersForFile(config, filePath).find(([name]) => name === "ruby-lsp")?.[1];
+			if (!rubyLsp) throw new Error("The bundled ruby-lsp does not claim .erb");
+
+			const client = await lspClient.getOrCreateClient(rubyLsp, tempDir.path(), 1_000);
+			await lspClient.ensureFileOpen(client, filePath);
+
+			const didOpen = await server.waitFor(message => message.method === "textDocument/didOpen");
+			expect(didOpen.params).toMatchObject({ textDocument: { languageId: "erb" } });
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"rejects a FIFO before an LSP document open can block",
 		async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-special-file-");
+			const tempDir = TempDir.createSync("@omp-lsp-special-file-");
 			const fifo = path.join(tempDir.path(), "input.ts");
 			try {
 				expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
@@ -561,7 +596,7 @@ describe("lsp regressions", () => {
 	it.skipIf(process.platform === "win32")(
 		"rejects a FIFO during LSP symbol resolution",
 		async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-special-read-");
+			const tempDir = TempDir.createSync("@omp-lsp-special-read-");
 			const fifo = path.join(tempDir.path(), "input.ts");
 			try {
 				expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
@@ -575,10 +610,25 @@ describe("lsp regressions", () => {
 		10_000,
 	);
 
+	it("reads location context from a CRLF file without the carriage returns", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-crlf-context-");
+		try {
+			const filePath = path.join(tempDir.path(), "input.ts");
+			await Bun.write(filePath, "const a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n");
+			expect(await readLocationContext(filePath, 2)).toEqual([
+				"1: const a = 1;",
+				"2: const b = 2;",
+				"3: const c = 3;",
+			]);
+		} finally {
+			tempDir.removeSync();
+		}
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"keeps a FIFO location as a header without reading its context",
 		async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-special-context-");
+			const tempDir = TempDir.createSync("@omp-lsp-special-context-");
 			const fifo = path.join(tempDir.path(), "input.ts");
 			try {
 				expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
@@ -614,8 +664,8 @@ describe("lsp regressions", () => {
 		10_000,
 	);
 
-	it("sends the LSP exit notification and releases the idle checker after shutdown", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-shutdown-");
+	it("sends the LSP exit notification after shutdown", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-shutdown-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -646,165 +696,307 @@ describe("lsp regressions", () => {
 			expect(shutdownIndex).toBeGreaterThanOrEqual(0);
 			expect(exitIndex).toBeGreaterThan(shutdownIndex);
 			expect(server.killed).toBe(false);
-
-			const clientModule = new URL("../../src/lsp/client.ts", import.meta.url).href;
-			const shutdownProbe = Bun.spawn(
-				[
-					process.execPath,
-					"-e",
-					`import { setIdleTimeout, shutdownAll } from ${JSON.stringify(clientModule)}; setIdleTimeout(60_000); await shutdownAll();`,
-				],
-				{ stdout: "ignore", stderr: "inherit" },
-			);
-			// Real time is required because fake timers cannot advance a separate Bun process.
-			// The process exit itself proves shutdown released the event loop.
-			const probeExit = await Promise.race([shutdownProbe.exited, Bun.sleep(5_000).then(() => null)]);
-			if (probeExit === null) {
-				shutdownProbe.kill();
-				await shutdownProbe.exited;
-			}
-			expect(probeExit).toBe(0);
 		} finally {
 			await lspClient.shutdownAll();
 			tempDir.removeSync();
 		}
 	});
 
-	it("rearms the idle checker when starting a client after global shutdown without clobbering other workspaces (#8389)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rearm-");
-		const intervalSpy = vi.spyOn(globalThis, "setInterval");
-		const config: ServerConfig = {
-			command: "fake-lsp-rearm",
-			fileTypes: ["ts"],
-			rootMarkers: [],
+	it("tears down a server that stops reading stdin while an idle document closes", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-idle-docs-wedge-");
+		try {
+			const server = installHandshakeLsp();
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: [".ts"], rootMarkers: [] };
+			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
+			ageDocument(client, await openDocument(client, "stale.ts"), PAST_DOCUMENT_IDLE_MS);
+			vi.spyOn(client.proc.stdin, "flush").mockImplementation(() => Promise.withResolvers<number>().promise);
+
+			const controller = new AbortController();
+			const opening = lspClient.syncContent(
+				client,
+				path.join(tempDir.path(), "new.ts"),
+				"export const created = 1;\n",
+				controller.signal,
+			);
+			await server.waitFor(message => message.method === "textDocument/didClose");
+			controller.abort();
+			await rejectionOf(opening);
+
+			// The close's drain is bounded by the opener's deadline, so the wedged client
+			// is killed instead of every later write queueing behind it.
+			expect(await client.proc.exited).toBe(0);
+			expect(lspClient.getActiveClients()).toEqual([]);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	it("sends an idle document's close even when the opener that chose it is cancelled first", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-idle-docs-aborted-");
+		try {
+			const server = installHandshakeLsp();
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: [".ts"], rootMarkers: [] };
+			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
+			const stalePath = await openDocument(client, "stale.ts");
+			const staleUri = fileToUri(stalePath);
+			ageDocument(client, stalePath, PAST_DOCUMENT_IDLE_MS);
+			client.diagnostics.set(staleUri, { diagnostics: [], version: 1 });
+
+			const controller = new AbortController();
+			const newPath = path.join(tempDir.path(), "new.ts");
+			const opening = lspClient.syncContent(client, newPath, "export const created = 1;\n", controller.signal);
+			controller.abort();
+			await rejectionOf(opening);
+
+			await server.waitFor(
+				message => message.method === "textDocument/didClose" && documentUri(message.params) === staleUri,
+			);
+			expect(client.openFiles.has(staleUri)).toBe(false);
+			expect(client.diagnostics.has(staleUri)).toBe(false);
+			expect(server.received.some(message => documentUri(message.params) === fileToUri(newPath))).toBe(false);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	it("reopens a document whose close outlived its cancelled opener with the disk text and a fresh use", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-idle-docs-reopen-race-");
+		try {
+			const server = installHandshakeLsp();
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: [".ts"], rootMarkers: [] };
+			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
+			const stalePath = await openDocument(client, "stale.ts");
+			const staleUri = fileToUri(stalePath);
+			ageDocument(client, stalePath, PAST_DOCUMENT_IDLE_MS);
+			const edited = 'export const value = "edited outside omp";\n';
+			await Bun.write(stalePath, edited);
+
+			const controller = new AbortController();
+			const opening = lspClient.syncContent(
+				client,
+				path.join(tempDir.path(), "new.ts"),
+				"export const created = 1;\n",
+				controller.signal,
+			);
+			// Starts while the stale document's close is still queued behind the aborted opener.
+			const reconciling = lspClient.reconcileFileFromDisk(client, stalePath);
+			controller.abort();
+			await rejectionOf(opening);
+			expect(await reconciling).toBe(true);
+
+			const lifecycle = server.received.filter(
+				message =>
+					(message.method === "textDocument/didOpen" || message.method === "textDocument/didClose") &&
+					documentUri(message.params) === staleUri,
+			);
+			expect(lifecycle.map(message => message.method)).toEqual([
+				"textDocument/didOpen",
+				"textDocument/didClose",
+				"textDocument/didOpen",
+			]);
+			// The server gets the text queries will compute positions from.
+			expect(lifecycle[2].params).toMatchObject({ textDocument: { version: 2, text: edited } });
+
+			// The reopen counts as a use, so the next open does not close it again.
+			await openDocument(client, "third.ts");
+			expect(client.openFiles.has(staleUri)).toBe(true);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	it("refreshes a document whose close outlived its cancelled opener by reopening it", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-idle-docs-refresh-race-");
+		try {
+			const server = installHandshakeLsp();
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: [".ts"], rootMarkers: [] };
+			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
+			const stalePath = await openDocument(client, "stale.ts");
+			const staleUri = fileToUri(stalePath);
+			ageDocument(client, stalePath, PAST_DOCUMENT_IDLE_MS);
+			client.diagnostics.set(staleUri, {
+				diagnostics: [
+					{
+						range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } },
+						message: "stale error",
+						severity: 1,
+					},
+				],
+				version: 1,
+			});
+
+			const controller = new AbortController();
+			const opening = lspClient.syncContent(
+				client,
+				path.join(tempDir.path(), "new.ts"),
+				"export const created = 1;\n",
+				controller.signal,
+			);
+			const refreshing = lspClient.refreshFile(client, stalePath);
+			controller.abort();
+			await rejectionOf(opening);
+			await refreshing;
+
+			const lifecycle = server.received.filter(
+				message =>
+					(message.method === "textDocument/didOpen" || message.method === "textDocument/didClose") &&
+					documentUri(message.params) === staleUri,
+			);
+			// The refresh reaches the server as a reopen, which it answers with fresh diagnostics.
+			expect(lifecycle.map(message => message.method)).toEqual([
+				"textDocument/didOpen",
+				"textDocument/didClose",
+				"textDocument/didOpen",
+			]);
+			expect(client.diagnostics.has(staleUri)).toBe(false);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	it("pulls fresh diagnostics for code actions on a document reopened after an idle close", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-idle-docs-code-actions-");
+		const error: Diagnostic = {
+			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } },
+			message: "needs fixing",
+			severity: 1,
 		};
 		try {
+			const serverConfig: ServerConfig = {
+				command: "fake-lsp",
+				fileTypes: [".ts"],
+				rootMarkers: [],
+				isLinter: true,
+			};
+			let contextDiagnostics = -1;
 			installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
-					srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { capabilities: { codeActionProvider: true, diagnosticProvider: true } },
+					});
+				} else if (message.method === "textDocument/diagnostic") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: { kind: "full", items: [error] } });
+				} else if (message.method === "textDocument/codeAction") {
+					const params = message.params;
+					contextDiagnostics =
+						typeof params === "object" &&
+						params !== null &&
+						"context" in params &&
+						typeof params.context === "object" &&
+						params.context !== null &&
+						"diagnostics" in params.context &&
+						Array.isArray(params.context.diagnostics)
+							? params.context.diagnostics.length
+							: -1;
+					srv.send({ jsonrpc: "2.0", id: message.id, result: [{ title: "Fix it", kind: "quickfix" }] });
 				} else if (message.method === "shutdown") {
 					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
 				} else if (message.method === "exit") {
 					srv.exit(0);
 				}
 			});
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { "fake-lsp": serverConfig } });
+			const client = await lspClient.getOrCreateClient(serverConfig, tempDir.path(), 1_000);
+			const targetPath = await openDocument(client, "target.ts");
+			client.diagnostics.set(fileToUri(targetPath), { diagnostics: [error], version: 1 });
+			ageDocument(client, targetPath, PAST_DOCUMENT_IDLE_MS);
+			await openDocument(client, "next.ts");
 
-			lspClient.setIdleTimeout(60_000);
-			const initialCalls = intervalSpy.mock.calls.length;
-			expect(initialCalls).toBeGreaterThanOrEqual(1);
+			const tool = new LspTool(makeLspSession(tempDir.path()));
+			await tool.execute("code-actions-after-idle-close", { action: "code_actions", file: targetPath, line: 1 });
 
-			await lspClient.shutdownAll();
-
-			// Pure config access should not mutate global timeout or spawn timers (#8389)
-			configCache.set(tempDir.path(), { servers: { "fake-lsp-rearm": config }, idleTimeoutMs: 60_000 });
-			getConfig(tempDir.path());
-			expect(intervalSpy).toHaveBeenCalledTimes(initialCalls);
-
-			// Starting an active client rearms the checker
-			await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
-			expect(intervalSpy).toHaveBeenCalledTimes(initialCalls + 1);
+			expect(contextDiagnostics).toBe(1);
 		} finally {
-			lspClient.setIdleTimeout(null);
-			configCache.delete(tempDir.path());
 			await lspClient.shutdownAll();
 			tempDir.removeSync();
 		}
 	});
 
-	it("isolates idle timeout per workspace client without global cross-contamination (#8389)", async () => {
-		const tempDirA = TempDir.createSync("@mars-lsp-iso-a-");
-		const tempDirB = TempDir.createSync("@mars-lsp-iso-b-");
-		const configA: ServerConfig = {
-			command: "fake-lsp-iso-a",
-			fileTypes: ["ts"],
-			rootMarkers: [],
-		};
-		const configB: ServerConfig = {
-			command: "fake-lsp-iso-b",
-			fileTypes: ["ts"],
-			rootMarkers: [],
-		};
-
+	it("lists and applies source actions the server only returns when asked for by kind", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-source-code-actions-");
 		try {
-			configCache.set(tempDirA.path(), { servers: { [configA.command]: configA }, idleTimeoutMs: 600_000 }); // 10 min
-			configCache.set(tempDirB.path(), { servers: { [configB.command]: configB }, idleTimeoutMs: 1_000 }); // 1 sec
+			const serverConfig: ServerConfig = {
+				command: "fake-lsp",
+				fileTypes: [".ts"],
+				rootMarkers: [],
+				isLinter: true,
+			};
+			// Two distinct actions sharing kind and title (different `data`), as servers emit per target.
+			const refactors = [1, 2].map(target => ({
+				title: "Convert named imports to namespace import",
+				kind: "refactor.rewrite",
+				data: { target },
+			}));
+			installFakeLsp((message, srv) => {
+				if (message.method === "initialize") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { codeActionProvider: true } } });
+				} else if (message.method === "textDocument/codeAction") {
+					const params = message.params as { textDocument: { uri: string }; context: { only?: string[] } };
+					const organize = {
+						title: "Organize Imports",
+						kind: "source.organizeImports",
+						edit: {
+							changes: {
+								[params.textDocument.uri]: [
+									{
+										range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } },
+										newText: "organized\n",
+									},
+								],
+							},
+						},
+					};
+					// Like typescript-language-server: source actions only on an explicit `source` request.
+					// The refactors come back regardless of `only`, as from servers that ignore the filter.
+					const wantsSource = params.context.only?.some(kind => kind.startsWith("source")) ?? false;
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: wantsSource ? [...refactors, organize] : refactors,
+					});
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				}
+			});
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { "fake-lsp": serverConfig } });
+			const client = await lspClient.getOrCreateClient(serverConfig, tempDir.path(), 1_000);
+			const targetPath = await openDocument(client, "target.ts");
+			const tool = new LspTool(makeLspSession(tempDir.path()));
 
-			installHandshakeLsp();
-			const clientA = await lspClient.getOrCreateClient(configA, tempDirA.path(), 1_000);
+			const listed = await tool.execute("list-source-actions", {
+				action: "code_actions",
+				file: targetPath,
+				line: 1,
+			});
+			expect(listed.content[0]).toMatchObject({
+				type: "text",
+				text: "3 code action(s):\n  0: [refactor.rewrite] Convert named imports to namespace import\n  1: [refactor.rewrite] Convert named imports to namespace import\n  2: [source.organizeImports] Organize Imports",
+			});
 
-			installHandshakeLsp();
-			const clientB = await lspClient.getOrCreateClient(configB, tempDirB.path(), 1_000);
-
-			// Client A was active just now, Client B was active 2 seconds ago
-			clientA.lastActivity = Date.now();
-			clientB.lastActivity = Date.now() - 2_000;
-
-			// Accessing Workspace B's config should not affect client A
-			getConfig(tempDirB.path());
-
-			// Drive the production idle sweep path end-to-end
-			await lspClient.checkIdleClients();
-
-			const activeNames = lspClient.getActiveClients().map(c => c.name);
-			expect(activeNames).toContain("fake-lsp-iso-a");
-			expect(activeNames).not.toContain("fake-lsp-iso-b");
+			await tool.execute("apply-source-action", {
+				action: "code_actions",
+				file: targetPath,
+				line: 1,
+				query: "Organize Imports",
+				apply: true,
+			});
+			expect(await Bun.file(targetPath).text()).toBe("organized\n");
 		} finally {
-			configCache.delete(tempDirA.path());
-			configCache.delete(tempDirB.path());
-			await lspClient.shutdownAll();
-			tempDirA.removeSync();
-			tempDirB.removeSync();
-		}
-	});
-
-	it("re-arms the idle checker after a config-only reload when timeout is added (#8389)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rearm-config-");
-		const config: ServerConfig = {
-			command: "fake-lsp-rearm-config",
-			fileTypes: ["ts"],
-			rootMarkers: [],
-		};
-
-		try {
-			// Initially no timeout configured: checker interval should remain stopped
-			configCache.set(tempDir.path(), { servers: { [config.command]: config } });
-			installHandshakeLsp();
-			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
-
-			expect(lspClient.isIdleCheckerRunning()).toBe(false);
-
-			// Config-only change: user adds idleTimeoutMs to config
-			configCache.delete(tempDir.path());
-			configCache.set(tempDir.path(), { servers: { [config.command]: config }, idleTimeoutMs: 5_000 });
-
-			// Simulate config reload (as done in `lsp reload *`)
-			getConfig(tempDir.path());
-			lspClient.reconcileIdleChecker();
-
-			// Checker must now be re-armed even though client identity is unchanged
-			expect(lspClient.isIdleCheckerRunning()).toBe(true);
-
-			// Client becomes idle and is reaped on sweep
-			client.lastActivity = Date.now() - 6_000;
-			await lspClient.checkIdleClients();
-			expect(lspClient.getActiveClients().map(c => c.name)).not.toContain("fake-lsp-rearm-config");
-
-			// Removing timeout and reloading stops the checker again
-			configCache.delete(tempDir.path());
-			configCache.set(tempDir.path(), { servers: { [config.command]: config } });
-			getConfig(tempDir.path());
-			lspClient.reconcileIdleChecker();
-			expect(lspClient.isIdleCheckerRunning()).toBe(false);
-		} finally {
-			lspClient.setIdleTimeout(null);
-			configCache.delete(tempDir.path());
 			await lspClient.shutdownAll();
 			tempDir.removeSync();
 		}
 	});
 
 	it("returns an already-starting client without creating a second client", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-pending-client-");
+		const tempDir = TempDir.createSync("@omp-lsp-pending-client-");
 		const initialize = Promise.withResolvers<void>();
 		try {
 			const server = installFakeLsp(async (message, srv) => {
@@ -844,7 +1036,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("stops waiting for a pending client on caller abort without cancelling its initialization", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-pending-abort-");
+		const tempDir = TempDir.createSync("@omp-lsp-pending-abort-");
 		const initialize = Promise.withResolvers<void>();
 		try {
 			const server = installFakeLsp(async (message, srv) => {
@@ -881,7 +1073,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("advertises workspace folder support and abort-on-failure workspace edits during LSP initialization", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-folders-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-folders-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -921,7 +1113,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("does not advertise unsupported snippet text edits", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-snippet-capability-");
+		const tempDir = TempDir.createSync("@omp-lsp-snippet-capability-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -951,7 +1143,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("answers workspace/workspaceFolders requests with the current folder set", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-folders-request-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-folders-request-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -983,7 +1175,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("sends initial workspace configuration after initialized before semantic requests (#5276)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-initial-config-");
+		const tempDir = TempDir.createSync("@omp-lsp-initial-config-");
 		let receivedInitialConfiguration = false;
 		try {
 			const server = installFakeLsp((message, srv) => {
@@ -1046,7 +1238,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("answers missing workspace configuration sections with null in request order", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-configuration-null-");
+		const tempDir = TempDir.createSync("@omp-lsp-configuration-null-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -1088,7 +1280,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("keeps the session alive when configuration is pulled after didChangeConfiguration", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-configuration-session-");
+		const tempDir = TempDir.createSync("@omp-lsp-configuration-session-");
 		let configurationAccepted = false;
 		try {
 			const server = installFakeLsp((message, srv) => {
@@ -1143,7 +1335,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("accepts dynamic capability registration before semantic requests", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-dynamic-registration-");
+		const tempDir = TempDir.createSync("@omp-lsp-dynamic-registration-");
 		try {
 			let dynamicRegistrationAccepted = false;
 			const server = installFakeLsp((message, srv) => {
@@ -1225,7 +1417,7 @@ describe("lsp regressions", () => {
 		// wedges (the lazy `lsp symbols` call returns nothing and hangs). The
 		// eager warmup/reload path escapes this only because it issues no
 		// concurrent semantic request while the cold-start pulls drain.
-		const tempDir = TempDir.createSync("@mars-lsp-lazy-config-drain-");
+		const tempDir = TempDir.createSync("@omp-lsp-lazy-config-drain-");
 		try {
 			const symbols = [
 				{
@@ -1321,9 +1513,9 @@ describe("lsp regressions", () => {
 	it("answers defined server→client requests with spec no-op results", async () => {
 		// Same failure class as #3029: a defined server→client request
 		// (window/showMessage{Request}, window/showDocument, workspace/*/refresh)
-		// must receive a spec-shaped reply, not a -32601. Headless mars can't
+		// must receive a spec-shaped reply, not a -32601. Headless omp can't
 		// surface UI prompts but still owes a defined no-op.
-		const tempDir = TempDir.createSync("@mars-lsp-server-requests-");
+		const tempDir = TempDir.createSync("@omp-lsp-server-requests-");
 		try {
 			const server = installFakeLsp((message, srv) => {
 				if (message.method === "initialize") {
@@ -1381,110 +1573,8 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	it("opens rust-analyzer Cargo workspace files before polling workspace readiness", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rust-workspace-");
-		try {
-			const sourcePath = path.join(tempDir.path(), "src", "main.rs");
-			await Bun.write(path.join(tempDir.path(), "Cargo.toml"), '[package]\nname = "fixture"\nversion = "0.0.0"\n');
-			await Bun.write(sourcePath, "fn greet() {}\nfn main() { greet(); }\n");
-
-			const events: string[] = [];
-			let statusRequests = 0;
-			const fakeServer = installFakeLsp((message, srv) => {
-				if (message.method === "initialize") {
-					srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { definitionProvider: true } } });
-					srv.send({
-						jsonrpc: "2.0",
-						method: "$/progress",
-						params: { token: "workspace", value: { kind: "begin" } },
-					});
-					srv.send({
-						jsonrpc: "2.0",
-						method: "$/progress",
-						params: { token: "workspace", value: { kind: "end" } },
-					});
-				} else if (message.method === "rust-analyzer/analyzerStatus") {
-					statusRequests++;
-					events.push("status");
-					// The first status request is intentionally dropped so the client
-					// must treat the request timeout as a retry signal
-					// (deadline-as-signal), then keep polling through "No workspaces"
-					// until the workspace reports ready.
-					if (statusRequests === 1) return;
-					const ready = statusRequests >= 3;
-					srv.send({
-						jsonrpc: "2.0",
-						id: message.id,
-						result: ready ? "Workspaces:\nLoaded 1 package across 1 workspace." : "No workspaces",
-					});
-				} else if (message.method === "textDocument/didOpen") {
-					events.push("open");
-				} else if (message.method === "textDocument/definition") {
-					srv.send({
-						jsonrpc: "2.0",
-						id: message.id,
-						result: [
-							{
-								uri: fileToUri(sourcePath),
-								range: { start: { line: 0, character: 3 }, end: { line: 0, character: 8 } },
-							},
-						],
-					});
-				} else if (message.method === "shutdown") {
-					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
-				} else if (message.method === "exit") {
-					srv.exit(0);
-				}
-			});
-
-			const server: ServerConfig = {
-				command: "rust-analyzer",
-				resolvedCommand: process.execPath,
-				fileTypes: ["rs"],
-				rootMarkers: [],
-				// Drive the timeout -> retry -> ready loop without real-clock latency.
-				// The first status request still times out (proving deadline-as-signal),
-				// just on a tiny budget instead of the 2s production settle window.
-				workspaceReadyTimings: { timeoutMs: 5_000, pollMs: 1, settleMs: 2, statusRequestTimeoutMs: 20 },
-			};
-
-			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
-				servers: { "rust-analyzer": server },
-				idleTimeoutMs: undefined,
-			});
-			vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["rust-analyzer", server]]);
-
-			const tool = new LspTool(makeLspSession(tempDir.path()));
-			const result = await tool.execute("rust-wait-test", {
-				action: "definition",
-				file: sourcePath,
-				line: 2,
-				symbol: "greet",
-				timeout: 10,
-			});
-			const output = result.content
-				.filter(block => block.type === "text")
-				.map(block => block.text)
-				.join("\n");
-
-			expect(output).toContain("Found 1 definition(s)");
-			expect(events[0]).toBe("open");
-			expect(events.filter(line => line === "status").length).toBeGreaterThanOrEqual(3);
-			const firstStatusRequest = fakeServer.received.find(
-				message => message.method === "rust-analyzer/analyzerStatus",
-			);
-			if (!firstStatusRequest) throw new Error("Expected the timed-out analyzer status request");
-			const cancellation = await fakeServer.waitFor(message => message.method === "$/cancelRequest");
-			expect(cancellation.params).toEqual({ id: firstStatusRequest.id });
-		} finally {
-			vi.restoreAllMocks();
-			await lspClient.shutdownAll();
-			tempDir.removeSync();
-		}
-	});
-
 	it("skips rust-analyzer workspace polling for standalone Rust files", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rust-standalone-");
+		const tempDir = TempDir.createSync("@omp-lsp-rust-standalone-");
 		try {
 			const sourcePath = path.join(tempDir.path(), "foo.rs");
 			await Bun.write(sourcePath, 'fn greet() -> &\'static str { "hi" }\n');
@@ -1558,7 +1648,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("limits glob collection to avoid large diagnostic stalls", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-glob-");
+		const tempDir = TempDir.createSync("@omp-lsp-glob-");
 		try {
 			await Promise.all([
 				Bun.write(path.join(tempDir.path(), "a.ts"), "export const a = 1;\n"),
@@ -1574,7 +1664,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("treats existing bracket paths as literal diagnostic targets", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-bracket-path-");
+		const tempDir = TempDir.createSync("@omp-lsp-bracket-path-");
 		try {
 			const diagnosticTarget = path.join(
 				"apps",
@@ -1601,7 +1691,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("resolves the requested symbol occurrence on a line", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-regression-");
+		const tempDir = TempDir.createSync("@omp-lsp-regression-");
 		try {
 			const filePath = path.join(tempDir.path(), "symbol.ts");
 			await Bun.write(filePath, "foo(bar(foo));\n");
@@ -1614,7 +1704,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("throws when symbol does not exist on the target line", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-missing-symbol-");
+		const tempDir = TempDir.createSync("@omp-lsp-missing-symbol-");
 		try {
 			const filePath = path.join(tempDir.path(), "symbol.ts");
 			await Bun.write(filePath, "winston.info('x');\n");
@@ -1628,7 +1718,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("throws when occurrence is out of bounds", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-occurrence-");
+		const tempDir = TempDir.createSync("@omp-lsp-occurrence-");
 		try {
 			const filePath = path.join(tempDir.path(), "symbol.ts");
 			await Bun.write(filePath, "foo();\n");
@@ -1637,6 +1727,73 @@ describe("lsp regressions", () => {
 				'Symbol "foo" occurrence 2 is out of bounds on line 1 (found 1)',
 			);
 		} finally {
+			tempDir.removeSync();
+		}
+	});
+
+	it("feeds document symbol identifier lines into references after Javadoc and annotations", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-symbol-line-");
+		const filePath = path.join(tempDir.path(), "Example.java");
+		const uri = fileToUri(filePath);
+		try {
+			await Bun.write(
+				filePath,
+				"class Example {\n  /** Docs */\n  @Deprecated\n  void freezeCoupon() {}\n  void call() { freezeCoupon(); }\n}\n",
+			);
+			const serverConfig: ServerConfig = { command: "fake-jdtls", fileTypes: ["java"], rootMarkers: [] };
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { capabilities: { documentSymbolProvider: true, referencesProvider: true } },
+					});
+				} else if (message.method === "textDocument/documentSymbol") {
+					server.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: [
+							{
+								name: "freezeCoupon",
+								kind: 6,
+								range: { start: { line: 1, character: 2 }, end: { line: 3, character: 24 } },
+								selectionRange: { start: { line: 3, character: 7 }, end: { line: 3, character: 19 } },
+							},
+						],
+					});
+				} else if (message.method === "textDocument/references") {
+					server.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: [{ uri, range: { start: { line: 4, character: 16 }, end: { line: 4, character: 28 } } }],
+					});
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { "fake-jdtls": serverConfig },
+				idleTimeoutMs: undefined,
+			});
+			vi.spyOn(lspClient, "waitForProjectLoaded").mockResolvedValue(undefined);
+			const tool = new LspTool(makeLspSession(tempDir.path()));
+			const symbols = textResult(await tool.execute("document-symbols", { action: "symbols", file: filePath }));
+			const line = Number(symbols.match(/freezeCoupon @ line (\d+)/)?.[1]);
+			const references = textResult(
+				await tool.execute("symbol-references", {
+					action: "references",
+					file: filePath,
+					line,
+					symbol: "freezeCoupon",
+				}),
+			);
+			expect(references).toContain("Found 1 reference(s)");
+			expect(references).toContain("Example.java:5");
+		} finally {
+			configCache.delete(tempDir.path());
+			await lspClient.shutdownAll();
 			tempDir.removeSync();
 		}
 	});
@@ -1777,7 +1934,7 @@ describe("lsp regressions", () => {
 		);
 		const resultText = sanitizeText(result.render(120).join("\n"));
 		const normalizedResultText = resultText.replace(/\s+/g, " ");
-		expect(normalizedResultText).toContain("symbol: foo bar baz");
+		expect(normalizedResultText).toContain("src/example.ts:10 (foo bar baz)");
 		expect(resultText).not.toContain("\t");
 	});
 
@@ -1804,231 +1961,666 @@ describe("lsp regressions", () => {
 		expect(resultText.replace(/\s+/g, " ")).toContain("too many arguments in call");
 	});
 
-	it("sanitizes expanded generic error output (#7041)", async () => {
+	it("hang-wraps expanded generic output without tabs or lost text (#7041, #15824)", async () => {
 		const theme = await getThemeByName("dark");
+		const note =
+			"note: 'configured, not started' means the binary resolves on PATH but no request has spawned it yet";
 		const result = renderLocalResult(
 			{
-				content: [{ type: "text", text: `Error:\nserver\tstderr ${"x".repeat(200)}` }],
+				content: [{ type: "text", text: `Error:\nserver\tstderr ${"x".repeat(200)}\n  ${note}` }],
 			},
 			{ expanded: true, isPartial: false },
 			theme!,
 		);
 
-		const lines = sanitizeText(result.render(300).join("\n")).split("\n");
-		expect(lines.join("\n")).not.toContain("\t");
-		expect(lines.join("\n")).not.toContain("x".repeat(100));
+		const width = 80;
+		const lines = sanitizeText(result.render(width).join("\n")).split("\n");
+		const text = lines.join("\n");
+		expect(text).not.toContain("\t");
+		expect(lines.every(line => Bun.stringWidth(line) <= width)).toBe(true);
+		expect(text.match(/x/g)?.length).toBe(200);
+		expect(text).not.toContain("…");
+		// Each row past the header, tree connector and guide rail stripped: the note reads whole across its rows.
+		const rowContents = lines.slice(1).map(line => line.replace(/^\s*(?:[├└│]─?)?\s*/, ""));
+		expect(rowContents.join(" ").replace(/\s+/g, " ")).toContain(note);
 	});
 
-	for (const dynamicRegistration of [false, true]) {
-		it(
-			`reports pull diagnostics advertised through ${dynamicRegistration ? "dynamic registration" : "server capabilities"}`,
-			async () => {
-				const tempDir = TempDir.createSync("@mars-lsp-pull-diags-");
-				try {
-					const targetFile = path.join(tempDir.path(), "target.ts");
-					await Bun.write(targetFile, "const broken: string = 42;\n");
-					const diagnostic: Diagnostic = {
-						message: "Type 'number' is not assignable to type 'string'.",
-						severity: 1,
-						code: 2322,
-						source: "ts",
-						range: {
-							start: { line: 0, character: 6 },
-							end: { line: 0, character: 12 },
-						},
+	it("answers repeated push diagnostics for unchanged text from a fresh report, without a project-load delay", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-unchanged-diags-");
+		const cwd = tempDir.path();
+		const target = path.join(cwd, "target.cpp");
+		const uri = fileToUri(target);
+		const error: Diagnostic = {
+			message: "Use of undeclared identifier 'unknown_identifier'",
+			severity: 1,
+			range: { start: { line: 0, character: 20 }, end: { line: 0, character: 38 } },
+		};
+		let overlay: string | undefined;
+		try {
+			await initTheme();
+			await Bun.write(target, "int value() { return 0; }\n");
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+				} else if (message.method === "textDocument/didClose") {
+					overlay = undefined;
+				} else if (message.method === "textDocument/didOpen" || message.method === "textDocument/didChange") {
+					const params = message.params as {
+						textDocument: { text?: string; version: number };
+						contentChanges?: Array<{ text: string }>;
 					};
-
-					const fakeServer = installFakeLsp((message, server) => {
-						if (message.method === "initialize") {
-							server.send({
-								jsonrpc: "2.0",
-								id: message.id,
-								result: { capabilities: dynamicRegistration ? {} : { diagnosticProvider: true } },
-							});
-							server.send({
-								jsonrpc: "2.0",
-								method: "$/progress",
-								params: { token: "workspace", value: { kind: "begin" } },
-							});
-							server.send({
-								jsonrpc: "2.0",
-								method: "$/progress",
-								params: { token: "workspace", value: { kind: "end" } },
-							});
-						} else if (dynamicRegistration && message.method === "initialized") {
-							server.send({
-								jsonrpc: "2.0",
-								id: "register-diagnostics",
-								method: "client/registerCapability",
-								params: {
-									registrations: [
-										{
-											id: "pull-diagnostics",
-											method: "textDocument/diagnostic",
-											registerOptions: {},
-										},
-									],
-								},
-							});
-						} else if (message.method === "textDocument/diagnostic") {
-							server.send({
-								jsonrpc: "2.0",
-								id: message.id,
-								result: { kind: "full", items: [diagnostic] },
-							});
-						} else if (message.method === "shutdown") {
-							server.send({ jsonrpc: "2.0", id: message.id, result: null });
-						} else if (message.method === "exit") {
-							server.exit(0);
-						}
-					});
-
-					const serverConfig: ServerConfig = {
-						command: "fake-lsp",
-						fileTypes: ["ts"],
-						rootMarkers: [],
-					};
-					vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
-						servers: { "fake-lsp": serverConfig },
-						idleTimeoutMs: undefined,
-					});
-					vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["fake-lsp", serverConfig]]);
-
-					const tool = new LspTool(makeLspSession(tempDir.path()));
-					const result = await tool.execute(`pull-diagnostics-${dynamicRegistration}`, {
-						action: "diagnostics",
-						file: targetFile,
-						timeout: 20,
-					});
-					const initialize = fakeServer.received.find(message => message.method === "initialize");
-
-					expect(initialize).toMatchObject({
+					const text = params.textDocument.text ?? params.contentChanges![0].text;
+					// Like clangd, do not republish for an identical-text update.
+					if (text === overlay) return;
+					overlay = text;
+					server.send({
+						jsonrpc: "2.0",
+						method: "textDocument/publishDiagnostics",
 						params: {
-							capabilities: {
-								textDocument: { diagnostic: { dynamicRegistration: true } },
-							},
+							uri,
+							version: params.textDocument.version,
+							diagnostics: text.includes("unknown_identifier") ? [error] : [],
 						},
 					});
-					expect(fakeServer.received.map(message => message.method)).toContain("textDocument/diagnostic");
-					expect(textResult(result)).toContain("Type 'number' is not assignable to type 'string'.");
-				} finally {
-					await lspClient.shutdownAll();
-					tempDir.removeSync();
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit();
 				}
-			},
-			scaledTimeout(15000),
-		);
-	}
+			});
+			configCache.set(cwd, { servers: { clangd: { command: "fake-lsp", fileTypes: ["cpp"], rootMarkers: [] } } });
+			const tool = new LspTool(makeLspSession(cwd));
+			const diagnostics = async () =>
+				textResult(await tool.execute("push-diags", { action: "diagnostics", file: target, timeout: 5 }));
 
-	for (const scenario of [
-		{
-			name: "rejects a failed document pull when no publish follows (#10035)",
-			publish: false,
-			settleMs: 0,
-			acceptsPublish: false,
-		},
-		{
-			name: "accepts fresh published diagnostics after a document pull failure (#10035)",
-			publish: true,
-			settleMs: 0,
-			acceptsPublish: true,
-		},
-		{
-			name: "rejects an unversioned publish that has not settled after a pull failure (#10035)",
-			publish: true,
-			settleMs: 10_000,
-			acceptsPublish: false,
-		},
-	]) {
-		it(
-			scenario.name,
-			async () => {
-				const tempDir = TempDir.createSync("@mars-lsp-failed-pull-");
+			expect(await diagnostics()).toBe("OK");
+			expect(await diagnostics()).toBe("OK");
+			await Bun.write(target, "int value() { return unknown_identifier; }\n");
+			expect(await diagnostics()).toContain("unknown_identifier");
+			expect(await diagnostics()).toContain("unknown_identifier");
+			await tool.execute("reload-push-diags", { action: "reload", file: target, timeout: 5 });
+			expect(await diagnostics()).toContain("unknown_identifier");
+			await Bun.write(target, "int value() { return 0; }\n");
+			expect(await diagnostics()).toBe("OK");
+		} finally {
+			configCache.delete(cwd);
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 10_000);
+
+	for (const dependencyOpen of [true, false]) {
+		it(`refreshes every importer's push diagnostics after a shared ${dependencyOpen ? "open" : "never-opened"} dependency changes or disappears`, async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-push-dependency-");
+			const cwd = tempDir.path();
+			const dependency = path.join(cwd, "value.hpp");
+			const importers = [path.join(cwd, "first.cpp"), path.join(cwd, "second.cpp")];
+			const importerUris = new Set(importers.map(importer => fileToUri(importer)));
+			const error: Diagnostic = {
+				message: "value is not declared",
+				severity: 1,
+				range: { start: { line: 1, character: 20 }, end: { line: 1, character: 25 } },
+			};
+			const overlays = new Map<string, string>();
+			// Like clangd, read a dependency from its overlay, or from disk when it is not open.
+			const dependencyText = (): string | undefined => {
+				const overlay = overlays.get(fileToUri(dependency));
+				if (overlay !== undefined) return overlay;
 				try {
-					const targetFile = path.join(tempDir.path(), "Program.cs");
-					await Bun.write(targetFile, "private readonly object _gate = new();\n");
-					const uri = fileToUri(targetFile);
-					const publishedDiagnostic: Diagnostic = {
-						message: "Use System.Threading.Lock",
-						severity: 3,
-						code: "IDE0330",
-						source: "roslyn",
-						range: {
-							start: { line: 0, character: 25 },
-							end: { line: 0, character: 38 },
-						},
-					};
-
-					const fakeServer = installFakeLsp((message, server) => {
-						if (message.method === "initialize") {
-							server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-						} else if (message.method === "initialized") {
-							server.send({
-								jsonrpc: "2.0",
-								id: "register-diagnostics",
-								method: "client/registerCapability",
-								params: {
-									registrations: [
-										{
-											id: "pull-diagnostics",
-											method: "textDocument/diagnostic",
-											registerOptions: { identifier: "DocumentCompilerSemantic" },
-										},
-									],
-								},
-							});
-						} else if (message.method === "textDocument/diagnostic") {
-							server.send({
-								jsonrpc: "2.0",
-								id: message.id,
-								error: { code: -32800, message: "request failed" },
-							});
-							if (scenario.publish) {
-								setImmediate(() => {
-									server.send({
-										jsonrpc: "2.0",
-										method: "textDocument/publishDiagnostics",
-										params: { uri, diagnostics: [publishedDiagnostic] },
-									});
-								});
-							}
-						} else if (message.method === "shutdown") {
-							server.send({ jsonrpc: "2.0", id: message.id, result: null });
-						} else if (message.method === "exit") {
-							server.exit(0);
-						}
-					});
-					const serverConfig: ServerConfig = {
-						command: "Microsoft.CodeAnalysis.LanguageServer",
-						fileTypes: ["cs"],
-						rootMarkers: [],
-					};
-					const client = await lspClient.getOrCreateClient(serverConfig, tempDir.path());
-					const diagnostics = waitForDiagnostics(client, uri, {
-						timeoutMs: scenario.acceptsPublish ? 1_000 : 50,
-						settleMs: scenario.settleMs,
-					});
-
-					if (scenario.acceptsPublish) {
-						expect(await diagnostics).toEqual([publishedDiagnostic]);
-					} else {
-						await expect(diagnostics).rejects.toThrow("request failed");
-					}
-					if (scenario.publish) {
-						expect(client.diagnostics.get(uri)?.diagnostics).toEqual([publishedDiagnostic]);
-					}
-					expect(fakeServer.received.map(m => m.method)).toContain("textDocument/diagnostic");
-				} finally {
-					await lspClient.shutdownAll();
-					tempDir.removeSync();
+					return fs.readFileSync(dependency, "utf8");
+				} catch {
+					return undefined;
 				}
-			},
-			15_000,
-		);
+			};
+			try {
+				await initTheme();
+				await Bun.write(dependency, "// missing declaration\n");
+				for (const importer of importers) {
+					await Bun.write(importer, '#include "value.hpp"\nint example() { return value; }\n');
+				}
+				installFakeLsp((message, server) => {
+					const uri = documentUri(message.params);
+					if (message.method === "initialize") {
+						server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+					} else if (message.method === "textDocument/didClose") {
+						overlays.delete(uri!);
+					} else if (message.method === "textDocument/didOpen" || message.method === "textDocument/didChange") {
+						const params = message.params as {
+							textDocument: { text?: string; version: number };
+							contentChanges?: Array<{ text: string }>;
+						};
+						const text = params.textDocument.text ?? params.contentChanges![0].text;
+						// Like clangd, publish only for a document whose text changed.
+						if (text === overlays.get(uri!)) return;
+						overlays.set(uri!, text);
+						if (importerUris.has(uri!)) {
+							const hasValue = dependencyText()?.includes("constexpr int value");
+							server.send({
+								jsonrpc: "2.0",
+								method: "textDocument/publishDiagnostics",
+								params: { uri, version: params.textDocument.version, diagnostics: hasValue ? [] : [error] },
+							});
+						}
+					} else if (message.method === "shutdown") {
+						server.send({ jsonrpc: "2.0", id: message.id, result: null });
+					} else if (message.method === "exit") {
+						server.exit();
+					}
+				});
+				const config: ServerConfig = { command: "fake-lsp", fileTypes: ["cpp", "hpp"], rootMarkers: [] };
+				configCache.set(cwd, { servers: { clangd: config } });
+				if (dependencyOpen) {
+					const client = await lspClient.getOrCreateClient(config, cwd);
+					await lspClient.ensureFileOpen(client, dependency);
+				}
+				const tool = new LspTool(makeLspSession(cwd));
+				const diagnostics = async (file: string) =>
+					textResult(await tool.execute("push-dependency", { action: "diagnostics", file, timeout: 5 }));
+
+				// Querying the first importer syncs an open dependency; the second must still see the change.
+				for (const importer of importers) expect(await diagnostics(importer)).toContain("value is not declared");
+				await Bun.write(dependency, "constexpr int value = 1;\n");
+				for (const importer of importers) expect(await diagnostics(importer)).toBe("OK");
+				await fsp.unlink(dependency);
+				for (const importer of importers) expect(await diagnostics(importer)).toContain("value is not declared");
+			} finally {
+				configCache.delete(cwd);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		}, 15_000);
 	}
+
+	it("saves a reopened document so a version-echoing server that checks on save reports it", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-reopen-save-");
+		const cwd = tempDir.path();
+		const target = path.join(cwd, "target.cpp");
+		const uri = fileToUri(target);
+		const error: Diagnostic = {
+			message: "Use of undeclared identifier 'unknown_identifier'",
+			severity: 1,
+			range: { start: { line: 0, character: 20 }, end: { line: 0, character: 38 } },
+		};
+		try {
+			await initTheme();
+			let overlay = { text: "", version: 0 };
+			installFakeLsp((message, srv) => {
+				if (message.method === "initialize") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+				} else if (message.method === "textDocument/didOpen") {
+					const doc = (message.params as { textDocument: { text: string; version: number } }).textDocument;
+					overlay = { text: doc.text, version: doc.version };
+				} else if (message.method === "textDocument/didChange") {
+					const params = message.params as {
+						textDocument: { version: number };
+						contentChanges: Array<{ text: string }>;
+					};
+					overlay = { text: params.contentChanges[0].text, version: params.textDocument.version };
+				} else if (message.method === "textDocument/didSave") {
+					// Validates on save only, echoing the document version.
+					srv.send({
+						jsonrpc: "2.0",
+						method: "textDocument/publishDiagnostics",
+						params: {
+							uri,
+							version: overlay.version,
+							diagnostics: overlay.text.includes("unknown_identifier") ? [error] : [],
+						},
+					});
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit();
+				}
+			});
+			configCache.set(cwd, { servers: { checker: { command: "fake-lsp", fileTypes: ["cpp"], rootMarkers: [] } } });
+			// An OMP write saves the file, so the server's first report echoes a version.
+			await createLspWritethrough(cwd, { enableDiagnostics: true })(target, "int value() { return 0; }\n");
+			await Bun.write(target, "int value() { return unknown_identifier; }\n");
+
+			const output = textResult(
+				await new LspTool(makeLspSession(cwd)).execute("reopen-save", {
+					action: "diagnostics",
+					file: target,
+					timeout: 5,
+				}),
+			);
+
+			expect(output).toContain("unknown_identifier");
+		} finally {
+			configCache.delete(cwd);
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 10_000);
+
+	for (const cancellation of [
+		{
+			name: "ServerCancelled with retriggerRequest",
+			error: { code: -32802, message: "server cancelled", data: { retriggerRequest: true } },
+		},
+		{ name: "ContentModified", error: { code: -32801, message: "content modified" } },
+	]) {
+		it(`retries a diagnostics pull the server declines with ${cancellation.name}`, async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-pull-retrigger-");
+			const cwd = tempDir.path();
+			const target = path.join(cwd, "lib.rs");
+			const diagnostic: Diagnostic = {
+				message: "expected i32, found &str",
+				severity: 1,
+				range: { start: { line: 0, character: 22 }, end: { line: 0, character: 27 } },
+			};
+			let pulls = 0;
+			try {
+				await Bun.write(target, 'fn run() { let x: i32 = "str"; }\n');
+				installFakeLsp((message, server) => {
+					if (message.method === "initialize") {
+						server.send({
+							jsonrpc: "2.0",
+							id: message.id,
+							result: { capabilities: { diagnosticProvider: true } },
+						});
+					} else if (message.method === "textDocument/didOpen") {
+						server.send({
+							jsonrpc: "2.0",
+							method: "$/progress",
+							params: { token: "load", value: { kind: "begin" } },
+						});
+						server.send({
+							jsonrpc: "2.0",
+							method: "$/progress",
+							params: { token: "load", value: { kind: "end" } },
+						});
+					} else if (message.method === "textDocument/diagnostic") {
+						// Like rust-analyzer while it primes caches: decline the first pull.
+						pulls++;
+						server.send(
+							pulls === 1
+								? { jsonrpc: "2.0", id: message.id, error: cancellation.error }
+								: { jsonrpc: "2.0", id: message.id, result: { kind: "full", items: [diagnostic] } },
+						);
+					} else if (message.method === "shutdown") {
+						server.send({ jsonrpc: "2.0", id: message.id, result: null });
+					} else if (message.method === "exit") {
+						server.exit(0);
+					}
+				});
+				configCache.set(cwd, {
+					servers: { "fake-lsp": { command: "fake-lsp", fileTypes: ["rs"], rootMarkers: [] } },
+				});
+
+				const result = await new LspTool(makeLspSession(cwd)).execute("pull-retrigger", {
+					action: "diagnostics",
+					file: target,
+					timeout: 5,
+				});
+
+				expect(textResult(result)).toContain("expected i32, found &str");
+			} finally {
+				configCache.delete(cwd);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		}, 10_000);
+	}
+
+	it("ends a diagnostics wait at a pull answered with null, leaving the file unreported", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-pull-null-");
+		const target = path.join(tempDir.path(), "_header.html.erb");
+		try {
+			await Bun.write(target, "<h1><%= title %></h1>\n");
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { diagnosticProvider: true } } });
+				} else if (message.method === "textDocument/diagnostic") {
+					// ruby-lsp's answer for a document it does not diagnose, such as an ERB template.
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			const client = await lspClient.getOrCreateClient(
+				{ command: "fake-lsp", fileTypes: [".erb"], rootMarkers: [] },
+				tempDir.path(),
+				1_000,
+			);
+			await lspClient.ensureFileOpen(client, target);
+
+			const started = Date.now();
+			const diagnostics = await waitForDiagnostics(client, fileToUri(target), { timeoutMs: 5_000 });
+
+			expect(diagnostics).toBeUndefined();
+			expect(Date.now() - started).toBeLessThan(2_500);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 10_000);
+
+	it("still returns a publish that arrives with a pull answered with null", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-pull-null-publish-");
+		const target = path.join(tempDir.path(), "_header.html.erb");
+		const uri = fileToUri(target);
+		const diagnostic: Diagnostic = {
+			message: "unclosed <h1>",
+			severity: 1,
+			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } },
+		};
+		try {
+			await Bun.write(target, "<h1><%= title %>\n");
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { diagnosticProvider: true } } });
+				} else if (message.method === "textDocument/diagnostic") {
+					// A server that pushes its report and declines the pull.
+					server.send({
+						jsonrpc: "2.0",
+						method: "textDocument/publishDiagnostics",
+						params: { uri, diagnostics: [diagnostic] },
+					});
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			const client = await lspClient.getOrCreateClient(
+				{ command: "fake-lsp", fileTypes: [".erb"], rootMarkers: [] },
+				tempDir.path(),
+				1_000,
+			);
+			await lspClient.ensureFileOpen(client, target);
+
+			expect(await waitForDiagnostics(client, uri, { timeoutMs: 5_000 })).toEqual([diagnostic]);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 10_000);
+
+	for (const dynamicRegistration of [false, true]) {
+		it(`reports pull diagnostics advertised through ${dynamicRegistration ? "dynamic registration" : "server capabilities"}`, async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-pull-diags-");
+			try {
+				const targetFile = path.join(tempDir.path(), "target.ts");
+				await Bun.write(targetFile, "const broken: string = 42;\n");
+				const diagnostic: Diagnostic = {
+					message: "Type 'number' is not assignable to type 'string'.",
+					severity: 1,
+					code: 2322,
+					source: "ts",
+					range: {
+						start: { line: 0, character: 6 },
+						end: { line: 0, character: 12 },
+					},
+				};
+
+				installFakeLsp((message, server) => {
+					if (message.method === "initialize") {
+						server.send({
+							jsonrpc: "2.0",
+							id: message.id,
+							result: { capabilities: dynamicRegistration ? {} : { diagnosticProvider: true } },
+						});
+					} else if (message.method === "textDocument/didOpen") {
+						server.send({
+							jsonrpc: "2.0",
+							method: "$/progress",
+							params: { token: "workspace", value: { kind: "begin" } },
+						});
+						server.send({
+							jsonrpc: "2.0",
+							method: "$/progress",
+							params: { token: "workspace", value: { kind: "end" } },
+						});
+					} else if (dynamicRegistration && message.method === "initialized") {
+						server.send({
+							jsonrpc: "2.0",
+							id: "register-diagnostics",
+							method: "client/registerCapability",
+							params: {
+								registrations: [
+									{
+										id: "pull-diagnostics",
+										method: "textDocument/diagnostic",
+										registerOptions: {},
+									},
+								],
+							},
+						});
+					} else if (message.method === "textDocument/diagnostic") {
+						server.send({
+							jsonrpc: "2.0",
+							id: message.id,
+							result: { kind: "full", items: [diagnostic] },
+						});
+					} else if (message.method === "shutdown") {
+						server.send({ jsonrpc: "2.0", id: message.id, result: null });
+					} else if (message.method === "exit") {
+						server.exit(0);
+					}
+				});
+
+				const serverConfig: ServerConfig = {
+					command: "fake-lsp",
+					fileTypes: ["ts"],
+					rootMarkers: [],
+				};
+				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+					servers: { "fake-lsp": serverConfig },
+					idleTimeoutMs: undefined,
+				});
+				vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["fake-lsp", serverConfig]]);
+
+				const tool = new LspTool(makeLspSession(tempDir.path()));
+				const result = await tool.execute(`pull-diagnostics-${dynamicRegistration}`, {
+					action: "diagnostics",
+					file: targetFile,
+					timeout: 20,
+				});
+				expect(textResult(result)).toContain("Type 'number' is not assignable to type 'string'.");
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		}, 15_000);
+	}
+
+	it("pulls rust-analyzer diagnostics once its workspace has loaded, not when its progress first ends", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-ra-workspace-load-");
+		const cwd = tempDir.path();
+		const target = path.join(cwd, "lib.rs");
+		let workspaceLoaded = false;
+		try {
+			await Bun.write(target, 'fn run() { let x: i32 = "str"; }\n');
+			const server = installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { diagnosticProvider: true } } });
+				} else if (message.method === "textDocument/didOpen") {
+					// The first progress phase ends long before the workspace is loaded.
+					server.send({
+						jsonrpc: "2.0",
+						method: "$/progress",
+						params: { token: "fetch", value: { kind: "begin" } },
+					});
+					server.send({
+						jsonrpc: "2.0",
+						method: "$/progress",
+						params: { token: "fetch", value: { kind: "end" } },
+					});
+				} else if (message.method === "rust-analyzer/analyzerStatus") {
+					server.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: workspaceLoaded ? "Workspace root folders: 1" : "No workspaces",
+					});
+				} else if (message.method === "textDocument/diagnostic") {
+					// Until the workspace loads, the file belongs to no crate and reports clean.
+					const items: Diagnostic[] = workspaceLoaded
+						? [
+								{
+									message: "expected i32, found &str",
+									severity: 1,
+									range: { start: { line: 0, character: 24 }, end: { line: 0, character: 29 } },
+								},
+							]
+						: [];
+					server.send({ jsonrpc: "2.0", id: message.id, result: { kind: "full", items } });
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			configCache.set(cwd, {
+				servers: {
+					"rust-analyzer": {
+						command: "rust-analyzer",
+						resolvedCommand: process.execPath,
+						fileTypes: ["rs"],
+						rootMarkers: [],
+						workspaceReadyTimings: { timeoutMs: 5_000, pollMs: 1, settleMs: 0 },
+					},
+				},
+			});
+
+			const result = new LspTool(makeLspSession(cwd)).execute("ra-workspace-load", {
+				action: "diagnostics",
+				file: target,
+				timeout: 5,
+			});
+			await server.waitFor(message => message.method === "rust-analyzer/analyzerStatus");
+			workspaceLoaded = true;
+
+			expect(textResult(await result)).toContain("expected i32, found &str");
+		} finally {
+			configCache.delete(cwd);
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 10_000);
+
+	it("rejects a diagnostics wait cancelled during a rust-analyzer cold load with an abort, leaking no rejection", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-ra-load-cancel-");
+		const target = path.join(tempDir.path(), "lib.rs");
+		const unhandled = trackUnhandled();
+		try {
+			await Bun.write(target, "fn run() {}\n");
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { diagnosticProvider: true } } });
+				} else if (message.method === "textDocument/didOpen") {
+					// The workspace load starts on open and never finishes here.
+					server.send({
+						jsonrpc: "2.0",
+						method: "$/progress",
+						params: { token: "fetch", value: { kind: "begin" } },
+					});
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			const client = await lspClient.getOrCreateClient(
+				{ command: "rust-analyzer", resolvedCommand: process.execPath, fileTypes: ["rs"], rootMarkers: [] },
+				tempDir.path(),
+			);
+			await lspClient.ensureFileOpen(client, target);
+			const caller = new AbortController();
+
+			const wait = rejectionOf(
+				waitForDiagnostics(client, fileToUri(target), { afterProjectLoad: true, signal: caller.signal }),
+			);
+			caller.abort();
+
+			expect(await wait).toBeInstanceOf(ToolAbortError);
+			await Bun.sleep(0);
+			expect(unhandled.capture()).toEqual([]);
+		} finally {
+			unhandled.release();
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	it("refreshes externally edited open dependencies before importer diagnostics", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-open-dependency-");
+		const cwd = tempDir.path();
+		const dependency = path.join(cwd, "types.ts");
+		const importer = path.join(cwd, "consumer.ts");
+		const dependencyUri = fileToUri(dependency);
+		const missingExport: Diagnostic = {
+			message: "Module has no exported member 'Added'.",
+			severity: 1,
+			code: 2305,
+			source: "ts",
+			range: { start: { line: 0, character: 14 }, end: { line: 0, character: 19 } },
+		};
+		let hasExport = false;
+		try {
+			await Bun.write(dependency, "export type Existing = boolean;\n");
+			await Bun.write(importer, 'import type { Added } from "./types.js";\nexport const value: Added = true;\n');
+			installFakeLsp((message, server) => {
+				if (message.method === "initialize") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { diagnosticProvider: true } } });
+					// The project is loaded: diagnostics need not wait out the no-progress fallback.
+					for (const kind of ["begin", "end"]) {
+						server.send({ jsonrpc: "2.0", method: "$/progress", params: { token: "load", value: { kind } } });
+					}
+				} else if (documentUri(message.params) === dependencyUri) {
+					if (message.method === "textDocument/didOpen") {
+						const doc = piUtils.isRecord(message.params) ? message.params.textDocument : undefined;
+						hasExport = piUtils.isRecord(doc) && typeof doc.text === "string" && doc.text.includes("type Added");
+					} else if (message.method === "textDocument/didChange") {
+						const changes = piUtils.isRecord(message.params) ? message.params.contentChanges : undefined;
+						const change = Array.isArray(changes) ? changes[0] : undefined;
+						hasExport =
+							piUtils.isRecord(change) && typeof change.text === "string" && change.text.includes("type Added");
+					}
+				}
+				if (message.method === "textDocument/diagnostic") {
+					server.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { kind: "full", items: hasExport ? [] : [missingExport] },
+					});
+				} else if (message.method === "shutdown") {
+					server.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					server.exit(0);
+				}
+			});
+			const serverConfig: ServerConfig = { command: "fake-lsp", fileTypes: ["ts"], rootMarkers: [] };
+			configCache.set(cwd, { servers: { "fake-lsp": serverConfig } });
+			const client = await lspClient.getOrCreateClient(serverConfig, cwd);
+			await lspClient.ensureFileOpen(client, dependency);
+			const tool = new LspTool(makeLspSession(cwd));
+			const diagnostics = async () =>
+				textResult(await tool.execute("dependency-diags", { action: "diagnostics", file: importer, timeout: 20 }));
+
+			expect(await diagnostics()).toContain("no exported member 'Added'");
+			await Bun.write(dependency, "export type Existing = boolean;\nexport type Added = boolean;\n");
+			expect(await diagnostics()).toBe("OK");
+
+			await Bun.write(dependency, "export type Existing = boolean;\n");
+			await lspClient.reconcileFileFromDisk(client, dependency);
+			expect(await diagnostics()).toContain("no exported member 'Added'");
+			await Bun.write(dependency, "export type Existing = boolean;\nexport type Added = boolean;\n");
+			const write = createLspWritethrough(cwd, { enableDiagnostics: true });
+			expect((await write(importer, await Bun.file(importer).text())).diagnostics?.summary).toBe("OK");
+		} finally {
+			configCache.delete(cwd);
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	}, 30_000);
 
 	it("refreshes an open document after a watched module is created", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-created-module-");
+		const tempDir = TempDir.createSync("@omp-lsp-created-module-");
 		try {
 			const sourcePath = path.join(tempDir.path(), "UsesMissing.ts");
 			const modulePath = path.join(tempDir.path(), "MissingClass.ts");
@@ -2078,7 +2670,7 @@ describe("lsp regressions", () => {
 
 			await Bun.write(modulePath, "export class MissingClass {}\n");
 			await lspClient.notifyWorkspaceWatchedFiles(tempDir.path(), [
-				{ filePath: modulePath, type: lspClient.FileChangeType.Created },
+				{ filePath: modulePath, type: FileChangeType.Created },
 			]);
 
 			expect(await waitForDiagnostics(client, sourceUri, { timeoutMs: 1_000, settleMs: 0 })).toEqual([]);
@@ -2092,7 +2684,7 @@ describe("lsp regressions", () => {
 		// #12924/#12925: tsserver pins a failed import resolution when the new
 		// module is opened before its filesystem watcher observes the create.
 		// The write path must await reloadProjects, not rely on watcher latency.
-		const tempDir = TempDir.createSync("@mars-lsp-write-create-order-");
+		const tempDir = TempDir.createSync("@omp-lsp-write-create-order-");
 		const config: ServerConfig = { command: "fake-lsp", fileTypes: ["ts"], rootMarkers: [] };
 		try {
 			const sourcePath = path.join(tempDir.path(), "UsesMissing.ts");
@@ -2202,7 +2794,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("does not reuse stale file diagnostics after another URI publishes", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-stale-diags-");
+		const tempDir = TempDir.createSync("@omp-lsp-stale-diags-");
 		try {
 			const targetFile = path.join(tempDir.path(), "target.ts");
 			const otherFile = path.join(tempDir.path(), "other.ts");
@@ -2240,8 +2832,10 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map([[targetUri, { diagnostics: [staleDiagnostic], version: null }]]),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 1,
-				openFiles: new Map([[targetUri, { version: 1, languageId: "typescript" }]]),
+				openFiles: new Map([[targetUri, { version: 1, languageId: "typescript", lastUsedAt: Date.now() }]]),
 				pendingRequests: new Map(),
 				isReading: false,
 				status: "ready",
@@ -2294,7 +2888,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("reports failure when every applicable diagnostics server fails (#8377)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-all-servers-fail-");
+		const tempDir = TempDir.createSync("@omp-lsp-all-servers-fail-");
 		try {
 			const targetFile = path.join(tempDir.path(), "target.ts");
 			await Bun.write(targetFile, "export const target = 1;\n");
@@ -2334,7 +2928,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("reports failure when every workspace-symbol server fails (#8387)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-symbol-all-fail-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-symbol-all-fail-");
 		try {
 			const firstConfig: ServerConfig = { command: "broken-first", fileTypes: ["ts"], rootMarkers: [] };
 			const secondConfig: ServerConfig = { command: "broken-second", fileTypes: ["ts"], rootMarkers: [] };
@@ -2365,14 +2959,14 @@ describe("lsp regressions", () => {
 	});
 
 	it("treats an empty workspace-symbol response as a successful search (#8387)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-symbol-empty-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-symbol-empty-");
 		try {
 			const serverConfig: ServerConfig = { command: "empty-lsp", fileTypes: ["ts"], rootMarkers: [] };
 			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
 				servers: { empty: serverConfig },
 				idleTimeoutMs: undefined,
 			});
-			vi.spyOn(lspClient, "getOrCreateClient").mockResolvedValue({} as LspClient);
+			vi.spyOn(lspClient, "getOrCreateClient").mockResolvedValue({ openFiles: new Map() } as LspClient);
 			vi.spyOn(lspClient, "sendRequest").mockResolvedValue([]);
 
 			const result = await new LspTool(makeLspSession(tempDir.path())).execute("workspace-symbol-empty", {
@@ -2391,7 +2985,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("keeps workspace-symbol results and reports partial server failures (#8387)", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-symbol-partial-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-symbol-partial-");
 		try {
 			const brokenConfig: ServerConfig = { command: "broken-lsp", fileTypes: ["ts"], rootMarkers: [] };
 			const healthyConfig: ServerConfig = { command: "healthy-lsp", fileTypes: ["ts"], rootMarkers: [] };
@@ -2401,7 +2995,7 @@ describe("lsp regressions", () => {
 			});
 			vi.spyOn(lspClient, "getOrCreateClient").mockImplementation(async config => {
 				if (config.command === "broken-lsp") throw new Error("server exited with code 7");
-				return {} as LspClient;
+				return { openFiles: new Map() } as LspClient;
 			});
 			vi.spyOn(lspClient, "sendRequest").mockResolvedValue([
 				{
@@ -2436,7 +3030,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("treats a go.work-only root as a Go workspace for workspace diagnostics", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-go-work-only-");
+		const tempDir = TempDir.createSync("@omp-lsp-go-work-only-");
 		const spawnCalls: BunSpawnCall[] = [];
 		recordBunSpawn(spawnCalls, cmd => {
 			if (cmd.join("\0") === "go\0work\0edit\0-json") {
@@ -2472,7 +3066,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("builds every go.work use module when go.work and go.mod coexist", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-go-work-before-mod-");
+		const tempDir = TempDir.createSync("@omp-lsp-go-work-before-mod-");
 		const spawnCalls: BunSpawnCall[] = [];
 		recordBunSpawn(spawnCalls, cmd => {
 			if (cmd.join("\0") === "go\0work\0edit\0-json") {
@@ -2520,7 +3114,7 @@ describe("lsp regressions", () => {
 			return;
 		}
 
-		const tempDir = TempDir.createSync("@mars-lsp-win32-bin-");
+		const tempDir = TempDir.createSync("@omp-lsp-win32-bin-");
 		const whichSpy = vi.spyOn(Bun, "which").mockReturnValue(null);
 
 		try {
@@ -2561,7 +3155,7 @@ describe("lsp regressions", () => {
 
 		it("prefers tsc --lsp when the workspace TypeScript ships no tsserver.js", async () => {
 			if (process.platform === "win32") return;
-			const tempDir = TempDir.createSync("@mars-lsp-ts7-");
+			const tempDir = TempDir.createSync("@omp-lsp-ts7-");
 			vi.spyOn(Bun, "which").mockReturnValue(null);
 			try {
 				await writeTypescriptWorkspace(tempDir.path(), { tsserver: false, symlinkTsc: true });
@@ -2578,7 +3172,7 @@ describe("lsp regressions", () => {
 		});
 
 		it("keeps typescript-language-server when tsserver.js exists", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-ts5-");
+			const tempDir = TempDir.createSync("@omp-lsp-ts5-");
 			vi.spyOn(Bun, "which").mockReturnValue(null);
 			try {
 				await writeTypescriptWorkspace(tempDir.path(), { tsserver: true, symlinkTsc: false });
@@ -2591,7 +3185,7 @@ describe("lsp regressions", () => {
 		});
 
 		it("drops tsc --lsp when the tsc install layout is unrecognized", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-ts-unknown-");
+			const tempDir = TempDir.createSync("@omp-lsp-ts-unknown-");
 			vi.spyOn(Bun, "which").mockReturnValue(null);
 			try {
 				await Bun.write(path.join(tempDir.path(), "package.json"), "{}");
@@ -2606,13 +3200,35 @@ describe("lsp regressions", () => {
 				tempDir.removeSync();
 			}
 		});
+
+		it("prefers tsc --lsp for a TypeScript 7 install outside any npm layout", async () => {
+			// #17659: nixpkgs ships TypeScript 7 without a package.json.
+			if (process.platform === "win32") return;
+			const tempDir = TempDir.createSync("@omp-lsp-ts7-native-");
+			const tsc = tempDir.join("store", "typescript-7.0.2", "bin", "tsc");
+			await Bun.write(tsc, "#!/bin/sh\nprintf 'Version 7.0.2\\n'\n");
+			await fs.promises.chmod(tsc, 0o755);
+			const project = tempDir.join("project");
+			await Bun.write(path.join(project, "tsconfig.json"), "{}");
+			const originalPath = process.env.PATH;
+			process.env.PATH = `${path.dirname(tsc)}${path.delimiter}${originalPath ?? ""}`;
+			try {
+				const config = loadConfig(project);
+				expect(Object.keys(config.servers)).toEqual(["typescript-native"]);
+				expect(config.servers["typescript-native"]?.resolvedCommand).toBe(tsc);
+			} finally {
+				if (originalPath === undefined) delete process.env.PATH;
+				else process.env.PATH = originalPath;
+				tempDir.removeSync();
+			}
+		});
 	});
 
 	it("detects Ruff in Windows virtualenv Scripts directories", async () => {
 		const originalPlatform = process.platform;
 		Object.defineProperty(process, "platform", { value: "win32", configurable: true, writable: true });
 
-		const tempDir = TempDir.createSync("@mars-lsp-win32-ruff-");
+		const tempDir = TempDir.createSync("@omp-lsp-win32-ruff-");
 		const whichSpy = vi.spyOn(Bun, "which").mockReturnValue(null);
 
 		try {
@@ -2639,7 +3255,7 @@ describe("lsp regressions", () => {
 
 		try {
 			for (const marker of ["ruff.toml", ".ruff.toml"] as const) {
-				const tempDir = TempDir.createSync("@mars-lsp-win32-ruff-marker-");
+				const tempDir = TempDir.createSync("@omp-lsp-win32-ruff-marker-");
 				try {
 					await Bun.write(path.join(tempDir.path(), marker), "");
 					const scriptsDir = path.join(tempDir.path(), ".venv", "Scripts");
@@ -2671,7 +3287,7 @@ describe("lsp regressions", () => {
 				{ marker: "setup.cfg", server: "pylsp", binary: "pylsp.exe" },
 			];
 			for (const { marker, server, binary } of cases) {
-				const tempDir = TempDir.createSync("@mars-lsp-win32-py-marker-");
+				const tempDir = TempDir.createSync("@omp-lsp-win32-py-marker-");
 				try {
 					await Bun.write(path.join(tempDir.path(), marker), "");
 					const scriptsDir = path.join(tempDir.path(), ".venv", "Scripts");
@@ -2694,7 +3310,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("detects tlaplus files for LSP startup and language ids", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-tlaplus-");
+		const tempDir = TempDir.createSync("@omp-lsp-tlaplus-");
 		const specPath = path.join(tempDir.path(), "Spec.tla");
 		const aliasPath = path.join(tempDir.path(), "Spec.tlaplus");
 
@@ -2730,7 +3346,7 @@ describe("lsp regressions", () => {
 		const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
 		delete process.env.CLAUDE_CONFIG_DIR;
 		delete Bun.env.CLAUDE_CONFIG_DIR;
-		const tempDir = TempDir.createSync("@mars-lsp-marketplace-config-");
+		const tempDir = TempDir.createSync("@omp-lsp-marketplace-config-");
 		const home = path.join(tempDir.path(), "home");
 		const cwd = path.join(tempDir.path(), "repo");
 		const pluginRoot = path.join(
@@ -2819,7 +3435,7 @@ describe("lsp regressions", () => {
 		}
 	});
 	it("rename_file applies LSP willRenameFiles edits and renames the file", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-file-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-file-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "src", "old.ts");
 			const destFile = path.join(tempDir.path(), "src", "new.ts");
@@ -2841,6 +3457,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -2926,7 +3544,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file rejects a snippet edit before writing any file", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-snippet-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-snippet-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "src", "old.ts");
 			const destFile = path.join(tempDir.path(), "src", "new.ts");
@@ -2949,6 +3567,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3015,7 +3635,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file aborts before mutation when willRenameFiles fails on a supporting server", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-file-fail-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-file-fail-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "src", "old.ts");
 			const destFile = path.join(tempDir.path(), "src", "new.ts");
@@ -3031,6 +3651,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3087,7 +3709,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file skips a server that replies method-not-found and still renames", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-file-mnf-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-file-mnf-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "src", "old.ts");
 			const destFile = path.join(tempDir.path(), "src", "new.ts");
@@ -3103,6 +3725,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3147,7 +3771,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file with apply:false previews edits without filesystem changes", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-file-preview-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-file-preview-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "old.ts");
 			const destFile = path.join(tempDir.path(), "new.ts");
@@ -3163,6 +3787,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3204,7 +3830,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file enumerates every file inside a directory rename", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-dir-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-dir-");
 		try {
 			const srcDir = path.join(tempDir.path(), "old");
 			const dstDir = path.join(tempDir.path(), "new");
@@ -3223,6 +3849,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3276,8 +3904,8 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	it("request action sends raw LSP method with auto-built textDocument/position params", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-request-");
+	it("request action distinguishes auto-built document params from explicit JSON null", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-request-");
 		try {
 			const filePath = path.join(tempDir.path(), "src", "lib.rs");
 			await Bun.write(filePath, 'fn main() {\n    println!("hi");\n}\n');
@@ -3292,6 +3920,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3316,7 +3946,7 @@ describe("lsp regressions", () => {
 			const captured: Array<{ method: string; params: unknown }> = [];
 			vi.spyOn(lspClient, "sendRequest").mockImplementation(async (_c, method, requestParams) => {
 				captured.push({ method, params: requestParams });
-				return { expansion: "macro_rules!" };
+				return method === "rust-analyzer/reloadWorkspace" ? null : { expansion: "macro_rules!" };
 			});
 
 			const tool = new LspTool(makeLspSession(tempDir.path()));
@@ -3342,6 +3972,21 @@ describe("lsp regressions", () => {
 			expect(output).toContain("rust-analyzer/expandMacro");
 			expect(output).toContain('"expansion"');
 			expect(output).toContain("macro_rules!");
+			const validated = validateToolArguments(tool, {
+				type: "toolCall",
+				id: "request-null",
+				name: "lsp",
+				arguments: {
+					action: "request",
+					file: filePath,
+					query: "rust-analyzer/reloadWorkspace",
+					payload: "null",
+					timeout: 5,
+				},
+			});
+			const nullResult = await tool.execute("request-null", lspSchema.assert(validated));
+			expect(captured[1]).toEqual({ method: "rust-analyzer/reloadWorkspace", params: null });
+			expect(nullResult.content).toEqual([{ type: "text", text: "test-rs ← rust-analyzer/reloadWorkspace:\nnull" }]);
 		} finally {
 			vi.restoreAllMocks();
 			tempDir.removeSync();
@@ -3349,7 +3994,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("request action forwards explicit JSON payload verbatim", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-request-payload-");
+		const tempDir = TempDir.createSync("@omp-lsp-request-payload-");
 		try {
 			const server: ServerConfig = { command: "test-lsp", fileTypes: ["ts"], rootMarkers: [] };
 			const client: LspClient = {
@@ -3361,6 +4006,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3406,7 +4053,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("capabilities action dumps server capabilities", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-caps-");
+		const tempDir = TempDir.createSync("@omp-lsp-caps-");
 		try {
 			const server: ServerConfig = { command: "test-lsp", fileTypes: ["ts"], rootMarkers: [] };
 			const client: LspClient = {
@@ -3418,6 +4065,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3463,7 +4112,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("synchronizes open document overlays after applying a rename workspace edit", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-workspace-edit-sync-");
+		const tempDir = TempDir.createSync("@omp-lsp-workspace-edit-sync-");
 		const filePath = path.join(tempDir.path(), "main.go");
 		const uri = fileToUri(filePath);
 		let overlay = "";
@@ -3570,7 +4219,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("reconciles an open document from disk before a semantic query after an external edit", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-external-edit-sync-");
+		const tempDir = TempDir.createSync("@omp-lsp-external-edit-sync-");
 		const filePath = path.join(tempDir.path(), "target.py");
 		const uri = fileToUri(filePath);
 		const original = "def target():\n    return 1\ndef wrong():\n    return 2\nvalue = target()\n";
@@ -3666,7 +4315,7 @@ describe("lsp regressions", () => {
 			});
 			expect(referencedSymbol).toBe("target");
 
-			// External edit (not via Mars's write/edit tools): prepend two blank
+			// External edit (not via OMP's write/edit tools): prepend two blank
 			// lines so `target` now lives on line 3 while `wrong` sits where the
 			// server's stale document still has it.
 			await Bun.write(filePath, `\n\n${original}`);
@@ -3688,8 +4337,882 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	it("skips disk reconciliation while an Mars write holds the overlay ahead of disk", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-pending-write-");
+	it("syncs open consumers edited outside OMP before references and workspace symbols", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-external-consumer-sync-");
+		const definitionPath = path.join(tempDir.path(), "target.py");
+		const consumerPath = path.join(tempDir.path(), "consumer.py");
+		const consumer = "from target import target\nvalue = target()\n";
+		// What the server holds for each open document: its answers are computed from these.
+		const overlays = new Map<string, string>();
+		/** Every `target` occurrence in the server's documents, at the line it holds them. */
+		const occurrences = () =>
+			Array.from(overlays, ([uri, text]) =>
+				text.split("\n").flatMap((lineText, line) => {
+					const character = lineText.indexOf("target()");
+					return character < 0
+						? []
+						: [{ uri, range: { start: { line, character }, end: { line, character: character + 6 } } }];
+				}),
+			).flat();
+		try {
+			await Bun.write(definitionPath, "def target():\n    return 1\n");
+			await Bun.write(consumerPath, consumer);
+			const serverConfig: ServerConfig = { command: "fake-pyls", fileTypes: ["py"], rootMarkers: [] };
+			installFakeLsp((message, srv) => {
+				const params = message.params as
+					| { textDocument?: { uri?: string; text?: string }; contentChanges?: Array<{ text?: string }> }
+					| undefined;
+				if (message.method === "initialize") {
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { capabilities: { referencesProvider: true, workspaceSymbolProvider: true } },
+					});
+				} else if (message.method === "textDocument/didOpen" && params?.textDocument?.uri) {
+					overlays.set(params.textDocument.uri, params.textDocument.text ?? "");
+				} else if (message.method === "textDocument/didChange" && params?.textDocument?.uri) {
+					overlays.set(params.textDocument.uri, params.contentChanges?.[0]?.text ?? "");
+				} else if (message.method === "textDocument/references") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: occurrences() });
+				} else if (message.method === "workspace/symbol") {
+					const result = occurrences().map(location => ({ name: "target", kind: 12, location }));
+					srv.send({ jsonrpc: "2.0", id: message.id, result });
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				}
+			});
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { "fake-pyls": serverConfig },
+				idleTimeoutMs: undefined,
+			});
+			const projectLoad = vi.spyOn(lspClient, "waitForProjectLoaded").mockResolvedValue(undefined);
+			const tool = new LspTool(makeLspSession(tempDir.path()));
+
+			// Opens the consumer, then an unrelated file, then the definition file.
+			const otherPath = path.join(tempDir.path(), "other.py");
+			await Bun.write(otherPath, "x = 1\n");
+			await tool.execute("open-consumer", { action: "references", file: consumerPath, line: 2, symbol: "target" });
+			await tool.execute("open-other", { action: "references", file: otherPath, line: 1, symbol: "x" });
+			await tool.execute("open-definition", {
+				action: "references",
+				file: definitionPath,
+				line: 1,
+				symbol: "target",
+			});
+
+			// External edits (not through OMP's write/edit tools) move the consumer's call down.
+			await Bun.write(consumerPath, `\n\n${consumer}`);
+			const symbols = textResult(await tool.execute("symbols", { action: "symbols", file: "*", query: "target" }));
+			expect(symbols).toContain("consumer.py:4");
+			expect(symbols).not.toContain("consumer.py:2");
+
+			// This one lands while the query waits for the project to load, and the
+			// unrelated open file is no longer readable: the query still answers.
+			await fsp.rm(otherPath);
+			await fsp.mkdir(otherPath);
+			projectLoad.mockImplementation(async () => {
+				await Bun.write(consumerPath, `\n\n\n\n${consumer}`);
+			});
+			const references = textResult(
+				await tool.execute("references", { action: "references", file: definitionPath, line: 1, symbol: "target" }),
+			);
+			expect(references).toContain("consumer.py:6");
+			expect(references).not.toContain("consumer.py:4");
+		} finally {
+			configCache.delete(tempDir.path());
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
+	describe("files in another checkout", () => {
+		/** Session checkout `main/` and a linked worktree `feature/` (a `.git` file), each with `src/target.py`. */
+		async function makeCheckouts(prefix: string) {
+			const tempDir = TempDir.createSync(prefix);
+			const sessionRoot = path.join(tempDir.path(), "main");
+			const siblingRoot = path.join(tempDir.path(), "feature");
+			const thirdRoot = path.join(tempDir.path(), "third");
+			const source = "def target():\n    return 1\nvalue = target()\n";
+			await fsp.mkdir(path.join(sessionRoot, ".git"), { recursive: true });
+			await Bun.write(path.join(siblingRoot, ".git"), "gitdir: ../main/.git/worktrees/feature\n");
+			await Bun.write(path.join(thirdRoot, ".git"), "gitdir: ../main/.git/worktrees/third\n");
+			await Bun.write(path.join(sessionRoot, "src", "target.py"), source);
+			await Bun.write(path.join(siblingRoot, "src", "target.py"), source);
+			await Bun.write(path.join(siblingRoot, "src", "other.py"), source);
+			await Bun.write(path.join(thirdRoot, "src", "target.py"), source);
+			return {
+				tempDir,
+				sessionRoot,
+				siblingRoot: fs.realpathSync(siblingRoot),
+				thirdRoot: fs.realpathSync(thirdRoot),
+			};
+		}
+
+		const FOLDER_CHANGES = { workspace: { workspaceFolders: { supported: true, changeNotifications: true } } };
+
+		/** Fake server: `onMessage` handles what it returns true for; other requests get `null`. */
+		function useServer(
+			capabilities: Record<string, unknown>,
+			onMessage: (message: RpcMessage, srv: FakeLspServer) => boolean = () => false,
+			config: Partial<ServerConfig> = {},
+		) {
+			const serverConfig: ServerConfig = {
+				command: "fake-ra",
+				fileTypes: ["py"],
+				rootMarkers: [],
+				isLinter: true,
+				...config,
+			};
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { [serverConfig.command]: serverConfig },
+				idleTimeoutMs: undefined,
+			});
+			const server = installFakeLsp((message, srv) => {
+				if (message.method === "initialize") {
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { capabilities: { referencesProvider: true, ...capabilities } },
+					});
+				} else if (onMessage(message, srv)) {
+					return;
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				} else if (message.method && message.id !== undefined) {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				}
+			});
+			return { server, serverConfig };
+		}
+
+		const progress = (srv: FakeLspServer, token: string, kind: "begin" | "end") =>
+			srv.send({ jsonrpc: "2.0", method: "$/progress", params: { token, value: { kind } } });
+
+		const folderAdds = (server: FakeLspServer) =>
+			server.received.filter(message => message.method === "workspace/didChangeWorkspaceFolders").map(m => m.params);
+
+		const folderAdd = (dir: string) => ({
+			event: { added: [{ uri: fileToUri(dir), name: path.basename(dir) }], removed: [] },
+		});
+
+		const references = (tool: LspTool, file: string) =>
+			tool.execute("references", { action: "references", file, line: 1, symbol: "target" });
+
+		it("adds the other checkout as a workspace folder before opening its file", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-sibling-folder-");
+			try {
+				const { server } = useServer(FOLDER_CHANGES);
+				const tool = new LspTool(makeLspSession(sessionRoot));
+				const siblingFile = path.join(siblingRoot, "src", "target.py");
+
+				await references(tool, path.join(sessionRoot, "src", "target.py"));
+				expect(server.received.some(message => message.method === "workspace/didChangeWorkspaceFolders")).toBe(
+					false,
+				);
+
+				await references(tool, siblingFile);
+				await references(tool, path.join(siblingRoot, "src", "other.py"));
+				const methods = server.received.map(message => message.method);
+				const adds = server.received.filter(message => message.method === "workspace/didChangeWorkspaceFolders");
+				expect(adds.map(message => message.params)).toEqual([
+					{ event: { added: [{ uri: fileToUri(siblingRoot), name: "feature" }], removed: [] } },
+				]);
+				const siblingOpen = server.received.findIndex(
+					message =>
+						message.method === "textDocument/didOpen" &&
+						JSON.stringify(message.params).includes(fileToUri(siblingFile)),
+				);
+				expect(methods.indexOf("workspace/didChangeWorkspaceFolders")).toBeLessThan(siblingOpen);
+
+				server.send({ jsonrpc: "2.0", id: 9002, method: "workspace/workspaceFolders" });
+				const folders = await server.waitFor(message => message.id === 9002 && message.method === undefined);
+				expect(folders.result).toEqual([
+					{ uri: fileToUri(sessionRoot), name: "main" },
+					{ uri: fileToUri(siblingRoot), name: "feature" },
+				]);
+
+				await lspClient.notifyWorkspaceWatchedFiles(sessionRoot, [
+					{ filePath: siblingFile, type: FileChangeType.Changed },
+				]);
+				const watched = await server.waitFor(message => message.method === "workspace/didChangeWatchedFiles");
+				expect(watched.params).toEqual({
+					changes: [{ uri: fileToUri(siblingFile), type: FileChangeType.Changed }],
+				});
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("leaves a server without workspace folder changes rooted at the session alone", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-sibling-nofolders-");
+			try {
+				const { server } = useServer({});
+				await references(new LspTool(makeLspSession(sessionRoot)), path.join(siblingRoot, "src", "target.py"));
+
+				expect(server.spawnCount).toBe(1);
+				expect(server.received.some(message => message.method === "workspace/didChangeWorkspaceFolders")).toBe(
+					false,
+				);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("watches the files a watchFiles server registers and reports changes made outside omp", async () => {
+			const { tempDir, sessionRoot } = await makeCheckouts("@omp-lsp-watched-files-");
+			try {
+				const { server } = useServer({}, undefined, { watchFiles: true });
+				await references(new LspTool(makeLspSession(sessionRoot)), path.join(sessionRoot, "src", "target.py"));
+				const initialize = await server.waitFor(message => message.method === "initialize");
+				expect(initialize.params).toMatchObject({
+					capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+				});
+
+				server.send({
+					jsonrpc: "2.0",
+					id: 9101,
+					method: "client/registerCapability",
+					params: {
+						registrations: [
+							{
+								id: "py-files",
+								method: "workspace/didChangeWatchedFiles",
+								registerOptions: {
+									watchers: [{ globPattern: { baseUri: fileToUri(sessionRoot), pattern: "**/*.py" } }],
+								},
+							},
+						],
+					},
+				});
+				await server.waitFor(message => message.id === 9101 && message.method === undefined);
+
+				// The watch is armed shortly after the registration is acknowledged; wait until a
+				// probe file is reported, then check the exact notification for a fresh file.
+				const deadline = Date.now() + 5_000;
+				for (let attempt = 0; ; attempt++) {
+					const probe = path.join(sessionRoot, "src", `probe-${attempt}.py`);
+					await Bun.write(probe, "");
+					const seen = await server
+						.waitFor(
+							message =>
+								message.method === "workspace/didChangeWatchedFiles" &&
+								JSON.stringify(message.params).includes(fileToUri(probe)),
+							300,
+						)
+						.catch(() => undefined);
+					if (seen) break;
+					if (Date.now() > deadline) throw new Error("the watch never reported a probe file");
+				}
+
+				// Written behind the client's back, as a shell command or another editor would.
+				const created = path.join(sessionRoot, "src", "created.py");
+				await Bun.write(created, "value = 2\n");
+				const watched = await server.waitFor(
+					message =>
+						message.method === "workspace/didChangeWatchedFiles" &&
+						JSON.stringify(message.params).includes(fileToUri(created)),
+					5_000,
+				);
+				expect(watched.params).toEqual({ changes: [{ uri: fileToUri(created), type: FileChangeType.Created }] });
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("retries a request the server cancels with ContentModified while indexing an added checkout", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-sibling-retry-");
+			const siblingFile = path.join(siblingRoot, "src", "target.py");
+			try {
+				let calls = 0;
+				useServer(FOLDER_CHANGES, (message, srv) => {
+					if (message.method !== "textDocument/references") return false;
+					calls++;
+					if (calls === 1) {
+						srv.send({ jsonrpc: "2.0", id: message.id, error: { code: -32801, message: "content modified" } });
+						progress(srv, "index", "begin");
+						progress(srv, "index", "end");
+						return true;
+					}
+					const range = { start: { line: 2, character: 8 }, end: { line: 2, character: 14 } };
+					srv.send({ jsonrpc: "2.0", id: message.id, result: [{ uri: fileToUri(siblingFile), range }] });
+					return true;
+				});
+
+				const result = await references(new LspTool(makeLspSession(sessionRoot)), siblingFile);
+
+				expect(calls).toBe(2);
+				expect(result.content[0]).toMatchObject({
+					type: "text",
+					text: expect.stringContaining("Found 1 reference"),
+				});
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("adds a worktree nested in the session's repository and a checkout nested in the session's", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-nested-folder-");
+			const repo = path.join(tempDir.path(), "repo");
+			const worktree = path.join(repo, ".worktrees", "feature");
+			const vendored = path.join(worktree, "vendor", "lib");
+			try {
+				await fsp.mkdir(path.join(repo, ".git"), { recursive: true });
+				await Bun.write(path.join(worktree, ".git"), "gitdir: ../../.git/worktrees/feature\n");
+				await fsp.mkdir(path.join(vendored, ".git"), { recursive: true });
+				for (const dir of [repo, worktree, vendored]) {
+					await Bun.write(path.join(dir, "src", "target.py"), "def target():\n    return 1\n");
+				}
+				const { server } = useServer(FOLDER_CHANGES);
+				const tool = new LspTool(makeLspSession(worktree));
+
+				await references(tool, path.join(worktree, "src", "target.py"));
+				await references(tool, path.join(repo, "src", "target.py"));
+				await references(tool, path.join(vendored, "src", "target.py"));
+
+				expect(folderAdds(server)).toEqual([
+					folderAdd(fs.realpathSync(repo)),
+					folderAdd(fs.realpathSync(vendored)),
+				]);
+			} finally {
+				configCache.delete(worktree);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("never adds a checkout holding the home directory", async () => {
+			const { tempDir, sessionRoot } = await makeCheckouts("@omp-lsp-home-folder-");
+			const home = path.join(tempDir.path(), "home");
+			try {
+				await fsp.mkdir(path.join(home, ".git"), { recursive: true });
+				await Bun.write(path.join(home, "notes", "src", "target.py"), "def target():\n    return 1\n");
+				vi.spyOn(os, "homedir").mockReturnValue(home);
+				const { server } = useServer(FOLDER_CHANGES);
+
+				await references(new LspTool(makeLspSession(sessionRoot)), path.join(home, "notes", "src", "target.py"));
+
+				expect(folderAdds(server)).toEqual([]);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("re-checks rust-analyzer's workspace status after adding a checkout", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-rust-folder-");
+			const sessionRoot = path.join(tempDir.path(), "main");
+			const siblingRoot = path.join(tempDir.path(), "feature");
+			try {
+				for (const root of [sessionRoot, siblingRoot]) {
+					await fsp.mkdir(path.join(root, ".git"), { recursive: true });
+					await Bun.write(path.join(root, "Cargo.toml"), '[package]\nname = "x"\nversion = "0.1.0"\n');
+					await Bun.write(path.join(root, "src", "lib.rs"), "pub fn target() {}\npub fn caller() { target() }\n");
+				}
+				const { server } = useServer(
+					FOLDER_CHANGES,
+					(message, srv) => {
+						if (message.method === "initialized" || message.method === "workspace/didChangeWorkspaceFolders") {
+							progress(srv, "load", "begin");
+							progress(srv, "load", "end");
+						} else if (message.method === "rust-analyzer/analyzerStatus") {
+							srv.send({ jsonrpc: "2.0", id: message.id, result: "Workspaces: 1" });
+						} else if (message.method === "textDocument/references") {
+							const uri = JSON.stringify(message.params).match(/"uri":"([^"]+)"/)?.[1] ?? "";
+							const range = { start: { line: 1, character: 18 }, end: { line: 1, character: 24 } };
+							srv.send({ jsonrpc: "2.0", id: message.id, result: [{ uri, range }] });
+						} else {
+							return false;
+						}
+						return true;
+					},
+					{
+						command: "rust-analyzer",
+						fileTypes: ["rs"],
+						isLinter: false,
+						workspaceReadyTimings: { settleMs: 0, pollMs: 1, timeoutMs: 1_000, statusRequestTimeoutMs: 500 },
+					},
+				);
+				const tool = new LspTool(makeLspSession(sessionRoot));
+
+				await references(tool, path.join(sessionRoot, "src", "lib.rs"));
+				await references(tool, path.join(siblingRoot, "src", "lib.rs"));
+
+				const methods = server.received.map(message => message.method);
+				const add = methods.indexOf("workspace/didChangeWorkspaceFolders");
+				expect(add).toBeGreaterThan(-1);
+				expect(methods.lastIndexOf("rust-analyzer/analyzerStatus")).toBeGreaterThan(add);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("lets a caller already waiting for the project load wait for an added checkout too", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-load-waiter-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "load", "begin");
+				await lspClient.sendRequest(client, "test/barrier", {});
+				let waited = false;
+				const waiting = lspClient.waitForProjectLoaded(client).then(() => {
+					waited = true;
+				});
+
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+				expect(waited).toBe(false);
+				progress(server, "load", "end");
+				progress(server, "folder", "begin");
+				progress(server, "folder", "end");
+				// Replacing the wait instead would leave this caller on the 15 s fallback timer.
+				await waiting;
+
+				expect(waited).toBe(true);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("adds the checkout before diagnostics waits for the project load", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-diagnostics-folder-");
+			const siblingFile = path.join(siblingRoot, "src", "target.py");
+			const events: string[] = [];
+			try {
+				let indexing = false;
+				useServer(
+					{ ...FOLDER_CHANGES, diagnosticProvider: true },
+					(message, srv) => {
+						if (message.method === "initialized") {
+							progress(srv, "init", "begin");
+							progress(srv, "init", "end");
+						} else if (message.method === "workspace/didChangeWorkspaceFolders") {
+							events.push("folder");
+							indexing = true;
+							progress(srv, "index", "begin");
+						} else if (message.method === "textDocument/didOpen") {
+							// The checkout's index ends once its file is open, which the client does before its load wait.
+							if (indexing) {
+								indexing = false;
+								events.push("indexed");
+								progress(srv, "index", "end");
+							}
+						} else if (message.method === "textDocument/diagnostic") {
+							events.push("pull");
+							srv.send({ jsonrpc: "2.0", id: message.id, result: { kind: "full", items: [] } });
+						} else {
+							return false;
+						}
+						return true;
+					},
+					{ isLinter: false },
+				);
+
+				await new LspTool(makeLspSession(sessionRoot)).execute("diagnostics", {
+					action: "diagnostics",
+					file: siblingFile,
+				});
+
+				expect(events).toEqual(["folder", "indexed", "pull"]);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("adds the destination's checkout before asking the server about a rename into it", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-rename-folder-");
+			try {
+				const { server } = useServer(FOLDER_CHANGES);
+
+				await new LspTool(makeLspSession(sessionRoot)).execute("rename-into-sibling", {
+					action: "rename_file",
+					file: path.join(sessionRoot, "src", "target.py"),
+					new_name: path.join(siblingRoot, "src", "moved.py"),
+					apply: false,
+				});
+
+				const methods = server.received.map(message => message.method);
+				expect(folderAdds(server)).toEqual([folderAdd(siblingRoot)]);
+				expect(methods.indexOf("workspace/didChangeWorkspaceFolders")).toBeLessThan(
+					methods.indexOf("workspace/willRenameFiles"),
+				);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("aborts an applied rename whose checkout could not be added to a renaming server", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-rename-folder-failed-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES, (message, srv) => {
+					if (message.method !== "workspace/willRenameFiles") return false;
+					srv.send({ jsonrpc: "2.0", id: message.id, result: { changes: {} } });
+					return true;
+				});
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				const stdin = client.proc.stdin;
+				const write = stdin.write.bind(stdin);
+				vi.spyOn(stdin, "write").mockImplementation((chunk: string | Uint8Array) => {
+					const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+					if (text.includes("workspace/didChangeWorkspaceFolders")) throw new Error("EPIPE");
+					return write(chunk);
+				});
+				const source = path.join(sessionRoot, "src", "target.py");
+				const dest = path.join(siblingRoot, "src", "moved.py");
+
+				const result = await new LspTool(makeLspSession(sessionRoot)).execute("rename-folder-failed", {
+					action: "rename_file",
+					file: source,
+					new_name: dest,
+				});
+
+				const text = result.content.map(part => (part.type === "text" ? part.text : "")).join("\n");
+				expect(text).toContain("aborted rename");
+				expect(text).toContain("EPIPE");
+				expect(server.received.some(message => message.method === "workspace/willRenameFiles")).toBe(true);
+				expect(fs.existsSync(source)).toBe(true);
+				expect(fs.existsSync(dest)).toBe(false);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("retries ContentModified within the request's timeout and never re-runs a command", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-retry-bounds-");
+			try {
+				let commands = 0;
+				const { serverConfig } = useServer(FOLDER_CHANGES, (message, srv) => {
+					if (message.method !== "textDocument/hover" && message.method !== "workspace/executeCommand") {
+						return false;
+					}
+					if (message.method === "workspace/executeCommand") commands++;
+					srv.send({ jsonrpc: "2.0", id: message.id, error: { code: -32801, message: "content modified" } });
+					return true;
+				});
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				// The added checkout's load never reports an end.
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+
+				const started = Date.now();
+				const hover = await rejectionOf(lspClient.sendRequest(client, "textDocument/hover", {}, undefined, 300));
+				expect(String(hover)).toContain("-32801");
+				expect(Date.now() - started).toBeLessThan(1_500);
+
+				const command = await rejectionOf(
+					lspClient.sendRequest(client, "workspace/executeCommand", { command: "x" }, undefined, 1_000),
+				);
+				expect(String(command)).toContain("-32801");
+				expect(commands).toBe(1);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("makes a concurrent caller for the same checkout wait for its add, which an abort does not cancel", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-concurrent-folder-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				const aborted = new AbortController();
+
+				const first = rejectionOf(
+					lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"), aborted.signal),
+				);
+				aborted.abort();
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "other.py"));
+				await first;
+
+				expect(folderAdds(server)).toEqual([folderAdd(siblingRoot)]);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("keeps the load pending when progress running before the add ends before the folder's own", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-progress-cycle-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "startup", "begin");
+				await lspClient.sendRequest(client, "test/barrier", {});
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+				let loaded = false;
+				const waiting = lspClient.waitForProjectLoaded(client).then(() => {
+					loaded = true;
+				});
+
+				progress(server, "startup", "end");
+				// A request round trip: the reader has handled the `end` once its reply is in.
+				await lspClient.sendRequest(client, "test/barrier", {});
+				expect(loaded).toBe(false);
+
+				progress(server, "folder", "begin");
+				progress(server, "folder", "end");
+				await waiting;
+				expect(loaded).toBe(true);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("keeps the load pending until each of two separate adds has begun its own progress", async () => {
+			const { tempDir, sessionRoot, siblingRoot, thirdRoot } = await makeCheckouts("@omp-lsp-two-adds-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "startup", "begin");
+				progress(server, "startup", "end");
+				await lspClient.sendRequest(client, "test/barrier", {});
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+				await lspClient.ensureWorkspaceFolder(client, path.join(thirdRoot, "src", "target.py"));
+				let loaded = false;
+				const waiting = lspClient.waitForProjectLoaded(client).then(() => {
+					loaded = true;
+				});
+
+				progress(server, "feature", "begin");
+				progress(server, "feature", "end");
+				await lspClient.sendRequest(client, "test/barrier", {});
+				expect(loaded).toBe(false);
+
+				progress(server, "third", "begin");
+				progress(server, "third", "end");
+				await waiting;
+				expect(loaded).toBe(true);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("adds both checkouts of a rename between two other checkouts in one notification", async () => {
+			const { tempDir, sessionRoot, siblingRoot, thirdRoot } = await makeCheckouts("@omp-lsp-rename-two-");
+			try {
+				const { server } = useServer(FOLDER_CHANGES);
+
+				await new LspTool(makeLspSession(sessionRoot)).execute("rename-between-siblings", {
+					action: "rename_file",
+					file: path.join(siblingRoot, "src", "target.py"),
+					new_name: path.join(thirdRoot, "src", "moved.py"),
+					apply: false,
+				});
+
+				expect(folderAdds(server)).toEqual([
+					{ event: { added: [siblingRoot, thirdRoot].map(dir => folderAdd(dir).event.added[0]), removed: [] } },
+				]);
+			} finally {
+				configCache.delete(sessionRoot);
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("does not hold the next add's load for an add whose load ended on the fallback timer", async () => {
+			const { tempDir, sessionRoot, siblingRoot, thirdRoot } = await makeCheckouts("@omp-lsp-fallback-add-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "startup", "begin");
+				progress(server, "startup", "end");
+				await lspClient.sendRequest(client, "test/barrier", {});
+				vi.useFakeTimers();
+				try {
+					// No progress ever comes for this checkout; the 15 s fallback ends its load.
+					await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+					vi.advanceTimersByTime(15_000);
+					await lspClient.waitForProjectLoaded(client);
+				} finally {
+					vi.useRealTimers();
+				}
+
+				await lspClient.ensureWorkspaceFolder(client, path.join(thirdRoot, "src", "target.py"));
+				let loaded = false;
+				const waiting = lspClient.waitForProjectLoaded(client).then(() => {
+					loaded = true;
+				});
+				progress(server, "third", "begin");
+				progress(server, "third", "end");
+				await waiting;
+				expect(loaded).toBe(true);
+			} finally {
+				vi.useRealTimers();
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("adds no checkout for a caller that aborted before delivery", async () => {
+			const { tempDir, sessionRoot, siblingRoot, thirdRoot } = await makeCheckouts("@omp-lsp-aborted-add-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				const controller = new AbortController();
+				controller.abort();
+
+				const result = await rejectionOf(
+					lspClient.ensureWorkspaceFolders(
+						client,
+						[path.join(siblingRoot, "src", "target.py"), path.join(thirdRoot, "src", "target.py")],
+						controller.signal,
+					),
+				);
+				await lspClient.sendRequest(client, "test/barrier", {});
+
+				expect(result).toBeInstanceOf(Error);
+				expect(folderAdds(server)).toEqual([]);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("undoes the project-load wait of an add whose notification never reached the server", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-failed-folder-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "load", "begin");
+				progress(server, "load", "end");
+				await lspClient.waitForProjectLoaded(client);
+				vi.spyOn(client.proc.stdin, "write").mockImplementationOnce(() => {
+					throw new Error("EPIPE");
+				});
+
+				const failed = await rejectionOf(
+					lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py")),
+				);
+				expect(String(failed)).toContain("EPIPE");
+
+				// A load that never started must not hold the session's next query for 15 s.
+				await lspClient.waitForProjectLoaded(client);
+				expect(folderAdds(server)).toEqual([]);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("keeps the load of a delivered add pending when an overlapping add's write fails", async () => {
+			const { tempDir, sessionRoot, siblingRoot, thirdRoot } = await makeCheckouts("@omp-lsp-overlap-failed-");
+			try {
+				const { server, serverConfig } = useServer(FOLDER_CHANGES);
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				progress(server, "load", "begin");
+				progress(server, "load", "end");
+				await lspClient.waitForProjectLoaded(client);
+				// The sibling's notification is written first and fails only once the third
+				// checkout's add has been requested behind it.
+				const siblingWritten = Promise.withResolvers<void>();
+				const failSibling = Promise.withResolvers<void>();
+				const stdin = client.proc.stdin;
+				const write = stdin.write.bind(stdin);
+				vi.spyOn(stdin, "write").mockImplementation((chunk: string | Uint8Array) => {
+					const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+					if (!text.includes(fileToUri(siblingRoot))) return write(chunk);
+					siblingWritten.resolve();
+					return failSibling.promise.then(() => {
+						throw new Error("EPIPE");
+					});
+				});
+				// A checkout lookup ends by resolving the home directory; the second one is the
+				// third checkout's. Everything that follows it in the same turn (the add being
+				// requested) has run by the next macrotask.
+				const home = path.join(tempDir.path(), "home");
+				await fsp.mkdir(home);
+				vi.spyOn(os, "homedir").mockReturnValue(home);
+				const thirdFound = Promise.withResolvers<void>();
+				let homeLookups = 0;
+				const realpath = fs.promises.realpath;
+				vi.spyOn(fs.promises, "realpath").mockImplementation((async (target: string) => {
+					const resolved = await realpath(target);
+					if (target === home && ++homeLookups === 2) setImmediate(thirdFound.resolve);
+					return resolved;
+				}) as typeof fs.promises.realpath);
+
+				const failed = rejectionOf(
+					lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py")),
+				);
+				await siblingWritten.promise;
+				const delivered = lspClient.ensureWorkspaceFolder(client, path.join(thirdRoot, "src", "target.py"));
+				await thirdFound.promise;
+				failSibling.resolve();
+				expect(String(await failed)).toContain("EPIPE");
+				await delivered;
+				let loaded = false;
+				const waiting = lspClient.waitForProjectLoaded(client).then(() => {
+					loaded = true;
+				});
+				await lspClient.sendRequest(client, "test/barrier", {});
+				expect(loaded).toBe(false);
+
+				progress(server, "third", "begin");
+				progress(server, "third", "end");
+				await waiting;
+				expect(loaded).toBe(true);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+
+		it("keeps a ContentModified retry within the default request timeout", async () => {
+			const { tempDir, sessionRoot, siblingRoot } = await makeCheckouts("@omp-lsp-retry-default-");
+			try {
+				const realNow = Date.now.bind(Date);
+				let skew = 0;
+				vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+				let hovers = 0;
+				const { serverConfig } = useServer(FOLDER_CHANGES, (message, srv) => {
+					if (message.method !== "textDocument/hover") return false;
+					hovers++;
+					if (hovers === 1) {
+						// The first attempt has used up the whole default 30 s by the time it is cancelled.
+						skew = 30_001;
+						srv.send({ jsonrpc: "2.0", id: message.id, error: { code: -32801, message: "content modified" } });
+						progress(srv, "index", "begin");
+						progress(srv, "index", "end");
+					} else {
+						srv.send({ jsonrpc: "2.0", id: message.id, result: { contents: "ok" } });
+					}
+					return true;
+				});
+				const client = await lspClient.getOrCreateClient(serverConfig, sessionRoot);
+				await lspClient.ensureWorkspaceFolder(client, path.join(siblingRoot, "src", "target.py"));
+
+				const hover = await rejectionOf(lspClient.sendRequest(client, "textDocument/hover", {}));
+
+				expect(String(hover)).toContain("-32801");
+				expect(hovers).toBe(1);
+			} finally {
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		});
+	});
+
+	it("skips disk reconciliation while an OMP write holds the overlay ahead of disk", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-pending-write-");
 		const filePath = path.join(tempDir.path(), "target.py");
 		const original = "def target():\n    return 1\n";
 		const sent: string[] = [];
@@ -3720,6 +5243,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -3735,7 +5260,7 @@ describe("lsp regressions", () => {
 			await lspClient.ensureFileOpen(client, filePath);
 			expect(sent).toContain("textDocument/didOpen");
 
-			// Simulate an in-flight Mars write: writethrough has synced the new text
+			// Simulate an in-flight OMP write: writethrough has synced the new text
 			// to the server and marked the file, but disk still holds the old bytes.
 			lspClient.beginPendingDiskWrite(filePath);
 			await Bun.write(filePath, `\n\n${original}`);
@@ -3753,7 +5278,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("waits for reconciled diagnostics before building the code-action context", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-codeaction-reconcile-");
+		const tempDir = TempDir.createSync("@omp-lsp-codeaction-reconcile-");
 		const filePath = path.join(tempDir.path(), "target.py");
 		const original = "def target():\n    return 1\n";
 		let overlay = "";
@@ -3882,7 +5407,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("flushes pending descendant text edits before a folder rename", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-folder-rename-");
+		const tempDir = TempDir.createSync("@omp-lsp-folder-rename-");
 		try {
 			const srcDir = path.join(tempDir.path(), "src");
 			fs.mkdirSync(srcDir, { recursive: true });
@@ -3940,7 +5465,7 @@ describe("lsp regressions", () => {
 		// existing file at that location BEFORE the rename overwrites/replaces it.
 		// Otherwise the rename clobbers the post-edit content (or worse, the edits
 		// land on the moved-in file with stale offsets).
-		const tempDir = TempDir.createSync("@mars-lsp-rename-target-prefill-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-target-prefill-");
 		try {
 			const oldPath = path.join(tempDir.path(), "old.ts");
 			const newPath = path.join(tempDir.path(), "new.ts");
@@ -4044,7 +5569,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("validates every file's edits before writing any workspace-edit file", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-atomic-validate-");
+		const tempDir = TempDir.createSync("@omp-lsp-atomic-validate-");
 		try {
 			const okPath = path.join(tempDir.path(), "ok.ts");
 			const badPath = path.join(tempDir.path(), "bad.ts");
@@ -4083,14 +5608,14 @@ describe("lsp regressions", () => {
 	});
 
 	it("round-trips file URIs containing percent and hash characters", () => {
-		const tricky = path.resolve(os.tmpdir(), "mars uri", "100% #1.ts");
+		const tricky = path.resolve(os.tmpdir(), "omp uri", "100% #1.ts");
 		const uri = fileToUri(tricky);
 		// Percent-encoded so the server cannot misparse a fragment or escape.
 		expect(uri).not.toContain("#");
 		expect(uri).not.toContain(" ");
 		expect(uriToFile(uri)).toBe(tricky);
 		// Lax servers sending unencoded paths are tolerated.
-		const plain = path.resolve(os.tmpdir(), "mars uri", "plain.ts");
+		const plain = path.resolve(os.tmpdir(), "omp uri", "plain.ts");
 		expect(uriToFile(fileToUri(plain).replaceAll("%20", " "))).toBe(plain);
 	});
 
@@ -4100,7 +5625,7 @@ describe("lsp regressions", () => {
 		// inside `bar$store` rather than the standalone occurrence, feeding the
 		// LSP server the wrong column. The new regex `/^[$A-Za-z_][\w$]*$/` plus
 		// IDENTIFIER_CHAR_RE's existing `$` membership enforces the boundary.
-		const tempDir = TempDir.createSync("@mars-lsp-dollar-identifier-");
+		const tempDir = TempDir.createSync("@omp-lsp-dollar-identifier-");
 		try {
 			const filePath = path.join(tempDir.path(), "store.ts");
 			// Standalone `$store` starts at column 16; compound `bar$store`
@@ -4127,7 +5652,7 @@ describe("lsp regressions", () => {
 		// not-yet-created file → ENOENT. The new walk processes each entry in
 		// order, so the create lands first and the edit reads the empty file
 		// the create just wrote.
-		const tempDir = TempDir.createSync("@mars-lsp-create-then-edit-");
+		const tempDir = TempDir.createSync("@omp-lsp-create-then-edit-");
 		try {
 			const newFilePath = path.join(tempDir.path(), "extracted.ts");
 			expect(fs.existsSync(newFilePath)).toBe(false);
@@ -4170,7 +5695,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("honors CreateFile overwrite and ignoreIfExists options", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-create-options-");
+		const tempDir = TempDir.createSync("@omp-lsp-create-options-");
 		try {
 			const filePath = path.join(tempDir.path(), "existing.ts");
 			const uri = fileToUri(filePath);
@@ -4203,7 +5728,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("honors RenameFile overwrite and ignoreIfExists options", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-options-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-options-");
 		try {
 			const oldPath = path.join(tempDir.path(), "old.ts");
 			const newPath = path.join(tempDir.path(), "new.ts");
@@ -4254,7 +5779,7 @@ describe("lsp regressions", () => {
 		// A RenameFile with ignoreIfExists:true whose target exists performs no
 		// filesystem mutation, so overlay reconciliation must not close the old
 		// URI's open document or announce Deleted/Created to the server.
-		const tempDir = TempDir.createSync("@mars-lsp-skipped-rename-overlay-");
+		const tempDir = TempDir.createSync("@omp-lsp-skipped-rename-overlay-");
 		try {
 			const oldPath = path.join(tempDir.path(), "old.ts");
 			const newPath = path.join(tempDir.path(), "new.ts");
@@ -4302,12 +5827,46 @@ describe("lsp regressions", () => {
 		}
 	});
 
+	it("closes an open document when a harness delete announces it (#16880)", async () => {
+		// The Edit tool's delete only sends didChangeWatchedFiles. Servers treat an
+		// open document as authoritative over disk, so without didClose the deleted
+		// file kept appearing in references and rename edits.
+		const tempDir = TempDir.createSync("@omp-lsp-deleted-open-doc-");
+		try {
+			const consumer = path.join(tempDir.path(), "consumer.ts");
+			const kept = path.join(tempDir.path(), "kept.ts");
+			await Bun.write(consumer, "import { x } from './kept';\n");
+			await Bun.write(kept, "export const x = 1;\n");
+
+			const server = installHandshakeLsp();
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: ["ts"], rootMarkers: [] };
+			const client = await lspClient.getOrCreateClient(config, tempDir.path(), 1_000);
+			await lspClient.ensureFileOpen(client, consumer);
+			await lspClient.ensureFileOpen(client, kept);
+
+			await fsp.unlink(consumer);
+			await lspClient.notifyWorkspaceWatchedFiles(tempDir.path(), [
+				{ filePath: consumer, type: FileChangeType.Deleted },
+			]);
+
+			const closed = server.received
+				.filter(message => message.method === "textDocument/didClose")
+				.map(message => message.params);
+			expect(closed).toEqual([{ textDocument: { uri: fileToUri(consumer) } }]);
+			expect(client.openFiles.has(fileToUri(consumer))).toBe(false);
+			expect(client.openFiles.has(fileToUri(kept))).toBe(true);
+		} finally {
+			await lspClient.shutdownAll();
+			tempDir.removeSync();
+		}
+	});
+
 	it("reconciles the executed prefix when a workspace edit fails partway", async () => {
 		// A text edit to an open file inside `src/` is flushed to disk before the
 		// non-recursive delete of `src/` runs (subtree flush), and that delete
 		// throws on the non-empty directory. The error must propagate, but the
 		// already-mutated file's overlay must be refreshed — not left stale.
-		const tempDir = TempDir.createSync("@mars-lsp-partial-edit-overlay-");
+		const tempDir = TempDir.createSync("@omp-lsp-partial-edit-overlay-");
 		try {
 			const srcDir = path.join(tempDir.path(), "src");
 			fs.mkdirSync(srcDir);
@@ -4366,7 +5925,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("honors DeleteFile recursive and ignoreIfNotExists options", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-delete-options-");
+		const tempDir = TempDir.createSync("@omp-lsp-delete-options-");
 		try {
 			const directory = path.join(tempDir.path(), "directory");
 			const uri = fileToUri(directory);
@@ -4400,7 +5959,7 @@ describe("lsp regressions", () => {
 		// case-sensitive filesystem with a symlinked parent directory: `dir/f.ts`
 		// and `dirlink/f.ts` are the same file. The overwrite branch must skip
 		// removing the destination, or it deletes the source before the rename.
-		const tempDir = TempDir.createSync("@mars-lsp-same-file-rename-");
+		const tempDir = TempDir.createSync("@omp-lsp-same-file-rename-");
 		try {
 			const realDir = path.join(tempDir.path(), "dir");
 			fs.mkdirSync(realDir);
@@ -4432,7 +5991,7 @@ describe("lsp regressions", () => {
 		// source. If the move itself then fails (EXDEV, permissions), the
 		// destination must be restored so the workspace is exactly as it was —
 		// previously the destination was deleted outright and stayed lost.
-		const tempDir = TempDir.createSync("@mars-lsp-rename-restore-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-restore-");
 		try {
 			const oldPath = path.join(tempDir.path(), "old.ts");
 			const newPath = path.join(tempDir.path(), "new.ts");
@@ -4477,7 +6036,7 @@ describe("lsp regressions", () => {
 		// edits queued against a child URI must land at the original path
 		// BEFORE the parent folder is removed, otherwise the flush at end of
 		// walk would target a non-existent path and throw.
-		const tempDir = TempDir.createSync("@mars-lsp-folder-delete-");
+		const tempDir = TempDir.createSync("@omp-lsp-folder-delete-");
 		try {
 			const srcDir = path.join(tempDir.path(), "src");
 			fs.mkdirSync(srcDir, { recursive: true });
@@ -4522,37 +6081,6 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	it("sendRequest respects an explicit timeoutMs and reports it in the error", async () => {
-		// Synthesise a minimal in-memory LSP client and never resolve the request
-		// so the per-request timer is the only thing that can fire.
-		const client: LspClient = {
-			name: "test-lsp",
-			cwd: process.cwd(),
-			config: { command: "test-lsp", fileTypes: [".ts"], rootMarkers: [] },
-			proc: { stdin: { write() {}, flush: async () => {} } } as unknown as LspClient["proc"],
-			requestId: 0,
-			diagnostics: new Map(),
-			diagnosticsVersion: 0,
-			openFiles: new Map(),
-			pendingRequests: new Map(),
-			isReading: false,
-			status: "ready",
-			lastActivity: Date.now(),
-			writeQueue: Promise.resolve(),
-			activeProgressTokens: new Set(),
-			projectLoaded: Promise.resolve(),
-			resolveProjectLoaded: () => {},
-		};
-		vi.useFakeTimers();
-		try {
-			const request = lspClient.sendRequest(client, "test/method", {}, undefined, 25);
-			vi.advanceTimersByTime(25);
-			await expect(request).rejects.toThrow(/after 25ms/);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
 	it("sendRequest uses the signal as the deadline when no explicit timeout is set", async () => {
 		const client: LspClient = {
 			name: "test-lsp",
@@ -4561,6 +6089,8 @@ describe("lsp regressions", () => {
 			proc: { stdin: { write() {}, flush: async () => {} } } as unknown as LspClient["proc"],
 			requestId: 0,
 			diagnostics: new Map(),
+			publishedDiagnostics: new Map(),
+			pulledDiagnostics: new Map(),
 			diagnosticsVersion: 0,
 			openFiles: new Map(),
 			pendingRequests: new Map(),
@@ -4583,7 +6113,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file skips the LSP loop when no configured server handles the file extension", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-irrelevant-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-irrelevant-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "notes.md");
 			const destFile = path.join(tempDir.path(), "renamed.md");
@@ -4623,7 +6153,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file reports an unreadable source as a read failure, not a missing path", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-source-eacces-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-source-eacces-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "locked.ts");
 			const destFile = path.join(tempDir.path(), "renamed.ts");
@@ -4663,7 +6193,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file refuses to rename when the destination cannot be inspected", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-dest-eacces-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-dest-eacces-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "old.ts");
 			const destFile = path.join(tempDir.path(), "new.ts");
@@ -4704,7 +6234,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("rename_file treats a dangling destination symlink as an existing path", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-rename-dangling-dest-");
+		const tempDir = TempDir.createSync("@omp-lsp-rename-dangling-dest-");
 		try {
 			const sourceFile = path.join(tempDir.path(), "old.ts");
 			const destFile = path.join(tempDir.path(), "dangling.ts");
@@ -4765,7 +6295,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("workspace reload replaces a client whose process or initialization config changed", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-reload-identity-");
+		const tempDir = TempDir.createSync("@omp-lsp-reload-identity-");
 		try {
 			const oldServer = installHandshakeLsp();
 			const oldConfig: ServerConfig = {
@@ -4815,7 +6345,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("workspace reload blocks fresh client creation until stale teardown finishes", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-reload-fresh-race-");
+		const tempDir = TempDir.createSync("@omp-lsp-reload-fresh-race-");
 		try {
 			const oldServer = installFakeLsp((message, server) => {
 				if (message.method === "initialize") {
@@ -4859,49 +6389,8 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	it(
-		"workspace reload failure keeps fresh client creation blocked",
-		async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-failed-teardown-");
-			try {
-				const oldServer = installFakeLsp(
-					(message, server) => {
-						if (message.method === "initialize") {
-							server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-						} else if (message.method === "shutdown") {
-							server.send({ jsonrpc: "2.0", id: message.id, result: null });
-						}
-					},
-					{ killResolvesExit: false },
-				);
-				const oldConfig: ServerConfig = {
-					command: "fake-lsp",
-					args: ["--mode", "old"],
-					fileTypes: [".ts"],
-					rootMarkers: [],
-				};
-				await lspClient.getOrCreateClient(oldConfig, tempDir.path(), 1_000);
-
-				const newServer = installHandshakeLsp();
-				const newConfig: ServerConfig = { ...oldConfig, args: ["--mode", "new"] };
-				await expect(lspClient.shutdownStaleClients(tempDir.path(), [newConfig])).rejects.toThrow(
-					"Failed to stop LSP server(s) with superseded configuration",
-				);
-				await expect(lspClient.getOrCreateClient(newConfig, tempDir.path(), 1_000)).rejects.toThrow(
-					"Failed to stop LSP server(s) with superseded configuration",
-				);
-				expect(newServer.spawnCount).toBe(0);
-				oldServer.exit(0);
-			} finally {
-				await lspClient.shutdownAll();
-				tempDir.removeSync();
-			}
-		},
-		scaledTimeout(10000),
-	);
-
 	it("workspace reload waits for a stale pending client before starting its replacement", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-reload-pending-");
+		const tempDir = TempDir.createSync("@omp-lsp-reload-pending-");
 		try {
 			const oldServer = installFakeLsp((message, server) => {
 				if (message.method === "shutdown") {
@@ -4953,7 +6442,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("workspace reload deadline interrupts a stale pending initializer and prevents late publication", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-reload-pending-abort-");
+		const tempDir = TempDir.createSync("@omp-lsp-reload-pending-abort-");
 		try {
 			const oldServer = installFakeLsp(() => {});
 			const oldConfig: ServerConfig = {
@@ -4987,7 +6476,7 @@ describe("lsp regressions", () => {
 	});
 
 	it("workspace reload rediscovers LSP servers after an empty config was cached", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-reload-redetect-");
+		const tempDir = TempDir.createSync("@omp-lsp-reload-redetect-");
 		try {
 			const server: ServerConfig = {
 				command: "test-lsp",
@@ -5067,13 +6556,119 @@ describe("lsp regressions", () => {
 		expect(output).toContain("typescript-language-server (ready)");
 	});
 
-	it("reload * invalidates the per-cwd config cache so newly written .mars/lsp.json is observed", async () => {
+	it.skipIf(process.platform === "win32")(
+		"status reports a rustup proxy whose toolchain lacks the component",
+		async () => {
+			const cargoHome = TempDir.createSync("@omp-cargo-home-");
+			const previousCargoHome = process.env.CARGO_HOME;
+			try {
+				const proxy = path.join(cargoHome.path(), "bin", "rust-analyzer");
+				fs.mkdirSync(path.dirname(proxy), { recursive: true });
+				fs.writeFileSync(
+					proxy,
+					"#!/bin/sh\necho \"error: Unknown binary 'rust-analyzer' in official toolchain 'stable'\" >&2\nexit 1\n",
+					{ mode: 0o755 },
+				);
+				process.env.CARGO_HOME = cargoHome.path();
+				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+					servers: {
+						"rust-analyzer": {
+							command: "rust-analyzer",
+							resolvedCommand: proxy,
+							fileTypes: [".rs"],
+							rootMarkers: ["Cargo.toml"],
+						},
+					},
+					idleTimeoutMs: undefined,
+				});
+				vi.spyOn(lspClient, "getActiveClients").mockReturnValue([]);
+
+				const tool = new LspTool(makeLspSession(cargoHome.path()));
+				const result = await tool.execute("status-rustup", { action: "status" });
+				const output = result.content
+					.filter(block => block.type === "text")
+					.map(block => block.text)
+					.join("\n");
+
+				expect(output).toContain("rust-analyzer (unusable: error: Unknown binary 'rust-analyzer'");
+			} finally {
+				if (previousCargoHome === undefined) delete process.env.CARGO_HOME;
+				else process.env.CARGO_HOME = previousCargoHome;
+				configCache.delete(cargoHome.path());
+				vi.restoreAllMocks();
+				cargoHome.removeSync();
+			}
+		},
+	);
+
+	it("routes position actions to a server that advertises them and explains when none does", async () => {
+		const tempDir = TempDir.createSync("@omp-lsp-capability-routing-");
+		try {
+			const file = path.join(tempDir.path(), "app.py");
+			await Bun.write(file, "def target():\n    return 1\n");
+			const ruff: ServerConfig = { command: "ruff", fileTypes: [".py"], rootMarkers: [] };
+			const pyright: ServerConfig = { command: "pyright", fileTypes: [".py"], rootMarkers: [] };
+			const makeClient = (config: ServerConfig, serverCapabilities: LspClient["serverCapabilities"]): LspClient => ({
+				name: config.command,
+				cwd: tempDir.path(),
+				config,
+				proc: { stdin: { write() {}, flush: async () => {} } } as unknown as LspClient["proc"],
+				requestId: 0,
+				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
+				diagnosticsVersion: 0,
+				openFiles: new Map(),
+				pendingRequests: new Map(),
+				isReading: false,
+				status: "ready",
+				lastActivity: Date.now(),
+				writeQueue: Promise.resolve(),
+				activeProgressTokens: new Set(),
+				projectLoaded: Promise.resolve(),
+				resolveProjectLoaded: () => {},
+				serverCapabilities,
+			});
+			const clients = new Map([
+				[ruff, makeClient(ruff, { codeActionProvider: true })],
+				[pyright, makeClient(pyright, { referencesProvider: true })],
+			]);
+			vi.spyOn(lspClient, "getOrCreateClient").mockImplementation(async config => clients.get(config)!);
+			vi.spyOn(lspClient, "reconcileFileFromDisk").mockResolvedValue(false);
+			const requests: string[] = [];
+			vi.spyOn(lspClient, "sendRequest").mockImplementation(async (client, method) => {
+				requests.push(`${client.name} ${method}`);
+				if (client.name === "ruff") throw new lspClient.LspResponseError(-32601, undefined, "Unknown request");
+				return [];
+			});
+			const tool = new LspTool(makeLspSession(tempDir.path()));
+			const references = { action: "references", file, line: 1, symbol: "target" } as const;
+
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { ruff, pyright }, idleTimeoutMs: undefined });
+			configCache.delete(tempDir.path());
+			await tool.execute("routed", references);
+			expect(requests).toContain("pyright textDocument/references");
+			expect(requests).not.toContain("ruff textDocument/references");
+
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { ruff }, idleTimeoutMs: undefined });
+			configCache.delete(tempDir.path());
+			const text = textResult(await tool.execute("unsupported", references));
+			expect(text).toContain("No configured language server for .py supports references");
+			expect(text).toContain("ruff: does not implement textDocument/references");
+		} finally {
+			configCache.delete(tempDir.path());
+			vi.restoreAllMocks();
+			tempDir.removeSync();
+		}
+	});
+
+	it("reload * invalidates the per-cwd config cache so newly written .omp/lsp.json is observed", async () => {
 		// #3546: `getConfig` caches the first `loadConfig` result per cwd
-		// permanently. Creating `.mars/lsp.json` after the first LSP call left
+		// permanently. Creating `.omp/lsp.json` after the first LSP call left
 		// the tool stuck on "No language servers configured" until the process
 		// restarted. `reload *` (the user's explicit refresh) must invalidate
 		// that cache so subsequent calls observe the fresh config from disk.
-		const tempDir = TempDir.createSync("@mars-lsp-config-cache-reload-");
+		const tempDir = TempDir.createSync("@omp-lsp-config-cache-reload-");
 		try {
 			const cwd = tempDir.path();
 			const empty: LspConfig = { servers: {}, idleTimeoutMs: undefined };
@@ -5137,18 +6732,9 @@ describe("lsp regressions", () => {
 		}
 	});
 
-	describe("reload cancellation and truthful teardown (#6369)", () => {
-		// A JSON-RPC error response the client maps to isMethodNotFoundError, so a
-		// rust-analyzer server whose reloadWorkspace is unsupported falls through
-		// to the generic `workspace/didChangeConfiguration` reload.
-		const methodNotFound = (id: RpcMessage["id"]): RpcMessage => ({
-			jsonrpc: "2.0",
-			id,
-			error: { code: -32_601, message: "method not found" },
-		});
-
+	describe("reload and truthful teardown", () => {
 		it("refreshes open document diagnostics after a generic reload", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-diagnostics-");
+			const tempDir = TempDir.createSync("@omp-lsp-reload-diagnostics-");
 			try {
 				const sourcePath = path.join(tempDir.path(), "UsesMissing.ts");
 				const sourceUri = fileToUri(sourcePath);
@@ -5208,33 +6794,34 @@ describe("lsp regressions", () => {
 			}
 		});
 
-		it("propagates cancellation of the reload request instead of reporting Restarted", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-cancel-req-");
+		it("reloads rust-analyzer in place, restarting it once a new crate appears (#17658)", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-rust-reload-");
 			try {
 				const server = installFakeLsp((message, srv) => {
 					if (message.method === "initialize") {
 						srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-					} else if (message.method === "shutdown") {
+					} else if (message.method === "rust-analyzer/reloadWorkspace" || message.method === "shutdown") {
 						srv.send({ jsonrpc: "2.0", id: message.id, result: null });
 					} else if (message.method === "exit") {
 						srv.exit(0);
 					}
-					// rust-analyzer/reloadWorkspace is left pending: only the caller
-					// signal decides its fate.
 				});
-				const config: ServerConfig = { command: "rust-analyzer", fileTypes: [".ts"], rootMarkers: [] };
-				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { fake: config }, idleTimeoutMs: undefined });
+				const config: ServerConfig = { command: "rust-analyzer", fileTypes: [".rs"], rootMarkers: [] };
+				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+					servers: { "rust-analyzer": config },
+					idleTimeoutMs: undefined,
+				});
 
 				const tool = new LspTool(makeLspSession(tempDir.path()));
-				const controller = new AbortController();
-				const pending = tool.execute("reload-cancel-req", { action: "reload", file: "*" }, controller.signal);
-				await server.waitFor(m => m.method === "rust-analyzer/reloadWorkspace");
-				controller.abort(new ToolAbortError());
+				const reloaded = await tool.execute("reload-rust", { action: "reload", file: "*" });
+				expect(textResult(reloaded)).toContain("Reloaded rust-analyzer");
+				expect(server.received.some(message => message.method === "rust-analyzer/reloadWorkspace")).toBe(true);
 
-				// Pre-fix, the bare `catch` swallowed the abort, fell through to the
-				// notification (also aborted), hit the second bare `catch`, killed
-				// the process, and returned "Restarted".
-				await expect(pending).rejects.toBeInstanceOf(ToolAbortError);
+				// rust-analyzer discovers crates only at initialize.
+				await Bun.write(path.join(tempDir.path(), "crate_b", "Cargo.toml"), '[package]\nname = "crate_b"\n');
+				const restarted = await tool.execute("reload-rust-new-crate", { action: "reload", file: "*" });
+				expect(textResult(restarted)).toContain("Restarted rust-analyzer");
+				expect(server.received.some(message => message.method === "shutdown")).toBe(true);
 			} finally {
 				vi.restoreAllMocks();
 				await lspClient.shutdownAll();
@@ -5242,30 +6829,218 @@ describe("lsp regressions", () => {
 			}
 		});
 
-		it("propagates cancellation that arrives during the notification fallback", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-cancel-fallback-");
-			const controller = new AbortController();
-			try {
-				installFakeLsp((message, srv) => {
-					if (message.method === "initialize") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-					} else if (message.method === "rust-analyzer/reloadWorkspace") {
-						// Fall through to the generic reload, then cancel before it lands.
-						srv.send(methodNotFound(message.id));
-						controller.abort(new ToolAbortError());
-					} else if (message.method === "shutdown") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: null });
-					} else if (message.method === "exit") {
-						srv.exit(0);
+		it("reports rustc pushes alongside pull diagnostics from dual-mode servers (#17657)", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-dual-mode-");
+			const sourcePath = path.join(tempDir.path(), "src", "main.rs");
+			const sourceUri = fileToUri(sourcePath);
+			await fsp.mkdir(path.dirname(sourcePath), { recursive: true });
+			await Bun.write(sourcePath, "fn main() {}\n");
+
+			const rustcDiagnostic: Diagnostic = {
+				range: { start: { line: 0, character: 0 }, end: { line: 0, character: 10 } },
+				message: "unused variable: `unused`",
+				severity: 2,
+				source: "rustc",
+			};
+
+			const raDiagnostic: Diagnostic = {
+				range: { start: { line: 0, character: 15 }, end: { line: 0, character: 20 } },
+				message: "syntax error",
+				severity: 1,
+				source: "rust-analyzer",
+			};
+
+			let currentPullDiagnostics: Diagnostic[] = [raDiagnostic];
+			let pullShouldFail = false;
+			let serverRef: FakeLspServer | undefined;
+			installFakeLsp((message, srv) => {
+				serverRef = srv;
+				if (message.method === "initialize") {
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: {
+							capabilities: {
+								diagnosticProvider: { identifier: "rust-analyzer" },
+							},
+						},
+					});
+					srv.send({
+						jsonrpc: "2.0",
+						method: "$/progress",
+						params: { token: "indexing", value: { kind: "begin" } },
+					});
+					srv.send({
+						jsonrpc: "2.0",
+						method: "$/progress",
+						params: { token: "indexing", value: { kind: "end" } },
+					});
+				} else if (message.method === "textDocument/didOpen") {
+					srv.send({
+						jsonrpc: "2.0",
+						method: "textDocument/publishDiagnostics",
+						params: {
+							uri: sourceUri,
+							diagnostics: [rustcDiagnostic],
+						},
+					});
+				} else if (message.method === "textDocument/diagnostic") {
+					if (pullShouldFail) {
+						srv.send({
+							jsonrpc: "2.0",
+							id: message.id,
+							error: { code: -32603, message: "Internal server error" },
+						});
+					} else {
+						srv.send({
+							jsonrpc: "2.0",
+							id: message.id,
+							result: {
+								kind: "full",
+								items: currentPullDiagnostics,
+							},
+						});
 					}
-				});
-				const config: ServerConfig = { command: "rust-analyzer", fileTypes: [".ts"], rootMarkers: [] };
-				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { fake: config }, idleTimeoutMs: undefined });
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				}
+			});
 
+			const config: ServerConfig = { command: "fake-lsp", fileTypes: [".rs"], rootMarkers: [] };
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { "fake-lsp": config },
+				idleTimeoutMs: undefined,
+			});
+			vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["fake-lsp", config]]);
+
+			try {
 				const tool = new LspTool(makeLspSession(tempDir.path()));
-				const pending = tool.execute("reload-cancel-fb", { action: "reload", file: "*" }, controller.signal);
 
-				await expect(pending).rejects.toBeInstanceOf(ToolAbortError);
+				// Stage 1 (Initial Open): Both pull diagnostic ("syntax error") and pushed rustc diagnostic ("unused variable") are reported
+				const initial = await tool.execute("diag-initial", { action: "diagnostics", file: sourcePath });
+				const initialText = textResult(initial);
+				expect(initialText).toContain("syntax error");
+				expect(initialText).toContain("unused variable: `unused`");
+
+				// Stage 2 (Edit where push is NEVER republished): Server sends NO publishDiagnostics on didChange.
+				// Pull returns clean, but the unversioned prior rustc push survives across the edit.
+				currentPullDiagnostics = [];
+				await Bun.write(sourcePath, "fn main() { let unused = 1; }\n");
+				const afterPullFix = await tool.execute("diag-pull-fixed", { action: "diagnostics", file: sourcePath });
+				const afterPullFixText = textResult(afterPullFix);
+				expect(afterPullFixText).not.toContain("syntax error");
+				expect(afterPullFixText).toContain("unused variable: `unused`");
+
+				// A second edit with no subsequent push publish at all: the push warning still persists
+				await Bun.write(sourcePath, "fn main() { let unused = 2; }\n");
+				const secondEdit = await tool.execute("diag-second-edit", { action: "diagnostics", file: sourcePath });
+				const secondEditText = textResult(secondEdit);
+				expect(secondEditText).toContain("unused variable: `unused`");
+
+				// Stage 3 (Later push updates push diagnostics without discarding pull cache):
+				// Server pushes a new clippy diagnostic; verify combined cache retains syntax state.
+				currentPullDiagnostics = [raDiagnostic];
+				await tool.execute("diag-re-pull", { action: "diagnostics", file: sourcePath });
+				serverRef!.send({
+					jsonrpc: "2.0",
+					method: "textDocument/publishDiagnostics",
+					params: {
+						uri: sourceUri,
+						diagnostics: [rustcDiagnostic],
+					},
+				});
+				const client = await lspClient.getOrCreateClient(config, tempDir.path());
+				const cachedDiags = client.diagnostics.get(sourceUri)?.diagnostics ?? [];
+				expect(cachedDiags.some(d => d.message === "syntax error")).toBe(true);
+				expect(cachedDiags.some(d => d.message === "unused variable: `unused`")).toBe(true);
+
+				// Stage 4 (Pull fails/times out, push serves as fallback):
+				pullShouldFail = true;
+				const fallbackDiags = await waitForDiagnostics(client, sourceUri, { timeoutMs: 50, settleMs: 0 });
+				expect(fallbackDiags?.some(d => d.message === "unused variable: `unused`")).toBe(true);
+				pullShouldFail = false;
+				currentPullDiagnostics = [];
+
+				// Stage 5 (Cargo check clean): Server pushes empty publishDiagnostics; output resolves to clean "OK"
+				serverRef!.send({
+					jsonrpc: "2.0",
+					method: "textDocument/publishDiagnostics",
+					params: {
+						uri: sourceUri,
+						diagnostics: [],
+					},
+				});
+				const afterAllFix = await tool.execute("diag-all-fixed", { action: "diagnostics", file: sourcePath });
+				const afterAllFixText = textResult(afterAllFix);
+				expect(afterAllFixText).toContain("OK");
+				expect(afterAllFixText).not.toContain("unused variable");
+				expect(afterAllFixText).not.toContain("syntax error");
+			} finally {
+				vi.restoreAllMocks();
+				await lspClient.shutdownAll();
+				tempDir.removeSync();
+			}
+		}, 15_000);
+
+		it("does not let a push older than minVersion stand in for a failed dual-mode pull (#17657)", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-dual-mode-stale-push-");
+			const sourcePath = path.join(tempDir.path(), "main.rs");
+			const sourceUri = fileToUri(sourcePath);
+			await Bun.write(sourcePath, "fn main() {}\n");
+
+			installFakeLsp((message, srv) => {
+				if (message.method === "initialize") {
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { capabilities: { diagnosticProvider: { identifier: "rust-analyzer" } } },
+					});
+				} else if (message.method === "textDocument/diagnostic") {
+					srv.send({
+						jsonrpc: "2.0",
+						id: message.id,
+						error: { code: -32603, message: "Internal server error" },
+					});
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				}
+			});
+
+			const config: ServerConfig = { command: "dual-lsp", fileTypes: [".rs"], rootMarkers: [] };
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { "dual-lsp": config },
+				idleTimeoutMs: undefined,
+			});
+			vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["dual-lsp", config]]);
+
+			try {
+				const client = await lspClient.getOrCreateClient(config, tempDir.path());
+				await lspClient.ensureFileOpen(client, sourcePath);
+
+				// A clean flycheck publish from before the edit must not turn a failed pull into "OK".
+				client.publishedDiagnostics.set(sourceUri, { diagnostics: [], version: null });
+				client.diagnosticsVersion += 1;
+				const minVersion = client.diagnosticsVersion;
+				await expect(
+					waitForDiagnostics(client, sourceUri, { timeoutMs: 50, minVersion, settleMs: 0 }),
+				).rejects.toThrow("Internal server error");
+
+				// A publish after minVersion still serves as the fallback.
+				const rustcDiagnostic: Diagnostic = {
+					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } },
+					message: "unused variable: `x`",
+					severity: 2,
+					source: "rustc",
+				};
+				client.publishedDiagnostics.set(sourceUri, { diagnostics: [rustcDiagnostic], version: null });
+				client.diagnosticsVersion += 1;
+				expect(await waitForDiagnostics(client, sourceUri, { timeoutMs: 50, minVersion, settleMs: 0 })).toEqual([
+					rustcDiagnostic,
+				]);
 			} finally {
 				vi.restoreAllMocks();
 				await lspClient.shutdownAll();
@@ -5273,60 +7048,51 @@ describe("lsp regressions", () => {
 			}
 		});
 
-		it("still falls back to the generic reload on method-not-found without killing the server", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-fallback-ok-");
+		it("resolves undefined on timeout for push-only servers without falling back to stale pushes (#17657)", async () => {
+			const tempDir = TempDir.createSync("@omp-lsp-push-timeout-");
+			const sourcePath = path.join(tempDir.path(), "test.ts");
+			const sourceUri = fileToUri(sourcePath);
+			await Bun.write(sourcePath, "export const x = 1;\n");
+
+			installFakeLsp((message, srv) => {
+				if (message.method === "initialize") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+				} else if (message.method === "shutdown") {
+					srv.send({ jsonrpc: "2.0", id: message.id, result: null });
+				} else if (message.method === "exit") {
+					srv.exit(0);
+				}
+			});
+
+			const config: ServerConfig = { command: "push-lsp", fileTypes: [".ts"], rootMarkers: [] };
+			vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
+				servers: { "push-lsp": config },
+				idleTimeoutMs: undefined,
+			});
+			vi.spyOn(lspConfig, "getServersForFile").mockReturnValue([["push-lsp", config]]);
+
 			try {
-				const server = installFakeLsp((message, srv) => {
-					if (message.method === "initialize") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-					} else if (message.method === "rust-analyzer/reloadWorkspace") {
-						expect(message.params).toBeUndefined();
-						srv.send(methodNotFound(message.id));
-					} else if (message.method === "shutdown") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: null });
-					} else if (message.method === "exit") {
-						srv.exit(0);
-					}
+				const client = await lspClient.getOrCreateClient(config, tempDir.path());
+				await lspClient.ensureFileOpen(client, sourcePath);
+
+				// Case A: Cold empty unversioned publish with expectedDocumentVersion: 1 -> isProvisionalColdPublish -> undefined
+				client.publishedDiagnostics.set(sourceUri, { diagnostics: [], version: null });
+				client.diagnostics.set(sourceUri, { diagnostics: [], version: null });
+				const coldResult = await waitForDiagnostics(client, sourceUri, {
+					timeoutMs: 50,
+					expectedDocumentVersion: 1,
+					settleMs: 0,
 				});
-				const config: ServerConfig = { command: "rust-analyzer", fileTypes: [".ts"], rootMarkers: [] };
-				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { fake: config }, idleTimeoutMs: undefined });
+				expect(coldResult).toBeUndefined();
 
-				const tool = new LspTool(makeLspSession(tempDir.path()));
-				const result = await tool.execute("reload-fallback", { action: "reload", file: "*" });
-
-				expect(textResult(result)).toContain("Reloaded fake");
-				expect(server.killed).toBe(false);
-			} finally {
-				vi.restoreAllMocks();
-				await lspClient.shutdownAll();
-				tempDir.removeSync();
-			}
-		});
-
-		it("recognizes -32601 by code even when the server's message text is nonstandard", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-fallback-code-");
-			try {
-				const server = installFakeLsp((message, srv) => {
-					if (message.method === "initialize") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-					} else if (message.method === "rust-analyzer/reloadWorkspace") {
-						// None of isMethodNotFoundError's message substrings — only the
-						// JSON-RPC code identifies this as method-not-found.
-						srv.send({ jsonrpc: "2.0", id: message.id, error: { code: -32_601, message: "Unknown request" } });
-					} else if (message.method === "shutdown") {
-						srv.send({ jsonrpc: "2.0", id: message.id, result: null });
-					} else if (message.method === "exit") {
-						srv.exit(0);
-					}
+				// Case B: Stale push with minVersion not advanced -> undefined
+				client.diagnosticsVersion = 5;
+				const staleResult = await waitForDiagnostics(client, sourceUri, {
+					timeoutMs: 50,
+					minVersion: 5,
+					settleMs: 0,
 				});
-				const config: ServerConfig = { command: "rust-analyzer", fileTypes: [".ts"], rootMarkers: [] };
-				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({ servers: { fake: config }, idleTimeoutMs: undefined });
-
-				const tool = new LspTool(makeLspSession(tempDir.path()));
-				const result = await tool.execute("reload-fallback-code", { action: "reload", file: "*" });
-
-				expect(textResult(result)).toContain("Reloaded fake");
-				expect(server.killed).toBe(false);
+				expect(staleResult).toBeUndefined();
 			} finally {
 				vi.restoreAllMocks();
 				await lspClient.shutdownAll();
@@ -5335,7 +7101,7 @@ describe("lsp regressions", () => {
 		});
 
 		it("does not send rust-analyzer/reloadWorkspace to a non-rust server that crashes on it (#8571)", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-reload-non-rust-");
+			const tempDir = TempDir.createSync("@omp-lsp-reload-non-rust-");
 			try {
 				let sawRustReload = false;
 				const server = installFakeLsp((message, srv) => {
@@ -5382,7 +7148,7 @@ describe("lsp regressions", () => {
 		});
 
 		it("shutdownClientInstance removes the client by identity and confirms process exit", async () => {
-			const tempDir = TempDir.createSync("@mars-lsp-teardown-confirm-");
+			const tempDir = TempDir.createSync("@omp-lsp-teardown-confirm-");
 			try {
 				installFakeLsp((message, srv) => {
 					if (message.method === "initialize") {
@@ -5406,42 +7172,8 @@ describe("lsp regressions", () => {
 				tempDir.removeSync();
 			}
 		});
-
-		it(
-			"shutdownClientInstance reports a failed teardown when the process outlives the kill",
-			async () => {
-				const tempDir = TempDir.createSync("@mars-lsp-teardown-delayed-");
-				try {
-					const server = installFakeLsp(
-						(message, srv) => {
-							if (message.method === "initialize") {
-								srv.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-							} else if (message.method === "shutdown") {
-								srv.send({ jsonrpc: "2.0", id: message.id, result: null });
-							}
-							// `exit` notification and `kill()` never resolve `proc.exited`.
-						},
-						{ killResolvesExit: false },
-					);
-					const config: ServerConfig = { command: "fake-teardown-delayed", fileTypes: [".ts"], rootMarkers: [] };
-					const client = await lspClient.getOrCreateClient(config, tempDir.path());
-
-					const exited = await lspClient.shutdownClientInstance(client);
-					expect(exited).toBe(false);
-					expect(lspClient.getActiveClients().some(s => s.name === config.command)).toBe(true);
-
-					server.exit(0);
-					await Bun.sleep(0);
-					expect(lspClient.getActiveClients().some(s => s.name === config.command)).toBe(false);
-				} finally {
-					vi.restoreAllMocks();
-					tempDir.removeSync();
-				}
-			},
-			scaledTimeout(15000),
-		);
 	});
-	describe("reader exit ordering and initialization backoff (#7041)", () => {
+	describe("reader exit ordering (#7041)", () => {
 		it("surfaces the process diagnostic when stdout closes before exit publication", async () => {
 			installFakeLsp(
 				(message, server) => {
@@ -5452,7 +7184,7 @@ describe("lsp regressions", () => {
 					stderr: "simulated rust-analyzer crash",
 				},
 			);
-			const tempDir = TempDir.createSync("@mars-lsp-quick-exit-");
+			const tempDir = TempDir.createSync("@omp-lsp-quick-exit-");
 			try {
 				const config: ServerConfig = {
 					command: "fake-lsp-quick-exit",
@@ -5473,7 +7205,7 @@ describe("lsp regressions", () => {
 			const server = installFakeLsp((message, fake) => {
 				if (message.method === "initialize") fake.failStdout(new Error("simulated reader failure"));
 			});
-			const tempDir = TempDir.createSync("@mars-lsp-reader-failure-");
+			const tempDir = TempDir.createSync("@omp-lsp-reader-failure-");
 			try {
 				const config: ServerConfig = {
 					command: "fake-lsp-reader-failure",
@@ -5487,51 +7219,6 @@ describe("lsp regressions", () => {
 				expect(server.killed).toBe(true);
 				expect(lspClient.getActiveClients().some(client => client.name === config.command)).toBe(false);
 			} finally {
-				await lspClient.shutdownAll();
-				tempDir.removeSync();
-			}
-		});
-
-		it("keeps ordinary backoff but lets explicit reload retry immediately", async () => {
-			installFakeLsp((message, server) => {
-				if (message.method === "initialize") server.exit(23);
-			});
-			const tempDir = TempDir.createSync("@mars-lsp-reload-init-failure-");
-			const config: ServerConfig = {
-				command: "fake-lsp-reload-init-failure",
-				fileTypes: [".ts"],
-				rootMarkers: [],
-			};
-			try {
-				await expect(lspClient.getOrCreateClient(config, tempDir.path())).rejects.toBeInstanceOf(Error);
-				await expect(lspClient.getOrCreateClient(config, tempDir.path())).rejects.toThrow(
-					"failed to initialize recently",
-				);
-
-				vi.restoreAllMocks();
-				const retryServer = installFakeLsp((message, server) => {
-					if (message.method === "initialize") {
-						server.send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
-					} else if (message.method === "rust-analyzer/reloadWorkspace") {
-						server.send({ jsonrpc: "2.0", id: message.id, result: null });
-					} else if (message.method === "shutdown") {
-						server.send({ jsonrpc: "2.0", id: message.id, result: null });
-					} else if (message.method === "exit") {
-						server.exit(0);
-					}
-				});
-				vi.spyOn(lspConfig, "loadConfig").mockReturnValue({
-					servers: { fake: config },
-					idleTimeoutMs: undefined,
-				});
-
-				const tool = new LspTool(makeLspSession(tempDir.path()));
-				const result = await tool.execute("reload-init-failure", { action: "reload", file: "*" });
-
-				expect(textResult(result)).toContain("Reloaded fake");
-				expect(retryServer.received.some(message => message.method === "initialize")).toBe(true);
-			} finally {
-				vi.restoreAllMocks();
 				await lspClient.shutdownAll();
 				tempDir.removeSync();
 			}
@@ -5551,7 +7238,7 @@ describe("lsp regressions", () => {
 			// after the 30s `DEFAULT_REQUEST_TIMEOUT_MS` fallback fired.
 			const server = installFakeLsp(() => {});
 
-			const tempDir = TempDir.createSync("@mars-lsp-init-abort-");
+			const tempDir = TempDir.createSync("@omp-lsp-init-abort-");
 			try {
 				const controller = new AbortController();
 				const reason = new Error("caller deadline");
@@ -5574,7 +7261,7 @@ describe("lsp regressions", () => {
 		it("does not negative-cache caller-aborted initialize attempts", async () => {
 			const server = installFakeLsp(() => {});
 
-			const tempDir = TempDir.createSync("@mars-lsp-init-abort-cache-");
+			const tempDir = TempDir.createSync("@omp-lsp-init-abort-cache-");
 			try {
 				const controller = new AbortController();
 				const config: ServerConfig = {
@@ -5622,6 +7309,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -5673,6 +7362,8 @@ describe("lsp regressions", () => {
 				} as unknown as LspClient["proc"],
 				requestId: 0,
 				diagnostics: new Map(),
+				publishedDiagnostics: new Map(),
+				pulledDiagnostics: new Map(),
 				diagnosticsVersion: 0,
 				openFiles: new Map(),
 				pendingRequests: new Map(),
@@ -5775,7 +7466,7 @@ describe("lsp regressions", () => {
 
 			vi.spyOn(piUtils.ptree, "spawn").mockReturnValue(proc as unknown as piUtils.ptree.ChildProcess<"pipe">);
 
-			const tempDir = TempDir.createSync("@mars-lsp-flush-wedge-");
+			const tempDir = TempDir.createSync("@omp-lsp-flush-wedge-");
 			try {
 				const config: ServerConfig = {
 					command: "fake-lsp-flush-wedge",
@@ -5868,7 +7559,7 @@ describe("ty python lsp", () => {
 	});
 
 	it("coexists with ruff: ty is primary, ruff is linter, both auto-detected", async () => {
-		const tempDir = TempDir.createSync("@mars-lsp-ty-ruff-");
+		const tempDir = TempDir.createSync("@omp-lsp-ty-ruff-");
 		const resolvedTy = path.join(tempDir.path(), "bin", "ty");
 		const resolvedRuff = path.join(tempDir.path(), "bin", "ruff");
 		vi.spyOn(piUtils, "$which").mockImplementation(command =>
@@ -5892,7 +7583,7 @@ describe("ty python lsp", () => {
 		// Astral documents ty.toml as a first-class project config file; a project
 		// that opts into ty with only that file (no pyproject/setup/requirements)
 		// must still pass the root-marker gate AND resolve the local venv binary.
-		const tempDir = TempDir.createSync("@mars-lsp-ty-toml-");
+		const tempDir = TempDir.createSync("@omp-lsp-ty-toml-");
 		const venvBin = process.platform === "win32" ? ".venv/Scripts" : ".venv/bin";
 		const resolvedTy = path.join(tempDir.path(), venvBin, "ty");
 		// $which never succeeds: only LOCAL_BIN_PATHS resolution can find ty.

@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, mock, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, vi } from "bun:test";
 import type { Model } from "@marsai-org/ai";
 import { buildModel } from "@marsai-org/catalog/build";
+import * as updateCli from "@marsai-org/coding-agent/cli/update-cli";
 import { runOnboardingSetup } from "@marsai-org/coding-agent/commands/setup";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
 import {
@@ -42,6 +43,7 @@ function testScene(id: string, minVersion: number, shouldRun?: () => boolean): S
 	return {
 		id,
 		title: id,
+		step: id,
 		minVersion,
 		shouldRun,
 		mount: () => ({
@@ -57,6 +59,15 @@ afterEach(async () => {
 });
 
 describe("setup wizard scene selection", () => {
+	// Tests run from a source checkout, which never updates itself; pin a self-updating install.
+	beforeEach(() => {
+		vi.spyOn(updateCli, "canSelfUpdate").mockResolvedValue(true);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it("runs all v1 scenes for a new user", async () => {
 		const scenes = await selectSetupScenes(0, ALL_SCENES, fakeContextWithConfiguredModel(), { isTTY: true });
 		expect(scenes.map(scene => scene.id)).toEqual(ALL_SCENES.map(scene => scene.id));
@@ -105,7 +116,15 @@ describe("setup wizard scene selection", () => {
 		expect(await selectSetupScenes(0, ALL_SCENES, ctx, { isTTY: false, force: true })).toEqual([]);
 	});
 
-	it("drops the glyph scene once the terminal renders mars's bundled icons in-band", async () => {
+	it("skips the auto-update question where omp cannot update itself (Tern, Nix, a source checkout)", async () => {
+		vi.spyOn(updateCli, "canSelfUpdate").mockResolvedValue(false);
+		const scenes = await selectSetupScenes(0, ALL_SCENES, fakeContextWithConfiguredModel(), { isTTY: true });
+		expect(scenes.map(scene => scene.id)).toEqual(
+			ALL_SCENES.map(scene => scene.id).filter(id => id !== "auto-update"),
+		);
+	});
+
+	it("drops the glyph scene once the terminal renders omp's bundled icons in-band", async () => {
 		setTerminalGlyphProtocol(true);
 		try {
 			const scenes = await selectSetupScenes(0, ALL_SCENES, fakeContextWithConfiguredModel(), { isTTY: true });
@@ -229,6 +248,7 @@ describe("setup wizard persistence", () => {
 		const scene: SetupScene = {
 			id: "providers",
 			title: "providers",
+			step: "providers",
 			minVersion: 1,
 			mount: host => ({
 				title: "providers",
@@ -268,6 +288,7 @@ describe("setup wizard mouse routing", () => {
 		const scene: SetupScene = {
 			id: "scrollable",
 			title: "scrollable",
+			step: "scrollable",
 			minVersion: 1,
 			mount: () => ({
 				title: "scrollable",
@@ -306,6 +327,7 @@ describe("setup wizard mouse routing", () => {
 		const scene: SetupScene = {
 			id: "mouse",
 			title: "mouse",
+			step: "mouse",
 			minVersion: 1,
 			mount: () => ({
 				title: "mouse",
@@ -423,7 +445,7 @@ describe("setup wizard short terminals", () => {
 			const frame = component.render(80).map(line => Bun.stripANSI(line));
 			expect(frame.length).toBe(24);
 			expect(frame.some(line => line.trimStart().startsWith(theme.nav.cursor))).toBe(true);
-			for (const label of ["Match terminal", "Mars", "Light", "Colorblind colors", "ANSI-safe", "Browse all"]) {
+			for (const label of ["Match terminal", "Titanium", "Light", "Colorblind colors", "ANSI-safe", "Browse all"]) {
 				expect(frame.some(line => line.includes(label))).toBe(true);
 			}
 		} finally {
@@ -500,7 +522,7 @@ describe("setup wizard glyph scene", () => {
 	});
 });
 
-describe("mars setup onboarding trigger", () => {
+describe("omp setup onboarding trigger", () => {
 	it("starts the normal interactive command with forced setup wizard", async () => {
 		let forceSetupWizard: boolean | undefined;
 		await runOnboardingSetup({

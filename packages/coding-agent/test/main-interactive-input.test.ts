@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Skill } from "@marsai-org/coding-agent/extensibility/skills";
+import { buildSkillPromptMessage, type Skill } from "@marsai-org/coding-agent/extensibility/skills";
 import { parseArgs } from "@marsai-org/coding-agent/cli/args";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
@@ -33,10 +33,10 @@ function createInput(overrides: Partial<SubmittedUserInput> = {}): SubmittedUser
 }
 
 describe("discoverTitleSystemPromptFile", () => {
-	it("discovers TITLE_SYSTEM.md from the project mars config directory", async () => {
-		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-title-system-"));
+	it("discovers TITLE_SYSTEM.md from the project omp config directory", async () => {
+		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-title-system-"));
 		cleanupDirs.push(projectDir);
-		const configDir = path.join(projectDir, ".mars");
+		const configDir = path.join(projectDir, ".omp");
 		await fs.mkdir(configDir, { recursive: true });
 		const promptPath = path.join(configDir, "TITLE_SYSTEM.md");
 		await fs.writeFile(promptPath, "custom title prompt");
@@ -77,10 +77,10 @@ describe("system prompt template CLI resolution", () => {
 	}
 
 	it("discovers SYSTEM_TEMPLATE.md and preserves the raw template", async () => {
-		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-system-template-"));
+		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-system-template-"));
 		cleanupDirs.push(projectDir);
-		await fs.mkdir(path.join(projectDir, ".mars"), { recursive: true });
-		await fs.writeFile(path.join(projectDir, ".mars", "SYSTEM_TEMPLATE.md"), "Hello {{model}}");
+		await fs.mkdir(path.join(projectDir, ".omp"), { recursive: true });
+		await fs.writeFile(path.join(projectDir, ".omp", "SYSTEM_TEMPLATE.md"), "Hello {{model}}");
 
 		const options = await buildPromptOptions(projectDir, []);
 
@@ -89,10 +89,10 @@ describe("system prompt template CLI resolution", () => {
 	});
 
 	it("lets an explicit literal prompt suppress discovered templates", async () => {
-		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-system-prompt-"));
+		const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-system-prompt-"));
 		cleanupDirs.push(projectDir);
-		await fs.mkdir(path.join(projectDir, ".mars"), { recursive: true });
-		await fs.writeFile(path.join(projectDir, ".mars", "SYSTEM_TEMPLATE.md"), "discovered");
+		await fs.mkdir(path.join(projectDir, ".omp"), { recursive: true });
+		await fs.writeFile(path.join(projectDir, ".omp", "SYSTEM_TEMPLATE.md"), "discovered");
 
 		const options = await buildPromptOptions(projectDir, ["--system-prompt", "inline literal"]);
 
@@ -100,6 +100,8 @@ describe("system prompt template CLI resolution", () => {
 		expect(options.systemPromptTemplate).toBeUndefined();
 	});
 });
+
+const skillPromptBuilder = { buildUserSkillPrompt: buildSkillPromptMessage };
 
 function createMode(options?: { pendingStart?: boolean; skillCommands?: Map<string, Skill> }) {
 	return {
@@ -111,23 +113,27 @@ function createMode(options?: { pendingStart?: boolean; skillCommands?: Map<stri
 		optimisticSkillMessagePending: false,
 		renderOptimisticSkillMessage: vi.fn(),
 		clearOptimisticSkillMessage: vi.fn(),
+		restoreDroppedPrompt: vi.fn(),
 	};
 }
 
 describe("submitInteractiveInput", () => {
-	it("routes already-started synthetic continue submissions to a hidden developer prompt", async () => {
+	it("routes already-started continue shortcuts to session.resume instead of a prompt", async () => {
 		const mode = createMode({ pendingStart: false });
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
-		const input = createInput({ text: "resume now", started: true, synthetic: true });
+		const input = createInput({ text: ".", started: true, resume: true });
 
 		await submitInteractiveInput(mode, session, input);
 
 		expect(mode.markPendingSubmissionStarted).not.toHaveBeenCalled();
-		expect(session.prompt).toHaveBeenCalledWith("resume now", { synthetic: true, expandPromptTemplates: false });
+		expect(session.resume).toHaveBeenCalledTimes(1);
+		expect(session.prompt).not.toHaveBeenCalled();
 		expect(mode.finishPendingSubmission).toHaveBeenCalledWith(input);
 		expect(mode.showError).not.toHaveBeenCalled();
 	});
@@ -135,8 +141,10 @@ describe("submitInteractiveInput", () => {
 	it("skips prompting when optimistic submission was cancelled before start", async () => {
 		const mode = createMode({ pendingStart: false });
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput();
@@ -152,8 +160,10 @@ describe("submitInteractiveInput", () => {
 	it("routes hidden custom submissions through promptCustomMessage with followUp queueing", async () => {
 		const mode = createMode();
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "continue goal", customType: "goal-continuation" });
@@ -179,8 +189,10 @@ describe("submitInteractiveInput", () => {
 	it("passes followUp on a plain idle submission so a racing turn queues instead of erroring", async () => {
 		const mode = createMode();
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "loop prompt" });
@@ -194,8 +206,10 @@ describe("submitInteractiveInput", () => {
 	it("honors a steer intent on the submission (normal Enter) instead of forcing followUp", async () => {
 		const mode = createMode();
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: true,
 		};
 		const input = createInput({ text: "interrupt now", streamingBehavior: "steer" });
@@ -216,8 +230,10 @@ describe("submitInteractiveInput", () => {
 			pauseLoop: vi.fn(),
 		};
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => false),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "/void-cmd" });
@@ -236,8 +252,10 @@ describe("submitInteractiveInput", () => {
 			pauseLoop: vi.fn(),
 		};
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "repeat me" });
@@ -255,8 +273,10 @@ describe("submitInteractiveInput", () => {
 			pauseLoop: vi.fn(),
 		};
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => false),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "/other-cmd" });
@@ -274,10 +294,12 @@ describe("submitInteractiveInput", () => {
 			pauseLoop: vi.fn(),
 		};
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => {
 				throw new Error("attachment too large");
 			}),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "failing body" });
@@ -290,15 +312,17 @@ describe("submitInteractiveInput", () => {
 	});
 
 	it("routes a resubmitted /skill: prompt through promptCustomMessage instead of raw text (regression for #8137-style loop resubmit)", async () => {
-		const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-skill-command-"));
+		const skillDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-skill-command-"));
 		cleanupDirs.push(skillDir);
 		const skillPath = path.join(skillDir, "recap.md");
 		await fs.writeFile(skillPath, "---\nname: recap\n---\nSummarize recent changes.\n");
 		const skill: Skill = { name: "recap", description: "", filePath: skillPath, baseDir: skillDir, source: "test" };
 		const mode = createMode({ skillCommands: new Map([["skill:recap", skill]]) });
 		const session = {
+			...skillPromptBuilder,
 			prompt: vi.fn(async () => true),
 			promptCustomMessage: vi.fn(async () => true),
+			resume: vi.fn(async () => {}),
 			isStreaming: false,
 		};
 		const input = createInput({ text: "/skill:recap what changed" });

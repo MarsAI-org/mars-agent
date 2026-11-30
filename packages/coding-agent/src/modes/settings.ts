@@ -1,4 +1,6 @@
 import { combine, effect, register, type Setting } from "../config/registry";
+import type { Settings } from "../config/settings";
+import { MOTION_MODES, MOTION_PRESETS } from "../config/motion-presets";
 import { formatKeyHint, formatKeyHints } from "@marsai-org/tui/app-keybindings";
 import { cfgReadToolResultPreview } from "../tools/settings";
 import { MAGIC_KEYWORDS, type MagicKeywordId } from "./magic-keywords";
@@ -18,6 +20,9 @@ import { applyHyperlinkSetting } from "@marsai-org/tui/render/hyperlink";
 import { setInlineImageMaxColumns, setInlineImageMaxRows } from "@marsai-org/tui/render/render-utils";
 import { setShimmerMode } from "@marsai-org/tui/theme/shimmer";
 import { setAutoThemeMapping, setColorBlindMode, setSymbolPreset } from "@marsai-org/tui/theme/theme";
+import { DEFAULT_MAX_FPS, parseMaxFps, setMaxFps } from "@marsai-org/tui/frame-rate";
+import { setMotionEffects } from "@marsai-org/tui/motion-effects";
+import { parseSpinnerInterval, setSpinnerInterval } from "@marsai-org/tui/spinner-clock";
 
 const EMPTY_UNKNOWN_RECORD: Record<string, unknown> = {};
 
@@ -34,7 +39,8 @@ export const cfgAutoResume = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Auto Resume",
-		description: "Automatically resume the most recent session in the current directory",
+		description:
+			"Automatically resume the most recent session in the current directory. If its model cannot be restored and model fallback is disabled, interactive startup warns and starts a new session without the saved history",
 	},
 });
 
@@ -55,12 +61,6 @@ export const cfgGitEnabled = register({
 // ────────────────────────────────────────────────────────────────────────
 
 // Theme
-//
-// Both settings are free-form strings with runtime-populated pickers, so the
-// registry cannot reject a typo. `config set` checks the name itself (see
-// `config/theme-names.ts`) rather than declaring a `validate` hook: that hook
-// also runs on every load, and a stale name already in someone's config file
-// would then throw at startup and take down every command.
 export const cfgThemeDark = register({
 	id: "theme.dark",
 	type: "string",
@@ -169,7 +169,6 @@ export const cfgStatusLinePreset = register({
 		description: "Pre-built status line configurations",
 		options: [
 			{ value: "default", label: "Default", description: "Model, path, git, context, tokens, cost" },
-			{ value: "mars", label: "Mars", description: "Brand mark, model, mode, path, git, subagents, cost, context" },
 			{ value: "minimal", label: "Minimal", description: "Path and git only" },
 			{ value: "compact", label: "Compact", description: "Model, git, cost, context" },
 			{ value: "full", label: "Full", description: "All segments including time" },
@@ -410,6 +409,19 @@ export const cfgTerminalShowProgress = register({
 	},
 });
 
+export const cfgTerminalProgramStatus = register({
+	id: "terminal.programStatus",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Program Status (OSC 7501)",
+		description:
+			"Report whether the agent is working, waiting on you, done, or failed over OSC 7501, for terminal tab indicators and agent inboxes",
+	},
+});
+
 export const cfgTuiTextSizing = register({
 	id: "tui.textSizing",
 	type: "boolean",
@@ -420,6 +432,19 @@ export const cfgTuiTextSizing = register({
 		label: "Large Headings (Kitty)",
 		description:
 			"Render Markdown H1 headings at 2x scale using Kitty's OSC 66 text-sizing protocol. Only takes effect on Kitty terminals; ignored everywhere else. Off by default.",
+	},
+});
+
+export const cfgTuiColorfulMarkdown = register({
+	id: "tui.colorfulMarkdown",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Colorful Markdown",
+		description:
+			"Color headings by level, bold and italic text, inline code, and table headers from the theme's ANSI palette. Off uses one heading color and plain bold/italic.",
 	},
 });
 
@@ -448,11 +473,24 @@ export const cfgTuiRenderSvg = register({
 	},
 });
 
+export const cfgTuiRenderEmbeds = register({
+	id: "tui.renderEmbeds",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Render Embedded Images and Pages",
+		description:
+			"Invite the agent to show pictures with <img> and web pages with <iframe>, loading them (remote addresses included) to draw inline on terminals that show graphics",
+	},
+});
+
 export const cfgTuiAutoGraph = register({
 	id: "tui.autoGraph",
 	type: "enum",
-	values: ["smart", "always", "off"] as const,
-	default: "always",
+	values: ["auto", "smart", "always", "off"] as const,
+	default: "auto",
 	ui: {
 		tab: "appearance",
 		group: "Display",
@@ -461,9 +499,15 @@ export const cfgTuiAutoGraph = register({
 			"Draw a chart under numeric tables in the agent's answers, in your theme's colors, on terminals that show graphics",
 		options: [
 			{
+				value: "auto",
+				label: "Auto",
+				description: "Smart when the judge role resolves to a native TypeSafe jev model, else Always",
+			},
+			{
 				value: "smart",
 				label: "Smart",
-				description: "The judge model picks the chart kind and columns for tables with several numeric columns",
+				description:
+					"The judge model refines each chart: kind, columns, row names and grouping, scales, which way is better, and its title",
 			},
 			{
 				value: "always",
@@ -501,19 +545,6 @@ export const cfgTuiCodexResetFireworks = register({
 	},
 });
 
-export const cfgTuiTitle = register({
-	id: "tui.title",
-	type: "boolean",
-	default: true,
-	ui: {
-		tab: "appearance",
-		group: "Display",
-		label: "Terminal Title",
-		description:
-			"Let mars write the terminal's title (tab/window) while it runs; turning this off leaves the title your shell set untouched",
-	},
-});
-
 export const cfgTuiTitleState = register({
 	id: "tui.titleState",
 	type: "boolean",
@@ -547,6 +578,56 @@ export const cfgTuiTitleSpinner = register({
 	},
 });
 
+export const cfgTuiSpinnerInterval = register({
+	id: "tui.spinnerInterval",
+	type: "number",
+	// Unset follows `tui.motion`; any value set (file, flag, env) wins over the preset.
+	default: undefined,
+	env: "PI_SPINNER_INTERVAL",
+	validate: raw => {
+		if (raw !== undefined && raw !== null) parseSpinnerInterval(raw);
+	},
+	normalize: parseSpinnerInterval,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Spinner Interval (ms)",
+		description:
+			"Milliseconds between frames of every spinner, the terminal title included; 0 shows static glyphs. Unset follows Motion",
+		options: [
+			{ value: "0", label: "Static", description: "No animation" },
+			{ value: "80", label: "80 ms", description: "12.5 frames/s" },
+			{ value: "250", label: "250 ms", description: "4 frames/s" },
+			{ value: "1000", label: "1 s", description: "1 frame/s" },
+		],
+	},
+});
+
+export const cfgTuiMaxFps = register({
+	id: "tui.maxFps",
+	type: "number",
+	default: DEFAULT_MAX_FPS,
+	env: "PI_MAX_FPS",
+	validate: raw => {
+		if (raw !== undefined && raw !== null) parseMaxFps(raw);
+	},
+	normalize: parseMaxFps,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Max Frames Per Second",
+		description:
+			"Ceiling on how often the TUI repaints, streaming text included. Keystroke echo keeps 30 fps, so the pane you type in stays responsive",
+		options: [
+			{ value: "30", label: "30 fps", description: "Default" },
+			{ value: "15", label: "15 fps" },
+			{ value: "4", label: "4 fps", description: "Quiet, for many panes" },
+			{ value: "1", label: "1 fps", description: "Minimum" },
+		],
+	},
+});
+effect(cfgTuiMaxFps, setMaxFps);
+
 export const cfgTuiHyperlinks = register({
 	id: "tui.hyperlinks",
 	type: "enum",
@@ -574,7 +655,7 @@ export const cfgTuiMouse = register({
 		label: "Mouse Click-to-Focus",
 		get description() {
 			const shift = formatKeyHint("shift");
-			return `Capture mouse clicks in the main session so live subagent cards and HUD rows focus on click, with a hover highlight on the target. Native text selection becomes ${shift}+drag and wheel scroll becomes ${shift}+wheel while on`;
+			return `Capture mouse clicks in the main session so live subagent cards and HUD rows focus on click, with a hover highlight on the target, and clicks on extension-owned links reach their extension (the link-hint key picks them without the mouse). Native text selection becomes ${shift}+drag while on, and mouse capture stops wheel scrolling — the terminal reports wheel ticks to omp instead — so scroll with the terminal's keyboard scrollback keys, or turn this off`;
 		},
 	},
 });
@@ -600,7 +681,7 @@ export const cfgDisplayShimmer = register({
 		tab: "appearance",
 		group: "Display",
 		label: "Shimmer",
-		description: "Animation style for working/loading messages",
+		description: "Animation style for working/loading messages; off under reduced or no Motion",
 		options: [
 			{ value: "classic", label: "Classic", description: "Soft cosine wave sweeping across the text" },
 			{ value: "kitt", label: "KITT Scanner", description: "Knight Rider 1982 red light bouncing left-right" },
@@ -608,7 +689,44 @@ export const cfgDisplayShimmer = register({
 		],
 	},
 });
-effect(cfgDisplayShimmer, setShimmerMode);
+
+export const cfgTuiMotion = register({
+	id: "tui.motion",
+	type: "enum",
+	values: MOTION_MODES,
+	default: "full",
+	env: "PI_MOTION",
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Motion",
+		description:
+			"One switch over spinners, shimmer, and decorative blink/fade. Streaming text is unaffected (see Max Frames Per Second). A spinner interval you set still wins",
+		options: [
+			{ value: "full", label: "Full", description: "Every animation at its own setting (default)" },
+			{ value: "reduced", label: "Reduced", description: "Spinners at 250 ms, no shimmer, no blink/fade" },
+			{ value: "none", label: "None", description: "Static spinners and title, no shimmer, no blink/fade" },
+		],
+	},
+});
+
+/** Effective animation settings: `tui.motion`'s preset under the user's own spinner interval and shimmer. */
+export const cfgMotionResolved = combine(
+	{ mode: cfgTuiMotion, spinnerInterval: cfgTuiSpinnerInterval, shimmer: cfgDisplayShimmer },
+	({ mode, spinnerInterval, shimmer }) => {
+		const preset = MOTION_PRESETS[mode];
+		return {
+			spinnerInterval: spinnerInterval ?? preset.spinnerInterval,
+			shimmer: preset.effects ? shimmer : ("disabled" as const),
+			effects: preset.effects,
+		};
+	},
+);
+effect(cfgMotionResolved, motion => {
+	setSpinnerInterval(motion.spinnerInterval);
+	setShimmerMode(motion.shimmer);
+	setMotionEffects(motion.effects);
+});
 
 export const cfgDisplayPinnedAgents = register({
 	id: "display.pinnedAgents",
@@ -649,7 +767,8 @@ export const cfgDisplaySmoothStreaming = register({
 		tab: "appearance",
 		group: "Display",
 		label: "Smooth Streaming",
-		description: "Reveal assistant text and streamed tool input smoothly while chunks arrive",
+		description:
+			"Reveal assistant text and streamed tool input smoothly while chunks arrive (Tern types assistant text out itself)",
 	},
 });
 
@@ -725,14 +844,48 @@ export const cfgDisplayCacheMissMarker = register({
 		description: "Show a divider after an assistant turn whose request lost (missed) the prompt cache",
 	},
 });
+
+export const cfgDisplayShellVisualization = register({
+	id: "display.shellVisualization",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Shell Visualization",
+		description: "Show bash commands as an interactive execution visualization instead of plain shell commands",
+	},
+});
+
+export const cfgDisplayAdvisorCollapsedLines = register({
+	id: "display.advisorCollapsedLines",
+	type: "number",
+	default: 0,
+	ui: {
+		tab: "appearance",
+		group: "Display",
+		label: "Advisor Collapsed Lines",
+		description:
+			"Maximum note lines a collapsed advisor card shows below its header (0 keeps the full preview; expand with the tool-output toggle)",
+		options: [
+			{ value: "0", label: "No limit", description: "Default." },
+			{ value: "1", label: "1 line" },
+			{ value: "2", label: "2 lines" },
+			{ value: "3", label: "3 lines" },
+			{ value: "5", label: "5 lines" },
+		],
+	},
+});
 effect(
 	combine({
 		hideToolActivity: cfgDisplayHideToolActivity,
+		shellVisualization: cfgDisplayShellVisualization,
 		readToolResultPreview: cfgReadToolResultPreview,
 		showImages: cfgTerminalShowImages,
 		cacheMissMarker: cfgDisplayCacheMissMarker,
 		showTokenUsage: cfgDisplayShowTokenUsage,
 		showTurnTime: cfgDisplayShowTurnTime,
+		advisorCollapsedLines: cfgDisplayAdvisorCollapsedLines,
 		density: cfgDisplayDensity,
 	}),
 	setChatTranscriptDisplayPreferences,
@@ -819,6 +972,19 @@ export const cfgInterruptMode = register({
 	},
 });
 
+export const cfgBtwInject = register({
+	id: "btw.inject",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "/btw Steering Inject",
+		description:
+			"When you ask /btw for a steering prompt, it drafts one in <inject> tags, highlighted in the answer; Alt+I (app.btw.inject) sends it to the main session",
+	},
+});
+
 export const cfgTuiVimMode = register({
 	id: "tui.vimMode",
 	type: "boolean",
@@ -845,7 +1011,7 @@ export const cfgTuiVimModeDisplay = register({
 		description: "How the current Vim mode appears in the status line",
 		condition: "vimModeEnabled",
 		options: [
-			{ value: "text", label: "Text", description: "Full mode name — NORMAL, INSERT, VISUAL, V-LINE" },
+			{ value: "text", label: "Text", description: "Full mode name — NORMAL, INSERT, VISUAL, V-LINE, REPLACE" },
 			{ value: "icon", label: "Icon", description: "Single compact glyph per mode" },
 			{ value: "none", label: "Hidden", description: "Do not show the mode in the status line" },
 		],
@@ -1031,6 +1197,35 @@ export const cfgSpellingAutocomplete = register({
 	},
 });
 
+export const cfgComposerPredictions = register({
+	id: "composer.predictions",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Composer Predictions",
+		get description() {
+			return `After a completed turn, ask the active model to predict your next message and show it as ghost text in the empty composer; ${formatKeyHint("tab")} or ${formatKeyHint("right")} inserts it without sending. Extra usage: every completed turn sends one more billed request over the whole conversation (counted in /stats)`;
+		},
+	},
+});
+
+export const cfgComposerPredictionAlternatives = register({
+	id: "composer.predictionAlternatives",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Input",
+		label: "Prediction Alternatives",
+		get description() {
+			return `Ask for up to four distinct predictions instead of one, most likely first. The ghost text shows the first one your draft matches; after inserting one, press ${formatKeyHint("tab")} again to pick another. The same single request returns a few more output tokens`;
+		},
+		condition: "composerPredictionsEnabled",
+	},
+});
+
 export const cfgSpellingAutocorrect = register({
 	id: "spelling.autocorrect",
 	type: "boolean",
@@ -1122,7 +1317,7 @@ export const cfgStartupCheckUpdate = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Check for Updates",
-		description: "Check for Mars updates on startup",
+		description: "Check for omp updates on startup",
 	},
 });
 
@@ -1135,11 +1330,29 @@ export const cfgUpdateChannel = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Update Channel",
-		description: "Update channel used by mars update and the startup update check",
+		description: "Update channel used by omp update and the startup update check",
 		options: [
 			{ value: "stable", label: "Stable" },
 			{ value: "canary", label: "Canary" },
 		],
+	},
+});
+
+/**
+ * Background self-update: a launch that finds a newer release installs it the
+ * way `omp update` would, showing progress beside the welcome banner's version;
+ * the next launch runs it. Ignored where omp cannot update itself (Tern, Nix, a
+ * source checkout). Offered by the setup wizard.
+ */
+export const cfgUpdateAuto = register({
+	id: "update.auto",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "interaction",
+		group: "Startup & Updates",
+		label: "Auto Update",
+		description: "Install omp updates in the background on startup; the next launch runs the new version",
 	},
 });
 
@@ -1251,7 +1464,8 @@ export const cfgAskTimeout = register({
 		tab: "interaction",
 		group: "Notifications",
 		label: "Ask Timeout",
-		description: "Auto-select the recommended ask option after this many seconds (0 disables)",
+		description:
+			"Submit an ask form's current values (your preselected answers) after this many seconds (0 disables). Also bounds cfg:// approval prompts; an unanswered approval denies the write instead of auto-submitting",
 		options: [
 			{ value: "0", label: "Disabled" },
 			{ value: "15", label: "15 seconds" },
@@ -1261,6 +1475,16 @@ export const cfgAskTimeout = register({
 		],
 	},
 });
+
+/**
+ * `ask.timeout` in the milliseconds dialogs consume, or `undefined` for no
+ * deadline. Shared by the ask tool and the `cfg://` approval prompt so the
+ * setting means the same thing everywhere it is honored.
+ */
+export function askTimeoutMs(settings: Settings): number | undefined {
+	const timeoutSeconds = cfgAskTimeout.get(settings);
+	return timeoutSeconds === 0 ? undefined : timeoutSeconds * 1000;
+}
 
 export const cfgAskNotify = register({
 	id: "ask.notify",
@@ -1272,6 +1496,19 @@ export const cfgAskNotify = register({
 		group: "Notifications",
 		label: "Ask Notification",
 		description: "Notify when the ask tool is waiting for input",
+	},
+});
+
+export const cfgPtyNotify = register({
+	id: "pty.notify",
+	type: "enum",
+	values: ["on", "off"] as const,
+	default: "on",
+	ui: {
+		tab: "interaction",
+		group: "Notifications",
+		label: "Console Notification",
+		description: "Notify when an interactive console (bash `pty`) is waiting on you",
 	},
 });
 

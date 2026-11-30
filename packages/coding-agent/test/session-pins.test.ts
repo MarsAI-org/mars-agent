@@ -3,13 +3,18 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { SessionInfo } from "@marsai-org/coding-agent/session/session-listing";
-import { loadPinnedSessionIds, sortPinnedFirst, toggleSessionPin } from "@marsai-org/coding-agent/session/session-pins";
+import {
+	loadPinnedSessionIds,
+	setSessionPinned,
+	sortPinnedFirst,
+	toggleSessionPin,
+} from "@marsai-org/coding-agent/session/session-pins";
 
 describe("session-pins", () => {
 	let tempDir: string;
 
 	beforeEach(async () => {
-		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-session-pins-test-"));
+		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-session-pins-test-"));
 	});
 
 	afterEach(async () => {
@@ -53,6 +58,17 @@ describe("session-pins", () => {
 		expect(loaded.has(id1)).toBe(false);
 		expect(loaded.has(id2)).toBe(true);
 		expect(loaded.size).toBe(1);
+	});
+
+	it("sets an explicit pin state instead of toggling when repeated", async () => {
+		await setSessionPinned("kept", true, tempDir);
+		await setSessionPinned("s", true, tempDir);
+		await setSessionPinned("s", true, tempDir);
+		expect(await loadPinnedSessionIds(tempDir)).toEqual(new Set(["kept", "s"]));
+
+		await setSessionPinned("s", false, tempDir);
+		await setSessionPinned("s", false, tempDir);
+		expect(await loadPinnedSessionIds(tempDir)).toEqual(new Set(["kept"]));
 	});
 
 	it("sorts pinned sessions first while preserving relative recency order", () => {
@@ -117,7 +133,7 @@ describe("session-pins", () => {
 
 	it("keeps every pin when many toggles race concurrently", async () => {
 		// Regression: toggleSessionPin used to load-modify-write without a lock,
-		// so overlapping toggles from multiple mars instances (CLI picker,
+		// so overlapping toggles from multiple omp instances (CLI picker,
 		// interactive mode, collab guest) interleaved load-load-write-write and
 		// silently dropped each other's pins.
 		const ids = Array.from({ length: 24 }, (_, i) => `session-race-${i}`);

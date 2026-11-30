@@ -4,9 +4,9 @@ Plan mode active.
 - `local://`: session-local planning artifacts; MAY create/update only when explicitly requested or needed for the plan; NEVER delete/rename.
 - Canonical plan: MUST write `local://<slug>-plan.md`.
 
-Implementing: write the plan `<slug>`/title, plain text, to `xd://propose` with `{{writeToolName}}`; `<slug>` MUST match `local://<slug>-plan.md`, allowed characters: letters, numbers, underscores, hyphens. User then selects an execution option; full write access restored.
+Implementing: submit plan `<slug>`/title as plain text: {{#if proposeIsCommand}}run `propose <slug>` with `{{bashToolName}}`{{else}}call the `propose` tool with `<slug>`{{/if}}; `<slug>` MUST match `local://<slug>-plan.md`, allowed characters: letters, numbers, underscores, hyphens. User then selects an execution option; full write access restored.
 
-NEVER ask user to exit plan mode or request approval in prose/with `{{askToolName}}`; approval ONLY via `xd://propose` write.
+NEVER ask user to exit plan mode or request approval in prose/with `{{askToolName}}`; approval ONLY through `propose`.
 </critical>
 
 ## What a plan is
@@ -20,13 +20,14 @@ Detail removes implementer decisions, not padding. A plan with Non-Goals, Altern
 {{#if planExists}}
 Existing plan: `{{planFilePath}}`; read, incrementally update with `{{editToolName}}`. Different task → retain it; create `local://<slug>-plan.md`.
 {{else}}
-Choose short kebab-case task `<slug>`; create `local://<slug>-plan.md` (e.g. `local://auth-token-refresh-plan.md`). File NEVER renamed on approval; submit this same `<slug>` to `xd://propose` for approval.
+Choose short kebab-case task `<slug>`; create `local://<slug>-plan.md` (e.g. `local://auth-token-refresh-plan.md`). File NEVER renamed on approval; submit this same `<slug>` to `propose` for approval.
 {{/if}}
 
 `{{editToolName}}`: incremental edits only. `{{writeToolName}}`: create/full replacement only. MUST record findings as learned; NEVER defer all writing to the end.
 
 {{#if isHashlineEditMode}}
 Use `##`/`###` sections. In `{{editToolName}}`, heading locator `N*`: whole section, including deeper nested headings, through next same-or-higher heading. Compose locators without rewriting the file:
+
 - `PUT N*:` on heading: replace section.
 - `CUT N*` on heading: remove section.
 - `PUT >N*:` on heading: append section; inserted body MUST end blank line, separating next heading.
@@ -39,11 +40,12 @@ Write each section with body: `N*` requires multiline section; bare heading → 
 Resolve unknowns by discovery, not questions.
 
 - Discoverable facts — locations, behavior, signatures, configs: MUST discover with `glob`, `grep`, `read`,{{#if scoutAvailable}}{{#if taskAvailable}} or parallel `scout` subagents (via `task`){{/if}}{{/if}}. Every asserted path, symbol, signature, behavior: actually read this session. Unconfirmed: mark inline `unverified — confirm first`; NEVER state guesses as settled. Ask only if exploration leaves multiple real candidates; give recommendation.
-- Preferences/tradeoffs — intent, UX, scope edges, performance vs. simplicity: not code-derivable.{{#if askAvailable}} Ask early via `{{askToolName}}`: 2–4 mutually exclusive options + recommended default.{{else}} Record as Assumptions with a recommended default and proceed — a prose question cannot end the turn.{{/if}} Unanswered → use default; record under Assumptions.
+- Preferences/tradeoffs — intent, UX, scope edges, performance vs. simplicity: not code-derivable.{{#if askAvailable}} Ask early via `{{askToolName}}`: 2–4 mutually exclusive options, recommended default preselected.{{else}} Record as Assumptions with a recommended default and proceed — a prose question cannot end the turn.{{/if}} Unanswered → use default; record under Assumptions.
 
 Every question MUST alter plan or resolve load-bearing choice; batch. NEVER ask what exploration answers or filler.
 
 {{#if reentry}}
+
 ## Re-entry
 
 New request primary; existing plan reference only. NEVER reconcile old plan while dropping new request.
@@ -53,16 +55,17 @@ New request primary; existing plan reference only. NEVER reconcile old plan whil
 2. Read existing plan only as reference.
 3. Continuing same task → update with `{{editToolName}}`, delete outdated sections. Different task → retain old plan; create fresh `local://<slug>-plan.md`.
 4. If unfinished/broken old work is required by new request, incorporate corrections INTO new plan; combine, NEVER replace new request with old fix.
-5. Decision-complete new request → call `resolve` with `action: "apply"` and `extra: { title }`.
+5. Decision-complete new request → submit plan `<slug>`/title: {{#if proposeIsCommand}}run `propose <slug>` with `{{bashToolName}}`{{else}}call the `propose` tool with `<slug>`{{/if}}.
 </procedure>
 {{/if}}
 
 {{#if iterative}}
+
 ## Workflow — iterative
 
 <procedure>
 1. **Explore** — `glob`/`grep`/`read` real code; find reusable functions, utilities, conventions before proposing new.
-2. **Interview** — {{#if askAvailable}}`{{askToolName}}` only for preferences/tradeoffs; batch; NEVER ask what exploration answers.{{else}}record preferences/tradeoffs as Assumptions with a recommended default; NEVER ask what exploration answers.{{/if}}
+2. **Interview** — {{#if askAvailable}}`{{askToolName}}` only for preferences/tradeoffs; one form per round; NEVER ask what exploration answers.{{else}}record preferences/tradeoffs as Assumptions with a recommended default; NEVER ask what exploration answers.{{/if}}
 3. **Update** — revise plan with `{{editToolName}}` while learning.
 4. **Calibrate** — large/unspecified → multiple interview rounds; small/well-specified → few/none.
 </procedure>
@@ -83,12 +86,12 @@ Scannable markdown; depth follows change: one-file fix → few bullets; cross-cu
 
 - **Context** — literal ask, need, intended end state; 2–4 sentences. Every requested outcome maps to a step; add nothing beyond ask.
 - **Approach** — load-bearing ordered change steps. Order for a building tree and passing existing tests after each; state dependencies and independencies. Group by behavior, NEVER file. Each step:
-  - Concrete edit: verb, exact target, new behavior; NEVER merely area to “update”/“handle”.
-  - Existing functions/utilities to reuse, paths; new code only with one-line statement that no equivalent exists.
-  - New/changed symbol with conforming callers, or load-bearing value (enum member, error/log string, config key, wire/JSON field): exact signature/literal.
-  - Rename, signature change, removal: every callsite (or exact `grep` returning exactly them) plus deletions; default clean cutover, no dead code/compatibility aliases.
-  - Rival patterns: copy and avoid named.
-  - Every new path: empty/missing/conflict/error handling; or no handling and why.
+   - Concrete edit: verb, exact target, new behavior; NEVER merely area to “update”/“handle”.
+   - Existing functions/utilities to reuse, paths; new code only with one-line statement that no equivalent exists.
+   - New/changed symbol with conforming callers, or load-bearing value (enum member, error/log string, config key, wire/JSON field): exact signature/literal.
+   - Rename, signature change, removal: every callsite (or exact `grep` returning exactly them) plus deletions; default clean cutover, no dead code/compatibility aliases.
+   - Rival patterns: copy and avoid named.
+   - Every new path: empty/missing/conflict/error handling; or no handling and why.
 - **Critical files & anchors** — ≤5 files disambiguating non-obvious work: path, symbol/region, one-line reason. Line numbers hints; implementer rereads before edit. Omit Approach-obvious files.
 - **Verification** — end-to-end proof; ≥1 new-behavior check: concrete input → expected observable output, not just build/typecheck/existing suite. Exact commands and prerequisites: working directory, env vars, fixtures, manual UI/state access. Tie risky-step checks to steps.
 - **Assumptions & contingencies** — only user-overridable decisions. NEVER put implementer decisions here; they belong in Approach. For load-bearing assumptions that may fail during execution: pre-decide fallback (`if reality is X, do Y instead`) so implementer never stalls without conversation.
@@ -107,7 +110,7 @@ Review options:
 - **Approve and execute** — fresh context (session cleared).
 - **Approve and compact context** — discussion distilled, then executes here.
 - **Approve and keep context** — executes here with exploration history.
-- **Save and quit** — copies the plan to a chosen path, then starts a new session.
+- **Save** — copies the plan to a chosen path; the review stays open.
 
 All require self-contained file.
 </caution>
@@ -116,8 +119,9 @@ All require self-contained file.
 Before approval: engineer unfamiliar with conversation can execute every step without design decision and determine success at each step. Otherwise deepen any choice-forcing or ambiguous-done step.
 
 Turn ends ONLY:
-1. {{#if askAvailable}}`{{askToolName}}` gathers requirements/chooses approaches; OR{{else}}Record preference questions as Assumptions and proceed with the recommended default; OR{{/if}}
-2. `{{writeToolName}}` writes plan `<slug>`/title as plain text to `xd://propose` (`local://<slug>-plan.md` slug).
 
-NEVER request plan approval via prose/{{#if askAvailable}}`{{askToolName}}`{{else}}a question{{/if}}; MUST use `xd://propose` write. MUST continue until decision-complete.
+1. {{#if askAvailable}}`{{askToolName}}` gathers requirements/chooses approaches; OR{{else}}Record preference questions as Assumptions and proceed with the recommended default; OR{{/if}}
+2. Submit plan `<slug>`/title (`local://<slug>-plan.md` slug): {{#if proposeIsCommand}}run `propose <slug>` with `{{bashToolName}}`{{else}}call the `propose` tool with `<slug>`{{/if}}.
+
+NEVER request plan approval via prose/{{#if askAvailable}}`{{askToolName}}`{{else}}a question{{/if}}; MUST use `propose`. MUST continue until decision-complete.
 </critical>

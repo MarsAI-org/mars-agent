@@ -17,7 +17,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 target=$repo_root/packages/coding-agent/scripts/mars
 
 if [ ! -x "$target" ]; then
-	echo "link-mars: target wrapper not found or not executable: $target" >&2
+	echo "link-omp: target wrapper not found or not executable: $target" >&2
 	exit 1
 fi
 
@@ -28,4 +28,4 @@ fi
 
 mkdir -p "$global_bin"
 ln -sfn "$target" "$global_bin/mars"
-echo "link-mars: linked $global_bin/mars -> $target"
+echo "link-omp: linked $global_bin/mars -> $target"

@@ -1,12 +1,13 @@
 /**
  * Custom share script loader.
  *
- * Allows users to define a custom share handler at ~/.mars/agent/share.ts
+ * Allows users to define a custom share handler at ~/.omp/agent/share.ts
  * that will be used instead of the default GitHub Gist sharing.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir } from "@marsai-org/utils";
+import { assertBunCanImport } from "../extensibility/module-path";
 
 export interface CustomShareResult {
 	/** URL to display/open (optional - script may handle everything itself) */
@@ -50,6 +51,7 @@ export async function loadCustomShare(): Promise<LoadedCustomShare | null> {
 	}
 
 	try {
+		await assertBunCanImport(scriptPath);
 		const module = await import(scriptPath);
 		const fn = module.default;
 

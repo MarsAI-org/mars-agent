@@ -1,32 +1,15 @@
-"""Content-addressed cache of pre-built ``packages/natives/native/`` artifacts.
+"""Shared content-addressed cache of native artifacts.
 
-The napi-rs build of ``pi_natives.<platform>-<arch>[-variant].node`` takes
-minutes. Most issues never touch ``crates/``, so the same artifact is
-buildable in every workspace whose source state matches one we've already
-built. This module:
-
-1. Computes a deterministic key from the git tree-hashes of the inputs that
-   determine the build output, plus the target triple.
-2. On workspace populate: hardlinks cached files into the worktree's
-   ``packages/natives/native/`` (a noop on cache miss).
-3. On successful task exit: captures the workspace's freshly-built artifacts
-   into the cache under its (possibly new) key.
-
-Hardlink semantics give COW for free: every tool in the napi build path
-replaces files via write-temp + rename, so a workspace rebuilding the addon
-allocates a new inode and leaves the cached file untouched. Cache GC is by
-LRU on ``manifest.json.captured_at``; hardlinked workspaces keep the inode
-alive after the cache directory is rmtree'd.
-
-Ownership: cache root is provisioned ``root:omp 02770`` by ``entrypoint.sh``
-so slot subprocesses (group ``omp``) can capture under setgid inheritance.
-Same shape as ``/data/cache/cargo``.
+Artifacts are copied or reflinked into independent workspace inodes. Capture
+accepts slot-produced artifacts, so tasks sharing a key also share their trust
+domain. The cache directory must be inaccessible to slots.
 """
 
 from __future__ import annotations
 
 import errno
 import fcntl
+import fnmatch
 import hashlib
 import json
 import logging
@@ -43,8 +26,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
-
-from robomp.git_ops import scrub_secret_env
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +58,7 @@ _MANIFEST_FILENAME = "manifest.json"
 _LOCKFILE_NAME = ".lock"
 
 _NULL_TREE_HASH = "0" * 40  # placeholder for paths missing from HEAD
+_MAX_ARTIFACT_SIZE = 512 * 1024 * 1024
 
 
 def _normalize_platform() -> str:
@@ -118,20 +100,6 @@ def target_triple() -> str:
     return f"{plat}-{arch}-{variant}"
 
 
-_SAFE_GIT_CONFIG_ARGS: tuple[str, ...] = (
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.alternateRefsCommand=",
-    "-c",
-    "gc.auto=0",
-    "-c",
-    "maintenance.auto=false",
-)
-
-
 def _git_safe_directory_env(repo_dir: Path) -> dict[str, str]:
     """Env overlay that whitelists ``repo_dir`` for git's safe.directory check.
 
@@ -142,46 +110,12 @@ def _git_safe_directory_env(repo_dir: Path) -> dict[str, str]:
     ``robomp.sandbox._safe_directory_env`` but kept local to avoid a circular
     import (sandbox imports this module).
     """
-    env = scrub_secret_env(os.environ.copy())
+    env = os.environ.copy()
     count = int(env.get("GIT_CONFIG_COUNT", "0"))
     env[f"GIT_CONFIG_KEY_{count}"] = "safe.directory"
     env[f"GIT_CONFIG_VALUE_{count}"] = str(repo_dir)
     env["GIT_CONFIG_COUNT"] = str(count + 1)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_ASKPASS"] = ""
-    env["SSH_ASKPASS"] = ""
     return env
-
-
-def is_workspace_clean_for_capture(repo_dir: Path) -> bool:
-    """Return True iff the repo's cache-key input paths have no uncommitted changes.
-
-    Prevents capturing natives built from dirty/uncommitted changes under the
-    clean ``HEAD`` tree-hash key, which would otherwise poison clean checkouts.
-    Build outputs under ``packages/natives/native`` are excluded so freshly
-    built artifacts do not look dirty.
-    """
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                *_SAFE_GIT_CONFIG_ARGS,
-                "status",
-                "--porcelain",
-                "--",
-                *CACHE_KEY_PATHS,
-                ":(exclude)packages/natives/native",
-            ],
-            cwd=str(repo_dir),
-            text=True,
-            capture_output=True,
-            check=False,
-            env=_git_safe_directory_env(repo_dir),
-            timeout=120.0,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return False
-    return proc.returncode == 0 and proc.stdout.strip() == ""
 
 
 def compute_key(repo_dir: Path, *, target: str | None = None) -> str:
@@ -197,7 +131,7 @@ def compute_key(repo_dir: Path, *, target: str | None = None) -> str:
     tgt = target if target is not None else target_triple()
     stdin = "".join(f"HEAD:{p}\n" for p in CACHE_KEY_PATHS)
     proc = subprocess.run(
-        ["git", *_SAFE_GIT_CONFIG_ARGS, "cat-file", "--batch-check"],
+        ["git", "cat-file", "--batch-check"],
         input=stdin,
         cwd=str(repo_dir),
         text=True,
@@ -206,11 +140,13 @@ def compute_key(repo_dir: Path, *, target: str | None = None) -> str:
         env=_git_safe_directory_env(repo_dir),
         timeout=120.0,
     )
-    lines = proc.stdout.splitlines()
+    return _key_from_lines(proc.stdout.splitlines(), tgt)
+
+
+def _key_from_lines(lines: list[str], tgt: str) -> str:
+    """Hash build input tree IDs and target into the shared cache key."""
     if len(lines) != len(CACHE_KEY_PATHS):
-        raise RuntimeError(
-            f"git cat-file returned {len(lines)} lines, expected {len(CACHE_KEY_PATHS)}: {proc.stdout!r}"
-        )
+        raise RuntimeError(f"git cat-file returned {len(lines)} lines, expected {len(CACHE_KEY_PATHS)}: {lines!r}")
     h = hashlib.sha256()
     for path, line in zip(CACHE_KEY_PATHS, lines, strict=True):
         stripped = line.strip()
@@ -229,115 +165,78 @@ def _repo_slug(repo: str) -> str:
     return repo.replace("/", "__")
 
 
-def _is_regular_non_symlink(path: Path) -> bool:
+@contextmanager
+def _directory(path: Path, *, create: bool = False, owner: tuple[int, int] | None = None) -> Generator[int]:
+    """Pin every directory component without following symbolic links."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        st = path.lstat()
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode)
-
-
-def _unique_tmp_path(dst: Path) -> Path:
-    return dst.with_suffix(dst.suffix + f".tmp.{os.getpid()}.{secrets.token_hex(6)}")
-
-
-def _copy_regular_nofollow(
-    src: Path,
-    dst: Path,
-    *,
-    mode: int | None = None,
-    owner_root: bool = False,
-) -> None:
-    """Copy a regular non-symlink ``src`` to ``dst`` atomically using ``O_NOFOLLOW``.
-
-    Refuses symlinks and non-regular files on ``src`` so a slot cannot plant a
-    symlink (e.g. to ``/etc/shadow`` or ``/data/robomp.sqlite``) for root to read
-    into the shared cache.
-    """
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    src_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-    src_fd = os.open(src, src_flags)
-    tmp = _unique_tmp_path(dst)
-    dst_fd = -1
-    try:
-        src_st = os.fstat(src_fd)
-        if not stat.S_ISREG(src_st.st_mode):
-            raise OSError(errno.ELOOP, "refusing non-regular source file", str(src))
-        dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-        dst_fd = os.open(tmp, dst_flags, 0o600)
-        while True:
-            chunk = os.read(src_fd, 256 * 1024)
-            if not chunk:
-                break
-            view = memoryview(chunk)
-            written = 0
-            while written < len(chunk):
-                n = os.write(dst_fd, view[written:])
-                if n <= 0:
-                    raise OSError("short write during cache copy")
-                written += n
-        if owner_root and os.geteuid() == 0:
-            os.fchown(dst_fd, 0, 0)
-        if mode is not None:
-            os.fchmod(dst_fd, mode)
-        else:
-            os.fchmod(dst_fd, stat.S_IMODE(src_st.st_mode))
-        os.close(dst_fd)
-        dst_fd = -1
-        os.replace(tmp, dst)
+        for part in path.absolute().parts[1:]:
+            try:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                if owner is not None:
+                    os.fchown(child, *owner)
+            os.close(fd)
+            fd = child
+        yield fd
     finally:
-        os.close(src_fd)
-        if dst_fd != -1:
-            os.close(dst_fd)
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
+        os.close(fd)
 
 
-def _atomic_link(src: Path, dst: Path) -> None:
-    """Hardlink ``src`` → ``dst``, replacing any existing ``dst`` atomically.
-
-    Falls back to ``_copy_regular_nofollow`` on ``EXDEV`` (cross-filesystem).
-    The replace semantics use a unique sibling temp file + ``os.replace`` so a
-    crash mid-link doesn't leave ``dst`` half-overwritten and concurrent threads
-    cannot collide.
-    """
-    if not _is_regular_non_symlink(src):
-        raise OSError(errno.ELOOP, "refusing to link non-regular or symlinked cache file", str(src))
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _unique_tmp_path(dst)
-    try:
-        try:
-            os.link(src, tmp)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            _copy_regular_nofollow(src, tmp)
-        os.replace(tmp, dst)
-    finally:
-        # Best-effort cleanup if os.link succeeded but os.replace blew up.
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-
-
-def _atomic_copy(
-    src: Path,
-    dst: Path,
-    *,
-    mode: int | None = None,
-    owner_root: bool = False,
+def _copy_file(
+    src_dir: int, dst_dir: int, name: str, *, expected_uid: int | None = None, owner: tuple[int, int] | None = None
 ) -> None:
-    """Copy ``src`` → ``dst`` via a unique sibling temp file + ``os.replace``.
-
-    Used for cached files that downstream tools rewrite via
-    ``open(..., 'w')`` (in-place truncate). Replacing the workspace dst
-    atomically means a fresh inode every populate — the cache file is
-    never mutated through a hardlink.
-    """
-    _copy_regular_nofollow(src, dst, mode=mode, owner_root=owner_root)
+    """Copy an opened regular file, reflinking when the filesystem supports it."""
+    src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_dir)
+    tmp = f".{name}.{secrets.token_hex(12)}.tmp"
+    try:
+        info = os.fstat(src)
+        if not stat.S_ISREG(info.st_mode) or (expected_uid is not None and info.st_uid != expected_uid):
+            raise PermissionError(f"unsafe cache source: {name}")
+        if info.st_size > _MAX_ARTIFACT_SIZE:
+            raise OSError(errno.EFBIG, "native artifact too large", name)
+        dst = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dst_dir)
+        try:
+            cloned = False
+            clone = getattr(fcntl, "FICLONE", None)
+            if clone is not None:
+                try:
+                    fcntl.ioctl(dst, clone, src)
+                    cloned = True
+                except OSError as exc:
+                    if exc.errno not in (errno.EOPNOTSUPP, errno.EXDEV, errno.EINVAL, errno.ENOTTY, errno.ENOSYS):
+                        raise
+            if not cloned:
+                with os.fdopen(os.dup(src), "rb") as source, os.fdopen(os.dup(dst), "wb") as dest:
+                    remaining = _MAX_ARTIFACT_SIZE + 1
+                    while remaining:
+                        chunk = source.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            break
+                        dest.write(chunk)
+                        remaining -= len(chunk)
+            if os.fstat(dst).st_size > _MAX_ARTIFACT_SIZE:
+                raise OSError(errno.EFBIG, "native artifact too large", name)
+            os.fchmod(dst, stat.S_IMODE(info.st_mode))
+            if owner is not None:
+                os.fchown(dst, *owner)
+            os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+            os.replace(tmp, name, src_dir_fd=dst_dir, dst_dir_fd=dst_dir)
+        finally:
+            os.close(dst)
+            try:
+                os.unlink(tmp, dir_fd=dst_dir)
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(src)
 
 
 @contextmanager
@@ -394,7 +293,11 @@ class NativesCache:
 
     # ---- query ----
     def lookup(self, repo: str, key: str) -> Path | None:
-        """Return the cache directory if ``key`` is present and complete."""
+        """Return the trusted seed or repository entry when complete."""
+        if repo != "_image-seed":
+            seed = self.lookup("_image-seed", key)
+            if seed is not None:
+                return seed
         entry = self.entry_dir(repo, key)
         if not (entry / _MANIFEST_FILENAME).exists():
             return None
@@ -406,40 +309,37 @@ class NativesCache:
                 return None
         return entry
 
+    def import_image_seed(self, seed_dir: Path) -> Path | None:
+        """Import image-built artifacts under their source-tree and target key."""
+        try:
+            lines = (seed_dir / "trees.txt").read_text(encoding="utf-8").splitlines()
+            key = _key_from_lines(lines, target_triple())
+            return self.capture("_image-seed", key, seed_dir, expected_uid=os.geteuid())
+        except (OSError, ValueError, RuntimeError):
+            log.exception("natives_cache image seed import failed")
+            return None
+
     # ---- populate (workspace ← cache) ----
     def populate_workspace(
         self,
         repo: str,
         key: str,
         native_dir: Path,
+        *,
+        owner: tuple[int, int] | None = None,
     ) -> CacheHit | None:
-        """Hardlink the `.node`, copy companions, into ``native_dir``.
-
-        Returns the ``CacheHit`` on a hit; ``None`` on miss. Caller has
-        already computed ``key`` and verified ``native_dir`` exists.
-
-        Why hardlink the .node but COPY the companions: the napi build's
-        ``installBinary`` replaces the .node via temp + rename (new inode,
-        cache safe), but ``installGeneratedBindings`` and ``gen-enums.ts``
-        rewrite ``index.d.ts`` / ``index.js`` / ``embedded-addon.js`` with
-        plain ``open(..., 'w')`` — that's open-truncate-write IN PLACE on
-        Linux. A hardlinked companion would propagate the truncate into the
-        cache. Copies are independent inodes and absorb the rewrite safely.
-        """
+        """Copy cached artifacts into independent workspace inodes."""
         entry = self.lookup(repo, key)
         if entry is None:
             return None
-        native_dir.mkdir(parents=True, exist_ok=True)
         copied: list[Path] = []
-        for src in entry.glob(_CACHED_NODE_GLOB):
-            dst = native_dir / src.name
-            _atomic_link(src, dst)
-            copied.append(dst)
-        for name in _CACHED_COMPANION_FILES:
-            src = entry / name
-            dst = native_dir / name
-            _atomic_copy(src, dst)
-            copied.append(dst)
+        with _directory(entry) as source, _directory(native_dir, create=True, owner=owner) as dest:
+            if owner is not None:
+                os.fchown(dest, *owner)
+            names = sorted(name for name in os.listdir(source) if fnmatch.fnmatchcase(name, _CACHED_NODE_GLOB))
+            for name in (*names, *_CACHED_COMPANION_FILES):
+                _copy_file(source, dest, name, owner=owner)
+                copied.append(native_dir / name)
         return CacheHit(cache_dir=entry, files=tuple(copied))
 
     # ---- capture (cache ← workspace) ----
@@ -451,6 +351,7 @@ class NativesCache:
         *,
         source_workspace: str | None = None,
         commit: str | None = None,
+        expected_uid: int | None = None,
     ) -> Path | None:
         """Atomically capture ``native_dir`` contents under ``key``.
 
@@ -458,80 +359,48 @@ class NativesCache:
         nothing to capture or if another worker already populated the same
         key (idempotent under flock).
         """
+        if expected_uid is None:
+            expected_uid = os.geteuid()
         try:
-            native_st = native_dir.lstat()
-        except OSError:
-            return None
-        if not stat.S_ISDIR(native_st.st_mode):
-            return None
+            with _directory(native_dir) as source:
+                node_names = sorted(name for name in os.listdir(source) if fnmatch.fnmatchcase(name, _CACHED_NODE_GLOB))
+                if not node_names or any(name not in os.listdir(source) for name in _CACHED_COMPANION_FILES):
+                    return None
 
-        node_files = sorted(native_dir.glob(_CACHED_NODE_GLOB))
-        if not node_files:
+                repo_root = self.repo_root(repo)
+                repo_root.mkdir(parents=True, exist_ok=True)
+                with _flock(self.lockfile(repo)):
+                    existing = self.lookup(repo, key)
+                    if existing is not None:
+                        return existing
+                    final = self.entry_dir(repo, key)
+                    staging = repo_root / f".{key}.tmp.{os.getpid()}"
+                    if staging.exists():
+                        shutil.rmtree(staging, ignore_errors=True)
+                    staging.mkdir(parents=True)
+                    try:
+                        with _directory(staging) as dest:
+                            for name in (*node_names, *_CACHED_COMPANION_FILES):
+                                _copy_file(source, dest, name, expected_uid=expected_uid)
+                        manifest = {
+                            "key": key,
+                            "target": target_triple(),
+                            "captured_at": time.time(),
+                            "source_workspace": source_workspace,
+                            "commit": commit,
+                            "node_files": node_names,
+                        }
+                        (staging / _MANIFEST_FILENAME).write_text(
+                            json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+                        )
+                        os.replace(staging, final)
+                    except Exception:
+                        shutil.rmtree(staging, ignore_errors=True)
+                        raise
+                    self._gc_locked(repo)
+                    return final
+        except FileNotFoundError:
             return None
-        if any(not _is_regular_non_symlink(src) for src in node_files):
-            log.warning("natives_cache capture refused symlink/non-regular .node file", extra={"dir": str(native_dir)})
-            return None
-        # Every companion must exist and be a regular non-symlink file.
-        for name in _CACHED_COMPANION_FILES:
-            if not _is_regular_non_symlink(native_dir / name):
-                return None
-
-        # Refuse capture from dirty git worktrees so uncommitted edits to
-        # cache-key inputs cannot poison the clean HEAD cache entry.
-        if (
-            len(native_dir.parents) >= 3
-            and native_dir.name == "native"
-            and native_dir.parent.name == "natives"
-            and native_dir.parent.parent.name == "packages"
-        ):
-            repo_dir = native_dir.parents[2]
-            if (repo_dir / ".git").exists() and not is_workspace_clean_for_capture(repo_dir):
-                log.warning(
-                    "natives_cache capture refused dirty cache-key inputs",
-                    extra={"repo": repo, "key": key, "dir": str(native_dir)},
-                )
-                return None
-
-        repo_root = self.repo_root(repo)
-        repo_root.mkdir(parents=True, exist_ok=True)
-        with _flock(self.lockfile(repo)):
-            # TOCTOU recheck: another worker may have captured the same key
-            # while we waited on the lock.
-            if self.lookup(repo, key) is not None:
-                return self.entry_dir(repo, key)
-
-            final = self.entry_dir(repo, key)
-            staging = repo_root / f".{key}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-            staging.mkdir(parents=True)
-            try:
-                # NOTE: capture uses COPY with O_NOFOLLOW, not hardlink. Cached
-                # `.node` files are stored read-only (0o444) and owned by
-                # `root:root` so hardlinking them into slot workspaces allows
-                # every slot to read them while preventing any slot from
-                # mutating the shared inode in place.
-                for src in node_files:
-                    _atomic_copy(src, staging / src.name, mode=0o444, owner_root=True)
-                for name in _CACHED_COMPANION_FILES:
-                    _atomic_copy(native_dir / name, staging / name, mode=0o644)
-                manifest = {
-                    "key": key,
-                    "target": target_triple(),
-                    "captured_at": time.time(),
-                    "source_workspace": source_workspace,
-                    "commit": commit,
-                    "node_files": [src.name for src in node_files],
-                }
-                (staging / _MANIFEST_FILENAME).write_text(
-                    json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
-                )
-                os.replace(staging, final)
-            except Exception:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise
-            self._gc_locked(repo)
-            return final
 
     # ---- gc ----
     def gc(self, repo: str | None = None) -> int:
@@ -624,6 +493,5 @@ __all__ = [
     "CacheHit",
     "NativesCache",
     "compute_key",
-    "is_workspace_clean_for_capture",
     "target_triple",
 ]

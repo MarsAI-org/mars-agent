@@ -240,12 +240,13 @@ export class OrchestrateTool implements AgentTool<typeof orchestrateSchema, Orch
 	#activeToolNames(): string[] {
 		const sessionWithEnabled = this.session as ToolSession & {
 			getEnabledToolNames?: () => readonly string[];
+			getEvalBridgeToolNames?: () => readonly string[];
 		};
 		if (typeof sessionWithEnabled.getEnabledToolNames === "function") {
 			return sessionWithEnabled.getEnabledToolNames().filter(name => name !== "orchestrate");
 		}
-		if (typeof this.session.getEvalBridgeToolNames === "function") {
-			return this.session.getEvalBridgeToolNames().filter(name => name !== "orchestrate");
+		if (typeof sessionWithEnabled.getEvalBridgeToolNames === "function") {
+			return sessionWithEnabled.getEvalBridgeToolNames().filter(name => name !== "orchestrate");
 		}
 		const names = new Set<string>();
 		for (const name of BUILTIN_TOOL_NAMES) {

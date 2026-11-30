@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as mcpClient from "@marsai-org/coding-agent/mcp/client";
 import * as mcpConfigWriter from "@marsai-org/coding-agent/mcp/config-writer";
+import { HostLink } from "@marsai-org/coding-agent/mcp/link";
 import { MCPCommandController } from "@marsai-org/coding-agent/modes/controllers/mcp-command-controller";
 import { initTheme } from "@marsai-org/tui/theme";
 import type { Component } from "@marsai-org/tui";
@@ -27,6 +28,24 @@ function isRenderableBlock(component: Component): component is Component & Rende
 	return "isTranscriptBlockFinalized" in component && typeof component.isTranscriptBlockFinalized === "function";
 }
 
+/** What a successful `connectToServer` hands back. Its link is never attached: every client call on it is stubbed. */
+function githubConnection(): mcpClient.HostedMCPConnection {
+	const config = { type: "stdio" as const, command: "github-mcp-server", args: ["serve"] };
+	return {
+		name: "github",
+		config,
+		transport: new HostLink({
+			name: "github",
+			spec: mcpClient.buildServerSpec(config),
+			instance: "issue-956",
+			roots: () => [],
+			idleMs: 0,
+		}),
+		serverInfo: { name: "GitHub MCP", version: "1.0.0" },
+		capabilities: {},
+	};
+}
+
 function createController(overrides: ContextOverrides = {}) {
 	const mcpManager = createMcpManagerStub(overrides.mcpManager);
 	const ctx = createInteractiveModeContext({ ...overrides, mcpManager });
@@ -42,8 +61,8 @@ describe("interactive /mcp test", () => {
 	});
 
 	beforeEach(async () => {
-		projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-issue-956-project-"));
-		agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-issue-956-agent-"));
+		projectDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-issue-956-project-"));
+		agentDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-issue-956-agent-"));
 		setProjectDir(projectDir);
 		setAgentDir(agentDir);
 
@@ -81,19 +100,7 @@ describe("interactive /mcp test", () => {
 
 	it("tests a discovered server and keeps its advertised Esc cancellation grace", async () => {
 		vi.useFakeTimers();
-		const transport = {
-			connected: true,
-			request: vi.fn(),
-			notify: vi.fn(),
-			close: vi.fn(async () => {}),
-		};
-		const connection = {
-			name: "github",
-			config: { type: "stdio" as const, command: "github-mcp-server", args: ["serve"] },
-			transport,
-			serverInfo: { name: "GitHub MCP", version: "1.0.0" },
-			capabilities: {},
-		};
+		const connection = githubConnection();
 		const connectToServer = vi.spyOn(mcpClient, "connectToServer").mockResolvedValue(connection);
 		const listTools = vi.spyOn(mcpClient, "listTools").mockResolvedValue([{ name: "search_issues" }] as never);
 		const disconnectServer = vi.spyOn(mcpClient, "disconnectServer").mockResolvedValue();
@@ -209,20 +216,7 @@ describe("interactive /mcp test", () => {
 	});
 
 	it("treats an abort landing during manager sync as a completed test", async () => {
-		const transport = {
-			connected: true,
-			request: vi.fn(),
-			notify: vi.fn(),
-			close: vi.fn(async () => {}),
-		};
-		const connection = {
-			name: "github",
-			config: { type: "stdio" as const, command: "github-mcp-server", args: ["serve"] },
-			transport,
-			serverInfo: { name: "GitHub MCP", version: "1.0.0" },
-			capabilities: {},
-		};
-		vi.spyOn(mcpClient, "connectToServer").mockResolvedValue(connection);
+		vi.spyOn(mcpClient, "connectToServer").mockResolvedValue(githubConnection());
 		vi.spyOn(mcpClient, "listTools").mockResolvedValue([{ name: "search_issues" }] as never);
 		vi.spyOn(mcpClient, "disconnectServer").mockResolvedValue();
 		const { promise: hintPresented, resolve: hintResolve } = Promise.withResolvers<void>();

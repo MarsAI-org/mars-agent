@@ -2,17 +2,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parseEnv } from "node:util";
-import { getAgentDir, getConfigRootDir, getProjectDir, maybeMigrateLegacyConfigDir, refreshDirsFromEnv } from "./dirs";
-import { flagCompatEnv, isBunTestRuntime } from "./env-compat";
+import { maybeMigrateLegacyConfigDir, getAgentDir, getConfigRootDir, getProjectDir, refreshDirsFromEnv } from "./dirs";
+import { isBunTestRuntime } from "./test-runtime";
 
+export * from "./test-runtime";
 export * from "./worker-host";
-export {
-	flushEnvAliasNotices,
-	noteInternalEnvWrite,
-	reportLegacyEnvAliases,
-	resolveEnvAlias,
-	USER_FACING_ENV_ALIASES,
-} from "./env-compat";
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -223,7 +217,7 @@ function filterChildShellEnvInternal(
 		}
 		if (runtimeLaunchEnvValues || projectEnvNamesLoadedByOmp.has(key)) {
 			// Strong provenance: the launch environment is known and this name is
-			// absent from it, or Mars itself injected the value — either way it came
+			// absent from it, or OMP itself injected the value — either way it came
 			// from a project dotenv file, not the parent shell.
 			const value = result[key];
 			if (value !== undefined) onDotenvValue?.(value);
@@ -282,11 +276,10 @@ export function parseEnvFile(filePath: string): Record<string, string> {
 		// File doesn't exist or can't be read - return empty result
 	}
 
-	// MARS_ overrides PI_. Mirroring keeps readers of the legacy name working
-	// for a dotenv that only sets the canonical one.
+	// MARS_ overrides PI_
 	for (const k in result) {
 		if (k.startsWith("MARS_")) {
-			result[`PI_${k.slice(5)}`] = result[k];
+			result[`PI_${k.slice("MARS_".length)}`] = result[k];
 		}
 	}
 
@@ -306,18 +299,100 @@ for (const key of Object.keys(Bun.env)) {
 	}
 }
 
+/**
+ * `OTEL_*` values from OMP's own (non-project) dotenv files: the agent dir,
+ * config root, and home `.env`. Those files configure OMP's exporter (endpoint,
+ * auth headers, GenAI content capture), so the values are kept here instead of
+ * in `Bun.env`/`process.env`: no child process or in-process extension
+ * inherits them. Read through {@link $otelEnv}; {@link withOmpOtelEnv} exposes
+ * them to the OpenTelemetry SDK for the synchronous span of its construction.
+ *
+ * Keys are folded with {@link foldOtelEnvName}.
+ */
+const ompOtelEnvFileValues = new Map<string, string>();
+
+/**
+ * Environment names compare case-insensitively on Windows, so a file that spells
+ * `otel_exporter_otlp_headers` configures the same variable as the upper-case
+ * name; match and key them folded there, exactly on POSIX (names are
+ * case-sensitive).
+ */
+function foldOtelEnvName(name: string, platform: NodeJS.Platform): string {
+	return platform === "win32" ? name.toUpperCase() : name;
+}
+
+/**
+ * @internal Loader seam, exported for tests only. Claims an `OTEL_*` entry from one of OMP's own dotenv files: the value is
+ * kept in a private map, never in the process environment. Returns `false` for
+ * any other name, which the caller handles as usual.
+ *
+ * Precedence matches the process-environment loader: a non-empty live value
+ * (shell export, project `.env`) wins, and an earlier non-empty file value wins
+ * over a later file.
+ *
+ * @param platform - Name-folding semantics; injectable for tests.
+ */
+export function claimOmpOtelEnvFileEntry(
+	name: string,
+	value: string,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	const key = foldOtelEnvName(name, platform);
+	if (!key.startsWith("OTEL_")) return false;
+	if (!Bun.env[name] && !ompOtelEnvFileValues.get(key)) ompOtelEnvFileValues.set(key, value);
+	return true;
+}
+
+/**
+ * `OTEL_*` lookup for OMP's own telemetry: the live environment wins (a shell
+ * export or project `.env`), then OMP's own `.env` files. Use this instead of
+ * `process.env` for any `OTEL_*` setting OMP reads itself.
+ */
+export function $otelEnv(name: string): string | undefined {
+	const live = Bun.env[name];
+	if (live) return live;
+	return ompOtelEnvFileValues.get(foldOtelEnvName(name, process.platform)) ?? live;
+}
+
+/**
+ * Runs `fn` with OMP's `.env`-sourced `OTEL_*` values temporarily present in
+ * `process.env` (only for names with no live value), then removes them again in
+ * a `finally`. For code that reads the environment itself, such as the
+ * OpenTelemetry SDK constructors.
+ *
+ * Synchronous only: awaiting inside would let other code, including child
+ * process spawns, run while the values are set.
+ */
+export function withOmpOtelEnv<T>(fn: () => T): T {
+	const previous = new Map<string, string | undefined>();
+	for (const [name, value] of ompOtelEnvFileValues) {
+		if (process.env[name]) continue;
+		previous.set(name, process.env[name]);
+		process.env[name] = value;
+	}
+	try {
+		return fn();
+	} finally {
+		for (const [name, prior] of previous) {
+			if (prior === undefined) delete process.env[name];
+			else process.env[name] = prior;
+		}
+	}
+}
+
 for (const file of [projectEnv, agentEnv, piEnv, homeEnv]) {
 	for (const key in file) {
-		if (!isMacosMallocStackLoggingEnvName(key) && !Bun.env[key]) {
+		if (isMacosMallocStackLoggingEnvName(key)) continue;
+		if (file !== projectEnv && claimOmpOtelEnvFileEntry(key, file[key])) continue;
+		if (!Bun.env[key]) {
 			Bun.env[key] = file[key];
 			if (file === projectEnv) projectEnvNamesLoadedByOmp.add(key);
 		}
 	}
 }
 
-// Directory-affecting keys (XDG_*_HOME, and in default mode MARS_CODING_AGENT_DIR
-// with its legacy PI_ alias) may have just arrived from the profile/agent `.env`
-// applied above. The dirs
+// Directory-affecting keys (XDG_*_HOME, and in default mode PI_CODING_AGENT_DIR)
+// may have just arrived from the profile/agent `.env` applied above. The dirs
 // resolver cached its paths at module load — before this file ran — so rebuild
 // it now from the updated env. `getAgentDir()` already located the `.env` from
 // the profile name + home, so this re-reads only the directory vars.
@@ -387,8 +462,6 @@ export function $envpos(name: string, defaultValue: number): number {
 	if (Number.isNaN(parsed) || parsed <= 0) return defaultValue;
 	return parsed;
 }
-
-export { isBunTestRuntime };
 
 let terminalHeadless = isBunTestRuntime();
 
@@ -493,21 +566,8 @@ export function $flag(name: string, def: boolean = false): boolean {
 	return parseFlag($env[name], def);
 }
 
-/**
- * `$flag` for a canonical `MARS_*` name with its legacy `OMP_*` fallback.
- * Kept here (rather than in `env-compat`) because the truthiness rules must
- * stay identical to {@link $flag}; see `env-compat.ts` for the alias table.
- */
-export function $compatFlag(name: string, def: boolean = false): boolean {
-	return flagCompatEnv(name, def, Bun.env);
-}
-
-// After the refresh, a `PI_CONFIG_DIR` arriving from a profile/agent `.env` is
-// final, so the one-time `~/.omp` → `~/.mars` migration below evaluates against
-// the real root. It runs here — rather than in every config-root caller — so
-// CLI hosts, RPC/ACP hosts, workers, and SDK embeds all migrate exactly once
-// per install; consumers print the drained notice through their own output
-// sink, so no shared path writes to the streams. `bun test` never migrates:
-// these paths run against the developer's real home there, and
-// `maybeMigrateLegacyConfigDir` is exported for direct unit testing.
+// A pre-rebrand install keeps its settings, credentials, sessions, and caches in
+// the legacy config root. Every host — CLI, RPC/ACP, worker, SDK embed — migrates
+// exactly once per install; `bun test` never migrates because these paths run
+// against the developer's real home there.
 if (!isBunTestRuntime()) maybeMigrateLegacyConfigDir();

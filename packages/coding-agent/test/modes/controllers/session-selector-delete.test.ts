@@ -1,13 +1,24 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
+import { getKeybindings, type KeybindingsManager as TuiKeybindingsManager, setKeybindings } from "@marsai-org/tui";
+import { KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import { SessionSelectorComponent } from "@marsai-org/tui/overlays/session-selector";
 import { initTheme } from "@marsai-org/tui/theme";
 import type { SessionInfo } from "@marsai-org/coding-agent/session/session-listing";
+
+let previous: TuiKeybindingsManager;
 
 beforeAll(() => {
 	initTheme();
 });
 
+// The app installs its keymap before any picker opens; delete runs through `app.session.delete`.
+beforeEach(() => {
+	previous = getKeybindings();
+	setKeybindings(KeybindingsManager.inMemory());
+});
+
 afterEach(() => {
+	setKeybindings(previous);
 	vi.restoreAllMocks();
 });
 

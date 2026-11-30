@@ -5,11 +5,16 @@
 #   build-bridge.sh detect
 #       Prints "<swiftc>\t<sdk>\t<fingerprint>" for the first toolchain able to
 #       build bridge.swift (Swift 6.4+ with the macOS 27+ SDK), or nothing.
-#       Candidates: $MARS_APPLEFM_SWIFTC and the xcode-select'ed toolchain with
-#       the selected SDK, then the Command Line Tools with their own SDK. A set
-#       $SDKROOT is the SDK for every candidate, so the bridge never links
-#       against a different SDK than the rest of the addon. Probes versions
-#       only; never compiles.
+#       Candidates: the xcode-select'ed toolchain with the selected SDK, then
+#       the Command Line Tools with their own SDK. A set $OMP_APPLEFM_SWIFTC is
+#       the only candidate: an explicitly configured compiler is never
+#       substituted, and detect exits 1 when it is unusable. A set $SDKROOT
+#       is the SDK for every candidate, so the bridge never links against a
+#       different SDK than the rest of the addon. Probes versions only; never
+#       compiles.
+#       $OMP_APPLEFM_DISABLE=1 selects nothing without probing any toolchain,
+#       so an opted-out build never compiles the bridge with host tools;
+#       setting it together with $OMP_APPLEFM_SWIFTC is an error.
 #
 #   build-bridge.sh build <out.dylib> <arch> [<swiftc> <sdk> [<swiftc arg>...]]
 #       Compiles bridge.swift into a standalone <out.dylib> with the given
@@ -23,7 +28,7 @@
 # dlopens them only on macOS 27+, so the Swift runtime and FoundationModels
 # never load on older systems (linking them in crashed every launch there).
 #
-# Swift module caches live in $MARS_APPLEFM_MODULE_CACHE (default: under
+# Swift module caches live in $OMP_APPLEFM_MODULE_CACHE (default: under
 # $TMPDIR) so repeated builds skip re-importing the SDK.
 set -eu
 
@@ -47,12 +52,23 @@ usable() {
 }
 
 detect() {
+	if [ "${OMP_APPLEFM_DISABLE:-}" = 1 ]; then
+		if [ -n "${OMP_APPLEFM_SWIFTC:-}" ]; then
+			echo "OMP_APPLEFM_DISABLE=1 conflicts with OMP_APPLEFM_SWIFTC; set only one" >&2
+			return 1
+		fi
+		return 0
+	fi
 	selected_sdk=${SDKROOT:-$(/usr/bin/xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)}
 	clt=/Library/Developer/CommandLineTools
-	for candidate in \
-		"${MARS_APPLEFM_SWIFTC:-}|$selected_sdk" \
-		"$(/usr/bin/xcrun --find swiftc 2>/dev/null || true)|$selected_sdk" \
-		"$clt/usr/bin/swiftc|${SDKROOT:-$clt/SDKs/MacOSX.sdk}"; do
+	if [ -n "${OMP_APPLEFM_SWIFTC:-}" ]; then
+		set -- "$OMP_APPLEFM_SWIFTC|$selected_sdk"
+	else
+		set -- \
+			"$(/usr/bin/xcrun --find swiftc 2>/dev/null || true)|$selected_sdk" \
+			"$clt/usr/bin/swiftc|${SDKROOT:-$clt/SDKs/MacOSX.sdk}"
+	fi
+	for candidate; do
 		swiftc=${candidate%%|*}
 		sdk=${candidate#*|}
 		if usable "$swiftc" "$sdk"; then
@@ -62,6 +78,10 @@ detect() {
 			return 0
 		fi
 	done
+	if [ -n "${OMP_APPLEFM_SWIFTC:-}" ]; then
+		echo "OMP_APPLEFM_SWIFTC=$OMP_APPLEFM_SWIFTC is not a Swift 6.4+ compiler with a macOS 27+ SDK; unset it to build without Apple Foundation Models" >&2
+		return 1
+	fi
 }
 
 build() {
@@ -72,7 +92,7 @@ build() {
 	shift $(($# < 4 ? $# : 4))
 	rm -f "$out"
 	if [ "$arch" = arm64 ] && [ -n "$swiftc" ]; then
-		cache=${MARS_APPLEFM_MODULE_CACHE:-${TMPDIR:-/tmp}/mars-applefm-module-cache}
+		cache=${OMP_APPLEFM_MODULE_CACHE:-${TMPDIR:-/tmp}/omp-applefm-module-cache}
 		# Loaded only on macOS 27+, so it targets 27 and needs no Swift
 		# back-deployment runtime.
 		"$swiftc" -emit-library -parse-as-library -module-name OmpAppleFm \

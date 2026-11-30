@@ -2,31 +2,11 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { astMatch } from "@marsai-org/natives";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
+import { resolveLocalUrlToPath } from "@marsai-org/coding-agent/internal-urls";
 import { createTools, type ToolSession } from "@marsai-org/coding-agent/tools";
+import { AstGrepTool } from "@marsai-org/coding-agent/tools/ast-grep";
 import { removeWithRetries } from "@marsai-org/utils";
-
-/**
- * The TLA+ tree-sitter grammar landed after the last upstream npm release;
- * PR CI may test against that older prebuilt addon via the npm fallback in
- * the native_addons workflow, where tlaplus/pluscal operations silently
- * produce zero matches. Probe the shared grammar registry through the same
- * native path so the grammar-dependent test runs when the grammar is present
- * (main-built addons or published @marsai-org natives) and skips when not.
- */
-async function hasTlaplusGrammar(): Promise<boolean> {
-	try {
-		const probe = await astMatch({
-			source: "---- MODULE Spec ----\nVARIABLE x\nInit == x = 0\n====",
-			lang: "tlaplus",
-			patterns: ["Init"],
-		});
-		return probe.totalMatches > 0;
-	} catch {
-		return false;
-	}
-}
 
 function createTestSession(cwd = "/tmp/test", overrides: Partial<ToolSession> = {}): ToolSession {
 	return {
@@ -34,7 +14,7 @@ function createTestSession(cwd = "/tmp/test", overrides: Partial<ToolSession> = 
 		hasUI: true,
 		getSessionFile: () => null,
 		getSessionSpawns: () => "*",
-		settings: Settings.isolated({ "astGrep.enabled": true, "tools.xdev": false }),
+		settings: Settings.isolated({ "astGrep.enabled": true, "tools.commands": false }),
 		...overrides,
 	};
 }
@@ -179,7 +159,6 @@ describe("ast_grep parse errors", () => {
 	it("parses PlusCal content through the tlaplus language aliases", async () => {
 		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ast-grep-pluscal-"));
 		try {
-			if (!(await hasTlaplusGrammar())) return;
 			const filePath = path.join(tempDir, "algo.tla");
 			await Bun.write(
 				filePath,
@@ -196,6 +175,34 @@ describe("ast_grep parse errors", () => {
 			});
 			const details = result.details as { matchCount?: number } | undefined;
 			expect(details?.matchCount).toBeGreaterThan(0);
+		} finally {
+			await removeWithRetries(tempDir);
+		}
+	});
+
+	it("skips unknown and extensionless files unless a language is explicitly selected", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ast-grep-file-filter-"));
+		try {
+			for (const name of ["source.ts", "notes.unsupported", "extensionless"]) {
+				await Bun.write(path.join(tempDir, name), "console.log(1);\n");
+			}
+			const tools = await createTools(createTestSession(tempDir), ["ast_grep"]);
+			const tool = tools.find(entry => entry.name === "ast_grep")!;
+
+			const inferred = await tool.execute("ast-grep-inferred", {
+				pat: "console.log($X)",
+				path: tempDir,
+			});
+			expect(inferred.details).toMatchObject({ matchCount: 1, files: ["source.ts"] });
+
+			const explicit = await tool.execute("ast-grep-explicit", {
+				pat: "console.log($X)",
+				path: tempDir,
+				lang: "ts",
+			});
+			expect(explicit.details).toMatchObject({ matchCount: 3 });
+			const details = explicit.details as { files: string[] };
+			expect([...details.files].sort()).toEqual(["extensionless", "notes.unsupported", "source.ts"]);
 		} finally {
 			await removeWithRetries(tempDir);
 		}
@@ -246,6 +253,78 @@ describe("ast_grep parse errors", () => {
 			});
 			const details = result.details as { matchCount?: number } | undefined;
 			expect(details?.matchCount).toBe(2);
+		} finally {
+			await removeWithRetries(tempDir);
+		}
+	});
+
+	it("names explicit host and local:// file targets alongside directory targets", async () => {
+		const tempDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ast-grep-files-")));
+		try {
+			const artifactsDir = path.join(tempDir, "artifacts");
+			const localOpts = { getArtifactsDir: () => artifactsDir, getSessionId: () => "ast-grep-files" };
+			const examplePath = path.join(tempDir, "a", "example.ts");
+			const otherPath = path.join(tempDir, "b", "other.ts");
+			const childPath = path.join(tempDir, "c", "nested", "child.ts");
+			const localNoteUrl = "local://scratch/note.ts";
+			const localDirChildUrl = "local://dir/nested.ts";
+			await Bun.write(examplePath, "legacyWrap(value, other)\n");
+			await Bun.write(otherPath, "legacyWrap(value, other)\n");
+			await Bun.write(childPath, "legacyWrap(nested, other)\n");
+			await Bun.write(resolveLocalUrlToPath(localNoteUrl, localOpts), "legacyWrap(note, other)\n");
+			await Bun.write(resolveLocalUrlToPath(localDirChildUrl, localOpts), "legacyWrap(dirChild, other)\n");
+			const tools = await createTools(
+				createTestSession(tempDir, {
+					getArtifactsDir: () => artifactsDir,
+					getSessionId: () => "ast-grep-files",
+				}),
+				["ast_grep"],
+			);
+			const tool = tools.find(entry => entry.name === "ast_grep");
+			expect(tool).toBeDefined();
+
+			const result = await tool!.execute("ast-grep-sibling-files", {
+				pat: "legacyWrap($A, $B)",
+				path: [examplePath, otherPath, localNoteUrl, path.join(tempDir, "c"), "local://dir"].join(";"),
+			});
+			const details = result.details as
+				| { matchCount?: number; files?: string[]; fileMatches?: Array<{ path: string; count: number }> }
+				| undefined;
+			const expected = ["a/example.ts", "b/other.ts", "c/nested/child.ts", localDirChildUrl, localNoteUrl];
+			expect(details?.matchCount).toBe(5);
+			expect([...(details?.files ?? [])].sort()).toEqual([...expected].sort());
+			expect([...(details?.fileMatches ?? [])].sort((left, right) => left.path.localeCompare(right.path))).toEqual(
+				[...expected].sort().map(filePath => ({ path: filePath, count: 1 })),
+			);
+		} finally {
+			await removeWithRetries(tempDir);
+		}
+	});
+});
+
+describe("ast_grep display output", () => {
+	it("keeps a multi-line capture on one display row while the model reads it as written", async () => {
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "ast-grep-capture-"));
+		try {
+			const filePath = path.join(tempDir, "calls.ts");
+			await Bun.write(filePath, "foo({\n  a: 1,\n\n  b: 2,\n});\nfoo(x);\n");
+
+			const result = await new AstGrepTool(createTestSession(tempDir)).execute("ast-grep-capture", {
+				pat: "foo($A)",
+				path: filePath,
+			});
+
+			// One row per code-frame line or capture block: a capture's own newlines (and its blank
+			// line) would read as stray rows, or split the match from its file, in the rendered card.
+			const display = (result.details?.displayContent ?? "").split("\n");
+			expect(display.filter(line => line.startsWith("  meta: "))).toEqual([
+				"  meta: A={   a: 1,   b: 2, }",
+				"  meta: A=x",
+			]);
+			expect(display.every(line => /^[* ]\d+│/.test(line) || line.startsWith("  meta: "))).toBe(true);
+
+			const text = result.content.find(content => content.type === "text")?.text ?? "";
+			expect(text).toContain("  meta: A={\n  a: 1,\n\n  b: 2,\n}");
 		} finally {
 			await removeWithRetries(tempDir);
 		}

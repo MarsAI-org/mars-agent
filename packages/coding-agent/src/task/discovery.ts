@@ -1,10 +1,10 @@
 /**
  * Agent discovery from filesystem.
  *
- * Discovers agent definitions from Mars-native task-agent roots:
- *   - ~/.mars/agent/agents/*.md (user-level)
- *   - .mars/agents/*.md (project-level)
- *   - <ext>/agents/*.md for every Mars extension package wired through
+ * Discovers agent definitions from OMP-native task-agent roots:
+ *   - ~/.omp/agent/agents/*.md (user-level)
+ *   - .omp/agents/*.md (project-level)
+ *   - <ext>/agents/*.md for every OMP extension package wired through
  *     `listOmpExtensionRoots` (CLI `--extension` roots, `extensions:` in
  *     settings, and enabled npm/link plugins under `<plugins>/node_modules/`).
  *     Mirrors the same sub-discovery convention applied to `skills/`,
@@ -12,7 +12,7 @@
  *
  * Claude Code marketplace plugin agents are discovered separately via the
  * claude-plugins provider. Direct cross-harness roots such as .claude/agents
- * are intentionally skipped because their frontmatter schema is not the Mars
+ * are intentionally skipped because their frontmatter schema is not the OMP
  * task-agent contract.
  *
  * Agent files use markdown with YAML frontmatter.
@@ -27,6 +27,7 @@ import { findAllNearestProjectConfigDirs, getConfigDirs } from "../config";
 import { pluginUsesClaudeModelDialect } from "../discovery/agent-plugin-format";
 import { listClaudePluginRoots } from "../discovery/helpers";
 import { listOmpExtensionRoots } from "../discovery/omp-extension-roots";
+import { normalizeClaudeCodeToolName, normalizeToolNames } from "../tools/builtin-names";
 import { loadBundledAgents, parseAgent } from "./agents";
 import type { AgentSource } from "@marsai-org/tui/tools/task";
 import type { AgentDefinition } from "./types";
@@ -44,13 +45,14 @@ export interface DiscoveryResult {
 interface AgentDirectory {
 	dir: string;
 	source: AgentSource;
-	ignoreModel?: boolean;
+	/** Frontmatter is the Claude Code dialect: drop `model:` and translate `tools:`. */
+	claudeDialect?: boolean;
 }
 
 /**
  * Load agents from a directory.
  */
-async function loadAgentsFromDir({ dir, source, ignoreModel }: AgentDirectory): Promise<AgentDefinition[]> {
+async function loadAgentsFromDir({ dir, source, claudeDialect }: AgentDirectory): Promise<AgentDefinition[]> {
 	const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
 	const files = entries
 		.filter(entry => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith(".md"))
@@ -61,7 +63,15 @@ async function loadAgentsFromDir({ dir, source, ignoreModel }: AgentDirectory): 
 				.readFile(filePath, "utf-8")
 				.then(content => {
 					const agent = parseAgent(filePath, content, source, "warn");
-					if (ignoreModel) agent.model = undefined;
+					if (claudeDialect) {
+						// Claude-format frontmatter: `model:` is a Claude alias, not an
+						// OMP selector, and `tools:` uses Claude names (#7966).
+						agent.model = undefined;
+						if (agent.tools) agent.tools = normalizeToolNames(agent.tools.map(normalizeClaudeCodeToolName));
+						// `parseAgent` inferred spawns from the untranslated names, so `Agent`
+						// (→ task) missed it; re-apply the same rule to the result.
+						if (agent.spawns === undefined && agent.tools?.includes("task")) agent.spawns = "*";
+					}
 					return agent;
 				})
 				.catch(error => {
@@ -75,8 +85,8 @@ async function loadAgentsFromDir({ dir, source, ignoreModel }: AgentDirectory): 
 
 /**
  * Discover agents from filesystem and merge with bundled agents.
- * Precedence (highest wins): project `.mars/agents`, user `.mars/agents`,
- * Mars extension-package agents from the effective `extensions` setting,
+ * Precedence (highest wins): project `.omp/agents`, user `.omp/agents`,
+ * OMP extension-package agents from the effective `extensions` setting,
  * installed npm/link plugins, Claude marketplace plugin agents (project scope
  * before user), then bundled.
  * @param cwd - Current working directory for project agent discovery
@@ -112,7 +122,7 @@ export async function discoverAgents(
 
 	// Extension-package agents use the same effective root set as sibling
 	// skills/hooks/tools, threaded whole so explicit roots and mode survive.
-	const packageRoots = isProviderEnabled("mars-plugins")
+	const packageRoots = isProviderEnabled("omp-plugins")
 		? await listOmpExtensionRoots({ cwd: resolvedCwd, home, repoRoot: null, extensionRoots })
 		: [];
 	for (const root of packageRoots) {
@@ -120,10 +130,10 @@ export async function discoverAgents(
 	}
 
 	// Load agents from Claude Code marketplace plugins (respects disabledProviders and opt-in).
-	// User-scope roots whose origin is not the foreign ~/.claude/plugins tree (mars's own
+	// User-scope roots whose origin is not the foreign ~/.claude/plugins tree (omp's own
 	// installs and `--plugin-dir` roots) survive the claude-plugins opt-in gate, mirroring
 	// isSourceEnabled in extensibility/skills.ts (#10743). Without this, `--plugin-dir` and
-	// mars-installed agents are dropped at user scope whenever the Claude source is disabled.
+	// omp-installed agents are dropped at user scope whenever the Claude source is disabled.
 	const claudePluginsUserEnabled = isUserSourceEnabled("claude-plugins") || isUserSourceEnabled("claude");
 	const { roots: pluginRoots } = isProviderEnabled("claude-plugins")
 		? await listClaudePluginRoots(home, resolvedCwd)
@@ -135,13 +145,14 @@ export async function discoverAgents(
 		if (a.scope === b.scope) return 0;
 		return a.scope === "project" ? -1 : 1;
 	});
-	const pluginModelDrops = await Promise.all(
-		// The `model:` dialect follows the plugin's declared manifest, not the
-		// registry that supplied it: foreign Claude roots (origin "claude") always
-		// use Claude aliases, and a mars-installed or --plugin-dir root can still
-		// ship a `.claude-plugin` package. Claude-dialect frontmatter is dropped so
-		// its aliases are not misread as Mars selectors (#7966); Mars-native and
-		// Agent-Plugins-standard plugin agents keep their selectors (#12028).
+	const pluginClaudeDialect = await Promise.all(
+		// The `model:` and `tools:` dialect follows the plugin's declared manifest,
+		// not the registry that supplied it: foreign Claude roots (origin "claude")
+		// always use Claude aliases, and an omp-installed or --plugin-dir root can
+		// still ship a `.claude-plugin` package. Claude-dialect frontmatter is
+		// translated so its aliases and tool names are not misread as OMP ones
+		// (#7966); OMP-native and Agent-Plugins-standard plugin agents keep theirs
+		// (#12028).
 		sortedPluginRoots.map(
 			async plugin => plugin.origin === "claude" || (await pluginUsesClaudeModelDialect(plugin.path)),
 		),
@@ -150,7 +161,7 @@ export async function discoverAgents(
 		orderedDirs.push({
 			dir: path.join(plugin.path, "agents"),
 			source: plugin.scope === "project" ? "project" : "user",
-			ignoreModel: pluginModelDrops[index],
+			claudeDialect: pluginClaudeDialect[index],
 		});
 	});
 

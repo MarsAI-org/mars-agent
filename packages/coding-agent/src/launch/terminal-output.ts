@@ -1,7 +1,7 @@
 import { logger } from "@marsai-org/utils";
 import xterm, { type Terminal as XtermTerminal } from "@marsai-org/utils/vterm";
 import { readTerminalRows } from "@marsai-org/tui/tools/terminal-output";
-import { DAEMON_PTY_COLUMNS, DAEMON_PTY_ROWS } from "./protocol";
+import { DAEMON_PTY_COLUMNS, DAEMON_PTY_ROWS } from "../daemon/protocol";
 
 const VIRTUAL_SCROLLBACK_ROWS = 4_096;
 

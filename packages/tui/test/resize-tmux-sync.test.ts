@@ -4,10 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PtySession } from "@marsai-org/natives";
 import { CURSOR_MARKER, Text, TUI, type TerminalFramePlan, type ViewportSize } from "@marsai-org/tui";
+import { tmuxMultiplexer } from "@marsai-org/tui/multiplexers/tmux";
 import type { PrivateModeReportHandler } from "@marsai-org/tui/terminal";
 import * as capabilities from "@marsai-org/tui/terminal-capabilities";
 import * as multiplexer from "@marsai-org/tui/terminal-multiplexer";
 import { $ } from "bun";
+import { BackloggedTerminal } from "./backlogged-terminal";
 import { VirtualRenderScheduler } from "./virtual-render-scheduler";
 import { VirtualTerminal } from "./virtual-terminal";
 import { WidthReplayProvider } from "./width-replay-provider";
@@ -18,19 +20,14 @@ const SYNC_BEGIN = "\x1b[?2026h";
 const SYNC_END = "\x1b[?2026l";
 const REBUILDING = "↻ Rebuilding…";
 
-class RecordingTerminal extends VirtualTerminal {
+class RecordingTerminal extends BackloggedTerminal {
 	written: string[] = [];
-	pendingBytes = 0;
 	/** False records writes without feeding them to the VT engine (multi-MiB replays). */
 	mirror = true;
 	report?: PrivateModeReportHandler;
 
 	onPrivateModeReport(callback: PrivateModeReportHandler): void {
 		this.report = callback;
-	}
-
-	get pendingOutputBytes(): number {
-		return this.pendingBytes;
 	}
 
 	override write(data: string): void {
@@ -99,7 +96,7 @@ function replayWriteIndex(written: readonly string[]): number {
 
 describe("tmux synchronized rebuild", () => {
 	beforeEach(() => {
-		spyOn(multiplexer, "classifyTerminalMultiplexer").mockReturnValue("tmux");
+		spyOn(multiplexer, "classifyTerminalMultiplexerModule").mockReturnValue(tmuxMultiplexer);
 		spyOn(capabilities, "isInsideTerminalMultiplexer").mockReturnValue(true);
 		spyOn(capabilities, "shouldEnableSynchronizedOutputByDefault").mockReturnValue(false);
 		spyOn(capabilities, "synchronizedOutputUserOverride").mockReturnValue(null);

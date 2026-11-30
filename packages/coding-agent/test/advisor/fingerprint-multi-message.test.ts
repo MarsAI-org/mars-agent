@@ -1,6 +1,6 @@
 // PoC: evaluate which candidate fix prevents advisor full-transcript replays.
 // Scenarios reproduce the production triggers observed in the live session
-// (mars 17.2.2, mars-cop-sticky / gpt-5.6-terra):
+// (omp 17.2.2, omp-cop-sticky / gpt-5.6-terra):
 //   A. delivered message replaced by a clone differing only in unrendered
 //      fields (timestamp/usage)  -> full-JSON fingerprint mismatch
 //   B. delivered message content rewritten to a `[shaken ...]` placeholder
@@ -14,6 +14,7 @@
 // re-rendered (full replay); absence means only the new tail shipped.
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@marsai-org/agent-core";
+import { spillUrl } from "@marsai-org/utils";
 
 import { type AdvisorAgent, AdvisorRuntime, type AdvisorRuntimeHost } from "../../src/advisor/runtime";
 
@@ -102,7 +103,7 @@ describe("fingerprint: field-selective fingerprint (applied)", () => {
 			messages => {
 				messages[0] = {
 					...messages[0],
-					content: "[shaken ~10 tokens — recover: artifact://1 (region 1)]",
+					content: `[shaken ~10 tokens — recover: ${spillUrl(1)} (region 1)]`,
 				} as AgentMessage;
 			},
 			[mkMsg("user", "tail-body-002", 3)],
@@ -114,7 +115,7 @@ describe("fingerprint: field-selective fingerprint (applied)", () => {
 		const messages: AgentMessage[] = [
 			{
 				role: "custom",
-				customType: "xdev-mount-notice",
+				customType: "tool-command-mount-notice",
 				content: "seed-body-000",
 				display: true,
 				timestamp: 1,

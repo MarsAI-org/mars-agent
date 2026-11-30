@@ -2,8 +2,19 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as url from "node:url";
 import { $which, isWsl, logger } from "@marsai-org/utils";
+import { redactUrlForLog } from "./redact-url";
 
 const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]*:/;
+/** Like {@link URL_SCHEME_PATTERN}, but a one-letter "scheme" is a Windows drive (`C:\…`), not a URL. */
+const LOGGED_URL_PATTERN = /^[a-zA-Z][a-zA-Z\d+.-]+:/;
+
+/**
+ * Redact any scheme URL (`https:`, `mailto:`, …). A local filename may contain a
+ * literal `#`, so paths stay verbatim.
+ */
+function logTarget(target: string): string {
+	return LOGGED_URL_PATTERN.test(target) ? redactUrlForLog(target, "omit") : target;
+}
 
 function getExistingWslLocalPath(urlOrPath: string): string | undefined {
 	if (!isWsl() || !$which("wslview")) {
@@ -69,29 +80,12 @@ function windowsOpenerCommand(target: string): string[] {
 		Buffer.from(script, "utf16le").toString("base64"),
 	];
 }
-/** Strip query strings and fragments from URLs before logging so OAuth/query tokens never hit disk logs. */
-function redactTargetForLog(urlOrPath: string): string {
-	if (!URL_SCHEME_PATTERN.test(urlOrPath)) return urlOrPath;
-	try {
-		const parsed = new URL(urlOrPath);
-		return `${parsed.origin}${parsed.pathname}`;
-	} catch {
-		const queryIndex = urlOrPath.indexOf("?");
-		const hashIndex = urlOrPath.indexOf("#");
-		const cut = Math.min(
-			queryIndex === -1 ? urlOrPath.length : queryIndex,
-			hashIndex === -1 ? urlOrPath.length : hashIndex,
-		);
-		return urlOrPath.slice(0, cut);
-	}
-}
-
 /** Open a URL or file path in the default browser/application. Best-effort, never throws. */
 export function openPath(urlOrPath: string): void {
 	let cmd: string[];
 	switch (process.platform) {
 		case "darwin":
-			cmd = URL_SCHEME_PATTERN.test(urlOrPath) ? ["open", urlOrPath] : ["open", "--", urlOrPath];
+			cmd = ["open", urlOrPath];
 			break;
 		case "win32":
 			cmd = windowsOpenerCommand(urlOrPath);
@@ -102,7 +96,6 @@ export function openPath(urlOrPath: string): void {
 			break;
 		}
 	}
-	const logTarget = redactTargetForLog(urlOrPath);
 	let child: Bun.Subprocess | undefined;
 	try {
 		child = Bun.spawn(cmd, {
@@ -117,21 +110,22 @@ export function openPath(urlOrPath: string): void {
 		// still letting the caller advertise a copy-URL fallback.
 		logger.warn("Failed to open external URL/path", {
 			command: cmd[0],
-			target: logTarget,
-			error: error instanceof Error ? error.message : String(error),
+			target: logTarget(urlOrPath),
+			// Spawn errors can echo argv, including an encoded URL on Windows.
+			code: error instanceof Error && "code" in error ? error.code : undefined,
 		});
 		return;
 	}
 	// Detect delayed failures (exec succeeded but the opener exited non-zero)
 	// without blocking the caller. Recording them makes silent misconfigurations
 	// (e.g. `xdg-open` present but no MIME handler for `https`) diagnosable from
-	// `~/.mars/logs/mars.*.log`.
+	// `~/.omp/logs/omp.*.log`.
 	child.exited.then(
 		exitCode => {
 			if (typeof exitCode === "number" && exitCode !== 0) {
 				logger.warn("External opener exited with non-zero status", {
 					command: cmd[0],
-					target: logTarget,
+					target: logTarget(urlOrPath),
 					exitCode,
 				});
 			}

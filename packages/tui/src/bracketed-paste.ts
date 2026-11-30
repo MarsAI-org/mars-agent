@@ -104,6 +104,7 @@ export class BracketedPasteHandler {
 
 		if (!this.#active) return { handled: false };
 
+		this.#bufferBytes += Buffer.byteLength(data, "utf8");
 		this.#buffer += data;
 		this.#bufferBytes += Buffer.byteLength(data, "utf8");
 

@@ -1,6 +1,6 @@
 //! Type-checker and linter output filters.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::NumBuffer};
 
 use crate::minimizer::{MinimizerCtx, MinimizerOutput, primitives};
 
@@ -59,7 +59,9 @@ pub fn filter(ctx: &MinimizerCtx<'_>, input: &str, exit_code: i32) -> MinimizerO
 pub fn condense_lint_output(program: &str, input: &str, exit_code: i32) -> String {
 	let cleaned = primitives::strip_ansi(input);
 	let stripped = strip_lint_noise(program, &cleaned, exit_code);
-	if program == "eslint" {
+	// Package-manager scripts (`npm run lint`) usually run eslint; stylish rows
+	// are recognized structurally, so other output falls through untouched.
+	if matches!(program, "eslint" | "npm" | "pnpm" | "yarn" | "bun" | "bunx") {
 		// eslint's default "stylish" output puts the file path on its own
 		// non-indented header line and the diagnostics on the following indented
 		// `L:C  severity  message  rule-id` rows. group_diagnostics expects the
@@ -458,10 +460,10 @@ fn is_js_frame_noise(program: &str, trimmed: &str) -> bool {
 	}
 }
 
-/// True when `trimmed` is a biome/oxlint `│`-bar code-frame gutter row: a run
-/// of ASCII digits, optional spaces, then the box-drawing bar `│` (`3 │
-/// interface`, `12 │ items.forEach(...)`). The bar makes this form unambiguous,
-/// so it is stripped unconditionally — no genuine summary line matches it.
+/// True when `trimmed` is a code-frame gutter row: a run of ASCII digits,
+/// optional spaces, then a `│` (biome/oxlint) or `|` (ruff) bar (`3 │
+/// interface`, `14 | assert skill.read()`). The bar makes this form
+/// unambiguous: no genuine summary or location line matches it.
 fn is_gutter_bar_line(trimmed: &str) -> bool {
 	let mut rest = trimmed;
 	let digits = rest
@@ -471,7 +473,7 @@ fn is_gutter_bar_line(trimmed: &str) -> bool {
 		return false;
 	}
 	rest = rest[digits..].trim_start_matches(' ');
-	rest.starts_with('│')
+	rest.starts_with('│') || rest.starts_with('|')
 }
 
 /// True when `trimmed` begins with a tsc-pretty BARE line-number gutter: a run
@@ -521,9 +523,9 @@ pub fn group_diagnostics(input: &str) -> String {
 
 	let mut out = String::new();
 	let diag_count: usize = files.iter().map(|(_, entries)| entries.len()).sum();
-	out.push_str(&diag_count.to_string());
+	out.push_str(diag_count.format_into(&mut NumBuffer::new()));
 	out.push_str(" diagnostics in ");
-	out.push_str(&files.len().to_string());
+	out.push_str(files.len().format_into(&mut NumBuffer::new()));
 	out.push_str(" files\n");
 
 	let code_summary = format_code_summary(&code_counts);
@@ -536,7 +538,7 @@ pub fn group_diagnostics(input: &str) -> String {
 	for (file, entries) in files {
 		out.push_str(&file);
 		out.push_str(" (");
-		out.push_str(&entries.len().to_string());
+		out.push_str(entries.len().format_into(&mut NumBuffer::new()));
 		out.push_str(" diagnostics)\n");
 		for entry in entries.iter().take(12) {
 			out.push_str("  ");
@@ -545,7 +547,7 @@ pub fn group_diagnostics(input: &str) -> String {
 		}
 		if entries.len() > 12 {
 			out.push_str("  […");
-			out.push_str(&(entries.len() - 12).to_string());
+			out.push_str((entries.len() - 12).format_into(&mut NumBuffer::new()));
 			out.push_str(" diagnostics elided…]\n");
 		}
 	}
@@ -556,37 +558,48 @@ pub fn group_diagnostics(input: &str) -> String {
 	}
 	if ungrouped.len() > 40 {
 		out.push_str("[…");
-		out.push_str(&(ungrouped.len() - 40).to_string());
+		out.push_str((ungrouped.len() - 40).format_into(&mut NumBuffer::new()));
 		out.push_str(" ungrouped lines elided…]\n");
 	}
 	out
 }
 
 fn split_diagnostic(line: &str) -> Option<(&str, &str)> {
+	// Frame rows quote source (`14 | assert skill.read()`); never a location.
+	if is_gutter_bar_line(line.trim_start()) {
+		return None;
+	}
 	if let Some((file, rest)) = split_tsc_diagnostic(line) {
 		return Some((file, rest));
 	}
 	let (file, rest) = line.split_once(':')?;
-	if !looks_like_path(file) || !starts_with_line_number(rest) {
+	// A path holding whitespace is prose or a prefixed log row (`dist/a.js
+	// 12.3 kB │ gzip: 4.1 kB`, `@scope/pkg check: …`), not a location.
+	if !looks_like_path(file) || file.contains(char::is_whitespace) || !starts_with_line_number(rest)
+	{
 		return None;
 	}
 	Some((file, rest))
 }
 
+/// `file(line,col): message`. The location is the first parenthesized run of
+/// comma-separated numbers, so a path that itself holds parentheses
+/// (`src/pages/(dashboard)/page.tsx(3,1)`) keeps them.
 fn split_tsc_diagnostic(line: &str) -> Option<(&str, &str)> {
-	let paren = line.find('(')?;
-	let close = line[paren..].find(')')? + paren;
-	let file = &line[..paren];
-	let loc = &line[paren + 1..close];
-	if !looks_like_path(file)
-		|| !loc
-			.split(',')
-			.all(|part| part.chars().all(|ch| ch.is_ascii_digit()))
-	{
-		return None;
-	}
-	let rest = line.get(close + 1..)?.trim_start_matches(':').trim_start();
-	Some((file, rest))
+	line.match_indices('(').find_map(|(paren, _)| {
+		let close = line[paren..].find(')')? + paren;
+		let file = &line[..paren];
+		let loc = &line[paren + 1..close];
+		if !looks_like_path(file)
+			|| !loc
+				.split(',')
+				.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+		{
+			return None;
+		}
+		let rest = line.get(close + 1..)?.trim_start_matches(':').trim_start();
+		Some((file, rest))
+	})
 }
 
 fn looks_like_path(value: &str) -> bool {
@@ -682,6 +695,32 @@ mod tests {
 		assert!(out.contains("3 diagnostics in 2 files"));
 		assert!(out.contains("src/a.ts (2 diagnostics)"));
 		assert!(out.contains("Top codes:"));
+	}
+
+	#[test]
+	fn tsc_path_with_parentheses_keeps_its_file() {
+		let input = "src/pages/(dashboard)/guests/page.tsx(12,5): error TS2322: bad\nsrc/a.ts(1,2): \
+		             error TS2322: bad\n";
+		let out = group_diagnostics(input);
+		assert!(out.contains("2 diagnostics in 2 files"), "got: {out}");
+		assert!(out.contains("src/pages/(dashboard)/guests/page.tsx (1 diagnostics)"), "got: {out}");
+	}
+
+	#[test]
+	fn build_log_rows_are_not_diagnostics() {
+		let input =
+			"dist/assets/index-4f2a.js   123.45 kB │ gzip: 40.10 kB\n@scope/pkg check: 12 passed\n";
+		assert_eq!(group_diagnostics(input), input);
+	}
+
+	#[test]
+	fn package_manager_lint_reshapes_eslint_stylish() {
+		let input = "\n/repo/src/a.ts\n  1:10  error  Unexpected var  no-var\n  2:1   warning  \
+		             Missing semicolon  semi\n\n/repo/src/b.ts\n  3:5  error  'x' is unused  \
+		             no-unused-vars\n\n✖ 3 problems (2 errors, 1 warning)\n";
+		let out = condense_lint_output("npm", input, 1);
+		assert!(out.contains("3 diagnostics in 2 files"), "got: {out}");
+		assert!(out.contains("Top rules:"), "got: {out}");
 	}
 
 	#[test]
@@ -953,6 +992,22 @@ mod tests {
 		let mypy = "lib/b.py:4: error: no attr [attr-defined]\n";
 		let out = condense_lint_output("mypy", mypy, 1);
 		assert!(out.contains("attr-defined") || out.contains("b.py"), "got: {out}");
+	}
+
+	#[test]
+	fn ruff_full_source_frame_rows_are_not_diagnostics() {
+		// `ruff check --output-format full` renders `N | source` frame rows. Call
+		// expressions in them (`skill.read()`, `widget.fetch(1)`) must not be
+		// parsed as tsc `file(line,col)` locations and counted as files.
+		let ruff = "F821 Undefined name `skill`\n  --> a.py:14:8\n   |\n13 | # padding line\n14 | \
+		            assert skill.read() == \"x\"\n   |        ^^^^^\n15 | assert skill.read() == \
+		            \"x\"\n   |\n\nF821 Undefined name `widget`\n  --> b.py:14:8\n   |\n14 | assert \
+		            widget.fetch(1) == \"x\"\n   |        ^^^^^^\n15 | assert widget.fetch(1) == \
+		            \"x\"\n   |\n\nFound 2 errors.\n";
+		let out = condense_lint_output("ruff", ruff, 1);
+		assert!(!out.contains("diagnostics)"), "frame rows grouped as files: {out}");
+		assert!(out.contains("--> a.py:14:8") && out.contains("--> b.py:14:8"), "got: {out}");
+		assert!(out.contains("Found 2 errors."), "got: {out}");
 	}
 
 	// -----------------------------------------------------------------

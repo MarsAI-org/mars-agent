@@ -1,30 +1,52 @@
 #!/usr/bin/env bun
 //
-// Render the Homebrew formula for `mars` from a published GitHub release and write
-// it to a tap checkout. The release publishes per-platform bare binaries
-// (mars-<platform>-<arch>); this reads their sha256 digests straight from the
-// release metadata so the formula never drifts from the shipped assets.
-//
-// Mars does not publish a Homebrew tap yet, so no CI job invokes this script.
-// It is kept ready for a future Mars-owned tap; never point it at an upstream
-// tap, which would publish a Mars formula into someone else's repository.
+// Render the Homebrew formula for `omp` from a build published on the build
+// service (build.stencil.so) and write it to a tap checkout. Each formula
+// target points at the build's immutable download URL
+// (`/d/omp/<build-id>/<file>`) with the sha256 the service recorded at upload,
+// so the formula never drifts from the shipped binaries. Fails when the
+// version is not published for every formula target.
 //
 // Usage:
-//   bun scripts/ci-update-brew-formula.ts <tag> --out <path/to/Formula/mars.rb>
-//   bun scripts/ci-update-brew-formula.ts v15.10.3        # prints to stdout
+//   bun scripts/ci-update-brew-formula.ts <tag> --out <path/to/Formula/omp.rb>
+//   bun scripts/ci-update-brew-formula.ts v18.8.9        # prints to stdout
+//
+// Environment:
+//   BUILD_URL   service origin (default https://build.stencil.so)
 
-import { $ } from "bun";
-
-const REPO = process.env.MARS_REPO ?? "MarsAI-org/mars-agent";
-const HOMEPAGE = "https://github.com/MarsAI-org/mars-agent";
+const PRODUCT = "omp";
+const SERVICE_URL = (process.env.BUILD_URL ?? "https://build.stencil.so").replace(/\/+$/, "");
+const HOMEPAGE = "https://omp.sh";
 const DESC = "Coding agent with the IDE wired in";
+/** GitHub release assets: the same bytes `release_github` publishes before the build service. */
+const RELEASE_DOWNLOAD_URL = "https://github.com/MarsAI-org/mars-agent/releases/download";
 
-interface ReleaseAsset {
-	name: string;
-	digest?: string;
+/** Build-service target of each formula stanza. */
+const FORMULA_TARGETS = {
+	macosArm: "macos-arm64",
+	macosIntel: "macos-x86_64",
+	linuxArm: "linux-arm64",
+	linuxIntel: "linux-x86_64",
+} as const;
+
+type FormulaTarget = keyof typeof FORMULA_TARGETS;
+
+/** A formula `url` stanza: where Homebrew downloads the binary and its sha256. */
+export interface FormulaFile {
+	url: string;
+	sha256: string;
 }
 
-function parseArgs(argv: readonly string[]): { tag: string; out: string | null } {
+/** The fields of a build-service version answer the formula needs. */
+interface VersionAnswer {
+	build: { id: string };
+	file: { name: string; sha256: string };
+}
+
+function parseArgs(argv: readonly string[]): {
+	tag: string;
+	out: string | null;
+} {
 	const rest = [...argv];
 	let out: string | null = null;
 	const outIdx = rest.indexOf("--out");
@@ -38,38 +60,45 @@ function parseArgs(argv: readonly string[]): { tag: string; out: string | null }
 	return { tag, out };
 }
 
-async function fetchAssets(tag: string): Promise<ReleaseAsset[]> {
-	const res = await $`gh release view ${tag} --repo ${REPO} --json assets`.quiet().nothrow();
-	if (res.exitCode !== 0) {
-		throw new Error(`gh release view ${tag} failed: ${res.stderr.toString().trim()}`);
+/** The formula file for `target` of `version`; throws when the service has not published it. */
+async function resolveFile(version: string, target: string): Promise<FormulaFile> {
+	const url = `${SERVICE_URL}/api/products/${PRODUCT}/versions/${encodeURIComponent(version)}/${target}`;
+	const response = await fetch(url);
+	if (!response.ok) {
+		throw new Error(
+			`${PRODUCT} ${version} is not published for ${target}: HTTP ${response.status} ${(await response.text()).trim()}`,
+		);
 	}
-	const parsed = JSON.parse(res.stdout.toString()) as { assets: ReleaseAsset[] };
-	return parsed.assets;
+	const answer = (await response.json()) as VersionAnswer;
+	if (!/^[0-9a-f]{64}$/.test(answer.file.sha256)) {
+		throw new Error(`${url} answered no sha256 for ${answer.file.name}`);
+	}
+	return {
+		url: `${SERVICE_URL}/d/${PRODUCT}/${encodeURIComponent(answer.build.id)}/${encodeURIComponent(answer.file.name)}`,
+		sha256: answer.file.sha256,
+	};
 }
 
-function sha256For(assets: readonly ReleaseAsset[], name: string): string {
-	const asset = assets.find(a => a.name === name);
-	if (!asset) throw new Error(`release is missing asset ${name}`);
-	if (!asset.digest?.startsWith("sha256:")) {
-		throw new Error(`asset ${name} has no sha256 digest (got ${asset.digest ?? "none"})`);
-	}
-	return asset.digest.slice("sha256:".length);
-}
-
-// `${...}` is JS interpolation; the literal `#{version}` / `#{bin}` below are
-// Ruby interpolations Homebrew resolves when it evaluates the formula.
-export function renderFormula(version: string, sums: Record<string, string>): string {
-	// Each `url` carries `using: :nounzip` because the release assets are bare
+// `${...}` is JS interpolation; the literal `#{bin}` below is a Ruby
+// interpolation Homebrew resolves when it evaluates the formula.
+function renderFormula(version: string, files: Record<FormulaTarget, FormulaFile>): string {
+	// Each `url` carries `using: :nounzip` because the build files are bare
 	// Mach-O/ELF executables, not archives. Without it Homebrew's default
 	// CurlDownloadStrategy routes through UnpackStrategy::Uncompressed#extract_nestedly,
-	// which nests the file outside the staging CWD; `Dir["mars-*"].first` then
-	// returns `nil` and `bin.install nil => "mars"` raises.
+	// which nests the file outside the staging CWD; `Dir["omp-*"].first` then
+	// returns `nil` and `bin.install nil => "omp"` raises.
 	//
 	// `with_env(HOME: buildpath)` redirects the CLI's `os.homedir()` lookup to
 	// the writable staging dir so `generate_completions_from_executable` does
-	// not touch the real `/Users/<user>/.mars` (denied by Homebrew's sandbox
+	// not touch the real `/Users/<user>/.omp` (denied by Homebrew's sandbox
 	// profile, which would otherwise fail the popen).
-	return `class Mars < Formula
+	//
+	// Each `mirror` points at the same file on the GitHub release. Homebrew
+	// tries it when the build-service download fails, e.g. when a proxy blocks
+	// the service's redirect to R2 storage; `sha256` still checks the bytes.
+	const mirror = (file: FormulaFile) =>
+		`${RELEASE_DOWNLOAD_URL}/v${version}/${file.url.slice(file.url.lastIndexOf("/") + 1)}`;
+	return `class Omp < Formula
   desc "${DESC}"
   homepage "${HOMEPAGE}"
   version "${version}"
@@ -77,40 +106,44 @@ export function renderFormula(version: string, sums: Record<string, string>): st
 
   on_macos do
     on_arm do
-      url "https://github.com/${REPO}/releases/download/v#{version}/mars-darwin-arm64",
+      url "${files.macosArm.url}",
           using: :nounzip
-      sha256 "${sums["mars-darwin-arm64"]}"
+      mirror "${mirror(files.macosArm)}"
+      sha256 "${files.macosArm.sha256}"
     end
     on_intel do
-      url "https://github.com/${REPO}/releases/download/v#{version}/mars-darwin-x64",
+      url "${files.macosIntel.url}",
           using: :nounzip
-      sha256 "${sums["mars-darwin-x64"]}"
+      mirror "${mirror(files.macosIntel)}"
+      sha256 "${files.macosIntel.sha256}"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/${REPO}/releases/download/v#{version}/mars-linux-arm64",
+      url "${files.linuxArm.url}",
           using: :nounzip
-      sha256 "${sums["mars-linux-arm64"]}"
+      mirror "${mirror(files.linuxArm)}"
+      sha256 "${files.linuxArm.sha256}"
     end
     on_intel do
-      url "https://github.com/${REPO}/releases/download/v#{version}/mars-linux-x64",
+      url "${files.linuxIntel.url}",
           using: :nounzip
-      sha256 "${sums["mars-linux-x64"]}"
+      mirror "${mirror(files.linuxIntel)}"
+      sha256 "${files.linuxIntel.sha256}"
     end
   end
 
   def install
-    bin.install Dir["mars-*"].first => "mars"
-    (bin/"mars").chmod 0555
+    bin.install Dir["omp-*"].first => "omp"
+    (bin/"omp").chmod 0555
     with_env(HOME: buildpath) do
-      generate_completions_from_executable(bin/"mars", "completions", shells: [:bash, :zsh, :fish])
+      generate_completions_from_executable(bin/"omp", "completions", shells: [:bash, :zsh, :fish])
     end
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/mars --version")
+    assert_match version.to_s, shell_output("#{bin}/omp --version")
   end
 end
 `;
@@ -119,13 +152,13 @@ end
 async function main(): Promise<void> {
 	const { tag, out } = parseArgs(process.argv.slice(2));
 	const version = tag.replace(/^v/, "");
-	const assets = await fetchAssets(tag);
 
-	const targets = ["mars-darwin-arm64", "mars-darwin-x64", "mars-linux-arm64", "mars-linux-x64"];
-	const sums: Record<string, string> = {};
-	for (const name of targets) sums[name] = sha256For(assets, name);
-
-	const formula = renderFormula(version, sums);
+	const entries = await Promise.all(
+		(Object.entries(FORMULA_TARGETS) as [FormulaTarget, string][]).map(
+			async ([key, target]) => [key, await resolveFile(version, target)] as const,
+		),
+	);
+	const formula = renderFormula(version, Object.fromEntries(entries) as Record<FormulaTarget, FormulaFile>);
 	if (out) {
 		await Bun.write(out, formula);
 		console.log(`wrote ${out} for ${tag}`);

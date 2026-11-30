@@ -44,7 +44,7 @@
    "name": "rejects a hashless head/tail insert — the tag is required on every section",
    "files": {"a.txt": "a\nb\n"},
    "args": {"input": "[a.txt]\nPUT <1:\n+head"},
-   "expect": {"error": "snapshot tag", "writes": 0}
+   "expect": {"error": "the header needs this file's current tag, #", "writes": 0}
   },
   {
    "name": "rejects a tagged edit whose target file does not exist (create with write instead)",
@@ -89,11 +89,11 @@
    "expect": {"files": {"seen.txt": "one\nTWO\nthree\n"}, "writes": 1}
   },
   {
-   "name": "redirects a bare filename to the full path of the file its tag names",
+   "name": "rejects a bare filename and names the file its tag was issued for",
    "files": {"nested/a.txt": "before\n"},
    "snapshots": [{"path": "nested/a.txt"}],
    "args": {"input": "[a.txt#{{tag:nested/a.txt}}]\nPUT 1.=1:\n+after"},
-   "expect": {"files": {"nested/a.txt": "after\n"}, "writes": 1, "textContains": ["matched its filename and snapshot tag"]}
+   "expect": {"error": "File not found: a.txt. Hash #", "files": {"nested/a.txt": "before\n"}, "writes": 0}
   },
   {
    "name": "preflights every section before writing multi-file edits",

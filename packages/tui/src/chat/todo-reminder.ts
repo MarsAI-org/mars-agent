@@ -10,12 +10,8 @@ import type { DescribeContext, NativeNode } from "../native/node";
 
 function formatTodoReminderLine(todo: TodoItem): string {
 	const content = replaceTabs(sanitizeText(todo.content));
-	const blocker = todo.blocker ? ` (${replaceTabs(sanitizeText(todo.blocker))})` : "";
 	if (todo.status === "in_progress") {
 		return `  ${theme.styledSymbol("status.running", "accent")} ${content}`;
-	}
-	if (todo.status === "blocked") {
-		return `  ${theme.styledSymbol("status.warning", "warning")} ${content}${blocker}`;
 	}
 	return `  ${theme.checkbox.unchecked} ${content}`;
 }
@@ -54,7 +50,7 @@ export class TodoReminderComponent extends Container {
 								"item",
 								{
 									label: [span(replaceTabs(sanitizeText(todo.content)), "em")],
-									tone: todo.status === "blocked" ? "warning" : "pending",
+									tone: "pending",
 								},
 								[],
 								`t${index}`,

@@ -6,7 +6,7 @@ use pi_edit::{
 	files::FileCache,
 	modes::sloppy::{
 		SloppyEngine,
-		apply::{ApplyContext, apply_sloppy, normalize_text},
+		apply::{Applied, ApplyContext, apply_sloppy, normalize_text},
 		parse::extract_inline_sloppy_regions,
 	},
 	path_policy::canonical_key,
@@ -112,7 +112,8 @@ async fn end_sentinels_close_put_bodies_but_stay_literal_in_find() {
 			 End\n*** Find\nfour\n*** Replace\nFOUR\n*** End\n",
 			"ONE\nTWO\nthree\n3.5\nFOUR\n",
 		),
-		// A Find body is matched as written, so a literal sentinel line can be removed.
+		// A Find body is matched as written, so a literal sentinel line can be
+		// removed.
 		("a\n*** End\nb\n", "*** Edit File: a.txt\n*** Find\na\n*** End\n*** Replace\na\n", "a\nb\n"),
 	] {
 		let workspace = Workspace::new(EditMode::Sloppy);
@@ -139,7 +140,7 @@ async fn after_requires_all_even_when_ambiguous_insertions_have_identical_outcom
 	assert!(writer.requests.lock().is_empty());
 	assert_eq!(workspace.read("a.txt").unwrap(), "item\nitem\n");
 
-	let input = copy_ready_payload(&error.to_string(), "*** Edit File: a.txt all");
+	let input = copy_ready_payload(&error.to_string(), "*** Edit File: a.txt\n*** Find all");
 	workspace
 		.apply_json(&json!({ "input": input }), &writer)
 		.await
@@ -250,7 +251,7 @@ async fn after_preview_matches_application_and_supports_inline_payloads() {
 }
 
 #[tokio::test]
-async fn after_and_put_use_original_anchors_and_fail_atomically_across_files() {
+async fn after_and_put_use_original_anchors_and_reject_a_missing_anchor_alone() {
 	let workspace = Workspace::new(EditMode::Sloppy);
 	workspace.write("a.txt", "anchor\nnext\n");
 	workspace.write("b.txt", "original\n");
@@ -261,19 +262,14 @@ async fn after_and_put_use_original_anchors_and_fail_atomically_across_files() {
 	let invalid =
 		format!("{input}*** Edit File: b.txt\n*** Find\nmissing\n*** Insert After\nadded\n");
 	let writer = DiskWriter::default();
-	workspace
+	let outcome = workspace
 		.apply_json(&json!({ "input": invalid }), &writer)
 		.await
-		.expect_err("a failing sibling prevents every write");
-	assert!(writer.requests.lock().is_empty());
-	assert_eq!(workspace.read("a.txt").unwrap(), "anchor\nnext\n");
-	assert_eq!(workspace.read("b.txt").unwrap(), "original\n");
-
-	workspace
-		.apply_json(&json!({ "input": input }), &writer)
-		.await
-		.expect("mixed actions apply to the original source");
+		.expect("a failing sibling file does not block the others");
+	assert!(outcome.text.contains("Operation 1 did not match b.txt"), "{}", outcome.text);
+	assert_eq!(writer.requests.lock().len(), 1);
 	assert_eq!(workspace.read("a.txt").unwrap(), "anchor\nadded\nchanged\n");
+	assert_eq!(workspace.read("b.txt").unwrap(), "original\n");
 }
 
 #[tokio::test]
@@ -312,7 +308,7 @@ async fn no_op_recovery_respects_utf8_boundaries_in_source_and_replacement() {
 			.apply_raw(&input, &writer)
 			.await
 			.expect_err("an unchanged edit reports a no-op instead of panicking");
-		assert!(matches!(error, EditError::Match(_)));
+		assert_eq!(error.kind(), "no_change", "{error}");
 		assert!(writer.requests.lock().is_empty());
 		assert_eq!(workspace.read("a.txt").unwrap(), before);
 	}
@@ -334,6 +330,26 @@ async fn overlapping_desired_matches_are_rejected_without_collapsing_source() {
 	assert_eq!(workspace.read("a.txt").unwrap(), before);
 }
 
+#[tokio::test]
+async fn a_staged_insertion_is_not_dropped_by_a_later_replace_on_the_same_find() {
+	let workspace = Workspace::new(EditMode::Sloppy);
+	let before = "old\nkeep\n";
+	workspace.write("a.txt", before);
+	let writer = DiskWriter::default();
+	let error = workspace
+		.apply_raw(
+			"*** Edit File: a.txt\n*** Find\nold\n*** Insert Before\nstaged\n*** Replace\nnew\n",
+			&writer,
+		)
+		.await
+		.expect_err("two operators on one *** Find cannot both apply");
+	assert!(matches!(error, EditError::Parse { .. }));
+	assert!(error.to_string().contains("*** Insert Before"), "{error}");
+	assert!(error.to_string().contains("*** Replace"), "{error}");
+	assert!(writer.requests.lock().is_empty());
+	assert_eq!(workspace.read("a.txt").unwrap(), before);
+}
+
 #[test]
 fn correctly_maps_source_spans_across_multi_byte_astral_characters_emoji() {
 	let source = "😀 const oldValue = 1;";
@@ -349,26 +365,30 @@ fn correctly_maps_source_spans_across_multi_byte_astral_characters_emoji() {
 fn escalates_the_third_identical_no_op_with_stop_guidance() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	let path = dir.path().join("noop.ts");
-	std::fs::write(&path, "const value = current;\n").expect("fixture");
+	let content = "const a = current;\nconst b = current;\n";
+	std::fs::write(&path, content).expect("fixture");
 	let canonical = canonical_key(&path);
 	let store = EditStore::new();
-	let input = "«\nconst value = current;\n»\nconst value = current;";
+	// Two no-op operations per payload still count as one repeat per attempt.
+	let input =
+		"«\nconst a = current;\n»\nconst a = current;\n«\nconst b = current;\n»\nconst b = current;";
 	for attempt in 1..=3 {
 		let mut notes = Vec::new();
-		let error = apply_sloppy("const value = current;\n", input, ApplyContext {
+		let applied = apply_sloppy(content, input, ApplyContext {
 			path:      "noop.ts",
 			notes:     &mut notes,
 			store:     &store,
 			canonical: &canonical,
 			streaming: false,
 		})
-		.expect_err("no-op must fail");
+		.expect("payload parses");
+		let Applied::Unchanged(error) = applied else {
+			panic!("no-op must change nothing: {applied:?}");
+		};
 		if attempt < 3 {
-			assert!(
-				error
-					.to_string()
-					.contains("Operation 1 makes no change to noop.ts.")
-			);
+			let message = error.to_string();
+			assert!(message.contains("Operation 1 makes no change to noop.ts."), "{message}");
+			assert!(message.contains("Operation 2 makes no change to noop.ts."), "{message}");
 		} else {
 			assert!(
 				error
@@ -449,15 +469,13 @@ async fn streaming_preview_keeps_finished_ops_while_the_next_find_streams() {
 }
 
 #[tokio::test]
-async fn streaming_preview_recovers_a_bare_find_in_a_closed_section() {
+async fn closed_find_only_section_previews_an_error_instead_of_a_rewrite() {
 	let workspace = Workspace::new(EditMode::Sloppy);
 	workspace.write("a.txt", "alpha one two three\n");
 	workspace.write("b.txt", "beta\n");
 	let mut files = FileCache::new(workspace.config.policy.clone());
 	let engine = SloppyEngine { allow_fuzzy: true, fuzzy_threshold: 0.95 };
-	// The `b.txt` header closes the a.txt section, so its bare Find is final
-	// and recovers exactly as it will on apply; only the last section may
-	// still be streaming.
+	// Starting b.txt closes the incomplete operation in a.txt.
 	let args = ArgSnapshot {
 		input: Some(
 			"*** Edit File: a.txt\n*** Find\nalpha one two threX\n*** Edit File: b.txt\n*** \
@@ -468,16 +486,9 @@ async fn streaming_preview_recovers_a_bare_find_in_a_closed_section() {
 	};
 	let streaming = engine.preview(&args, true, &mut files, &workspace.store);
 	let finished = engine.preview(&args, false, &mut files, &workspace.store);
-	let a_txt = |preview: &[pi_edit::PreviewFile]| {
-		preview
-			.iter()
-			.find(|file| file.display == "a.txt")
-			.cloned()
-			.expect("a.txt previews")
-	};
-	let streamed = a_txt(&streaming);
-	assert_eq!(streamed.error, None, "{streamed:?}");
-	assert_eq!(streamed.diff, a_txt(&finished).diff);
+	assert_eq!(streaming, finished);
+	assert!(finished.iter().all(|file| file.diff.is_none()));
+	assert!(finished.iter().any(|file| file.error.is_some()));
 }
 
 #[test]

@@ -183,7 +183,10 @@ export function createPostMessageTool(
 	};
 }
 
-export function createReadBoardTool(runtime: SwarmSessionRuntime): AgentTool<typeof readBoardSchema> {
+export function createReadBoardTool(
+	runtime: SwarmSessionRuntime,
+	callerName = "coordinator",
+): AgentTool<typeof readBoardSchema> {
 	return {
 		name: "read_board",
 		label: "Read Board",
@@ -199,6 +202,10 @@ export function createReadBoardTool(runtime: SwarmSessionRuntime): AgentTool<typ
 				limit: params.limit,
 				seqs: params.seqs,
 			});
+			if (callerName !== "coordinator" && result.messages.length > 0) {
+				const lastSeq = result.messages[result.messages.length - 1]!.seq;
+				runtime.markMemberSeenSeq(callerName, lastSeq);
+			}
 			return jsonResult({
 				messages: result.messages,
 				head: result.head,
@@ -231,6 +238,10 @@ export function createSwarmWaitTool(
 					mentionsOnly: params.mentions_only ?? true,
 					signal,
 				});
+				if (callerName !== "coordinator" && result.messages.length > 0) {
+					const lastSeq = result.messages[result.messages.length - 1]!.seq;
+					runtime.markMemberSeenSeq(callerName, lastSeq);
+				}
 				return jsonResult({
 					messages: result.messages,
 					head: result.head,
@@ -260,7 +271,7 @@ export function createSwarmCoordinatorTools(runtime: SwarmSessionRuntime): Agent
 export function createSwarmWorkerTools(runtime: SwarmSessionRuntime, workerName: string): AgentTool[] {
 	return [
 		createPostMessageTool(runtime, workerName),
-		createReadBoardTool(runtime),
+		createReadBoardTool(runtime, workerName),
 		createSwarmWaitTool(runtime, workerName),
 	];
 }

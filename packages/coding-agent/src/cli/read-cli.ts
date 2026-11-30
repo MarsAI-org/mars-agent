@@ -1,7 +1,7 @@
 /**
  * Read CLI command handler.
  *
- * Handles `mars read` — invokes the `read` agent tool against a path/URL and
+ * Handles `omp read` — invokes the `read` agent tool against a path/URL and
  * prints the resulting content blocks exactly as the model would receive them
  * (including truncation/limit notices appended by the meta-notice wrapper).
  */
@@ -10,11 +10,9 @@ import chalk from "@marsai-org/utils/chalk";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { initializeWithSettings } from "../discovery";
-import { releaseIdaDatabases } from "../ida";
+import { cfgDisasmBackend, installStatus, releaseDatabases, resolveWorkerRuntime } from "../disasm";
 import { loadSkills } from "../extensibility/skills";
-import { extractUriScheme } from "../internal-urls/parse";
-import { InternalUrlRouter } from "../internal-urls/router";
-import { closeDaemonClients } from "../launch/client";
+import { closeDaemonClient } from "../daemon/client";
 import { discoverAndLoadMCPTools } from "../mcp/loader";
 import { MCPManager } from "../mcp/manager";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
@@ -34,17 +32,10 @@ export interface ReadCommandArgs {
 }
 
 /**
- * Session state `mars read <path>` must load before resolving: the caller's
- * skills for skill:// and MCP servers for MCP resources — `mcp://` or any
- * scheme with no registered handler that the router's MCP fallback accepts.
- * Filesystem paths, web URLs, and other registered schemes need neither.
+ * `read` may split the input into list entries (`;`, `,`, whitespace) and read each one, so the
+ * caller's skills load whenever any entry could be a skill:// URL. Loading them is local and cheap.
  */
-function readPrerequisites(input: string): { skills: boolean; mcp: boolean } {
-	const router = InternalUrlRouter.instance();
-	const scheme = extractUriScheme(input);
-	if (!scheme || !router.canResolve(input)) return { skills: false, mcp: false };
-	return { skills: scheme === "skill", mcp: scheme === "mcp" || router.getHandler(scheme) === undefined };
-}
+const SKILL_URL_RE = /skill:\/\//i;
 
 export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 	if (!cmd.path) {
@@ -70,8 +61,7 @@ export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 	let failed = false;
 
 	try {
-		const needs = readPrerequisites(cmd.path);
-		if (needs.skills) {
+		if (SKILL_URL_RE.test(cmd.path)) {
 			const discovered = await loadSkills({
 				...cfgSkills.get(settings),
 				cwd,
@@ -86,20 +76,21 @@ export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 			session.skills = discovered.skills;
 		}
 
-		if (needs.mcp) {
-			authStorage = await discoverAuthStorage(undefined, { settings });
+		// MCP servers start only when a read reaches an MCP resource — `mcp://`, a scheme with no
+		// registered handler, or a skill:// URL no loaded skill owns — in any list entry.
+		MCPManager.setDeferredInstance(async () => {
+			authStorage ??= await discoverAuthStorage(undefined, { settings });
 			const result = await discoverAndLoadMCPTools(cwd, {
 				enableProjectConfig: cfgMcpEnableProjectConfig.get(settings),
 				filterExa: true,
-				// `mars read` has no Eval prelude, so browser MCP remains available.
+				// `omp read` has no Eval prelude, so browser MCP remains available.
 				filterBrowser: false,
-				cacheStorage: settings.getStorage(),
 				authStorage,
 			});
 			mcpManager = result.manager;
 			session.mcpManager = mcpManager;
-			MCPManager.setInstance(mcpManager);
-		}
+			return mcpManager;
+		});
 
 		// `read <image>?q=<question>` delegates to a vision model, and X URLs read
 		// through Grok's X tools; both need a model registry to resolve models and
@@ -118,7 +109,7 @@ export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 		}
 
 		const tool = wrapToolWithMetaNotice(new ReadTool(session));
-		const result = await tool.execute("mars-read", { path: cmd.path });
+		const result = await tool.execute("omp-read", { path: cmd.path });
 
 		for (const block of result.content) {
 			if (block.type === "text") {
@@ -134,15 +125,25 @@ export async function runReadCommand(cmd: ReadCommandArgs): Promise<void> {
 	} catch (err) {
 		process.stderr.write(`${chalk.red(renderError(err))}\n`);
 		failed = true;
+		const backend = cfgDisasmBackend.get(settings);
+		if (backend !== undefined && installStatus(backend) !== undefined) {
+			// The caller's deadline must not terminate a shared download or release its install lock mid-build.
+			try {
+				await resolveWorkerRuntime(session, backend);
+			} catch (error) {
+				process.stderr.write(`${chalk.red(renderError(error))}\n`);
+			}
+		}
 	} finally {
+		MCPManager.setDeferredInstance(undefined);
 		if (mcpManager) {
 			await mcpManager.disconnectAll();
 			if (MCPManager.instance() === mcpManager) MCPManager.setInstance(undefined);
 		}
 		authStorage?.close();
-		// Saves unsaved IDA changes and drops the host sockets that would keep the event loop alive.
-		await releaseIdaDatabases();
-		await closeDaemonClients();
+		// Save backend changes and drop host sockets that would keep the event loop alive.
+		await releaseDatabases();
+		await closeDaemonClient();
 	}
 
 	if (failed) process.exit(1);

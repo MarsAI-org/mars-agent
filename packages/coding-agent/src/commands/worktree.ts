@@ -1,5 +1,5 @@
 /**
- * List and clean up agent-managed git worktrees under `~/.mars/wt`.
+ * List and clean up agent-managed Git and ovnfs worktrees.
  */
 
 import { getProjectDir } from "@marsai-org/utils";
@@ -13,7 +13,7 @@ export default class Worktree extends Command {
 	static aliases = ["wt"];
 
 	static args = {
-		// A positional action keeps `mars worktree` (the no-arg form) useful.
+		// A positional action keeps `omp worktree` (the no-arg form) useful.
 		action: Args.string({
 			description: "list (default), clear, or add",
 			required: false,
@@ -56,7 +56,7 @@ export default class Worktree extends Command {
 			default: false,
 		}),
 		all: Flags.boolean({
-			description: "Clear every entry, including live PR-checkout worktrees (clear)",
+			description: "Clear managed Git and ovnfs worktrees, including live entries (clear)",
 			default: false,
 		}),
 		"dry-run": Flags.boolean({
@@ -68,20 +68,20 @@ export default class Worktree extends Command {
 	};
 
 	static examples = [
-		"mars worktree",
-		"mars worktree list --json",
-		"mars worktree add ../feature",
-		"mars worktree add -b feature ../feature origin/main",
-		"mars worktree add --detach ../review HEAD~2",
-		"mars worktree clear",
-		"mars worktree clear --dry-run",
-		"mars worktree clear --all",
+		"omp worktree",
+		"omp worktree list --json",
+		"omp worktree add ../feature",
+		"omp worktree add -b feature ../feature origin/main",
+		"omp worktree add --detach ../review HEAD~2",
+		"omp worktree clear",
+		"omp worktree clear --dry-run",
+		"omp worktree clear --all",
 	];
 
 	async run(): Promise<void> {
 		const { args, flags } = await this.parse(Worktree);
 		// Load settings so the `worktree.base` override is applied before we scan
-		// — otherwise this command would inspect ~/.mars/wt while the agent created
+		// — otherwise this command would inspect ~/.omp/wt while the agent created
 		// its worktrees under the configured base.
 		if (args.action === "add") {
 			if (!args.path) {

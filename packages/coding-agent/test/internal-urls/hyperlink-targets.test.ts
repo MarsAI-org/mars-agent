@@ -6,6 +6,7 @@ import * as url from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { resetSettingsForTest, Settings, settings } from "@marsai-org/coding-agent/config/settings";
 import { LocalProtocolHandler } from "@marsai-org/coding-agent/internal-urls/local-protocol";
+import { getDocsDiskRoot } from "@marsai-org/coding-agent/internal-urls/docs-index";
 import { resolveMarkdownLinkHrefs } from "@marsai-org/coding-agent/internal-urls/hyperlink-targets";
 import { InternalUrlRouter } from "@marsai-org/coding-agent/internal-urls/router";
 import { AgentRegistry } from "@marsai-org/coding-agent/registry/agent-registry";
@@ -143,9 +144,9 @@ describe("resource links in chat markdown", () => {
 		await fs.rm(tempDir, { recursive: true, force: true });
 	});
 
-	it("expands labeled, reference, and table links to real local and artifact files", async () => {
+	it("expands labeled, reference, and table links to real local and spill files", async () => {
 		const localFile = path.join(tempDir, "local", "reviewed findings#.json");
-		const artifactFile = path.join(tempDir, "42.txt");
+		const artifactFile = path.join(tempDir, "local", "42.log");
 		await Bun.write(localFile, '{"reviewed":true}');
 		await Bun.write(artifactFile, "artifact output");
 		const href = "local://reviewed%20findings%23.json";
@@ -156,13 +157,13 @@ describe("resource links in chat markdown", () => {
 			"| --- |",
 			"| [Artifact][output] |",
 			"",
-			"[output]: artifact://42",
+			"[output]: local://42.log",
 		].join("\n");
 		const targets = await resolveMarkdownLinkHrefs(terminalCaps.getMarkdownLinkUrls(text), {
 			localProtocolOptions: { getArtifactsDir: () => tempDir },
 		});
 		const localUri = url.pathToFileURL(await fs.realpath(localFile)).href;
-		const artifactUri = url.pathToFileURL(artifactFile).href;
+		const artifactUri = url.pathToFileURL(await fs.realpath(artifactFile)).href;
 		const markdown = new terminalCaps.Markdown(text, 0, 0, {
 			...getMarkdownTheme(),
 			resolveLink: href => targets.get(href),
@@ -172,7 +173,7 @@ describe("resource links in chat markdown", () => {
 		expect(output).toContain(`\x1b]8;;${artifactUri}\x07`);
 		const visible = stripVTControlCharacters(output);
 		expect(visible).toContain(`Reviewed findings (${href})`);
-		expect(visible).toContain("Artifact (artifact://42)");
+		expect(visible).toContain("Artifact (local://42.log)");
 		expect(visible).not.toContain("file://");
 	});
 
@@ -198,6 +199,31 @@ describe("resource links in chat markdown", () => {
 		expect(visible).toContain(`Source (${relative})`);
 		expect(visible).toContain(`Absolute (${absolute})`);
 		expect(visible).not.toContain("file://");
+	});
+
+	it("links omp:// docs to the file the active corpus was read from", async () => {
+		// `omp://` docs are embedded in the shipped build, so a link only exists
+		// where the corpus is read from the repo `docs/` tree. Clicking that link
+		// must still show the URL the agent wrote, not the internal path.
+		const docPath = "tools/read.md";
+		const href = `omp://${docPath}`;
+		const root = getDocsDiskRoot();
+		const onDisk = root === null ? undefined : path.join(root, docPath);
+		const text = `[read docs](${href}) and [missing docs](omp://no-such-doc.md)`;
+		const targets = await resolveMarkdownLinkHrefs(terminalCaps.getMarkdownLinkUrls(text));
+		const output = new terminalCaps.Markdown(text, 0, 0, {
+			...getMarkdownTheme(),
+			resolveLink: link => targets.get(link),
+		})
+			.render(300)
+			.join("\n");
+		expect([...targets]).toEqual(onDisk === undefined ? [] : [[href, url.pathToFileURL(onDisk).href]]);
+		if (onDisk !== undefined) expect(output).toContain(`\x1b]8;;${url.pathToFileURL(onDisk).href}\x07`);
+		// The unknown doc keeps its plain URL instead of gaining a file link.
+		expect(output).toContain(`\x1b]8;;omp://no-such-doc.md\x07`);
+		const visible = stripVTControlCharacters(output);
+		expect(visible).toContain(`read docs (${href})`);
+		if (onDisk !== undefined) expect(visible).not.toContain(onDisk);
 	});
 
 	it("stops linking a file once it is deleted", async () => {

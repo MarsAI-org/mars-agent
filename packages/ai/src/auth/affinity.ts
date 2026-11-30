@@ -113,6 +113,12 @@ export class SessionAffinity implements SessionsApi {
 		return credential !== undefined && this.allows(provider, sessionId, credential);
 	}
 
+	permits(provider: string, sessionId: string, credentialId: number): boolean {
+		if (!this.isRestricted(provider, sessionId)) return true;
+		const entry = this.#pool.entries(provider).find(candidate => candidate.id === credentialId);
+		return entry !== undefined && this.allows(provider, sessionId, entry.credential);
+	}
+
 	/** Bounded per-provider session map, created on first use. */
 	static #sessionsFor<V>(maps: Map<string, LRUCache<string, V>>, provider: string): LRUCache<string, V> {
 		let sessions = maps.get(provider);
@@ -214,6 +220,26 @@ export class SessionAffinity implements SessionsApi {
 		if (!sessionId) return undefined;
 		const credential = this.#lookup(provider, sessionId);
 		return credential && this.#permits(provider, sessionId, credential.index) ? credential : undefined;
+	}
+
+	/**
+	 * `SessionsApi.sticky`: read-only display/attribution view of {@link get} —
+	 * the stored credential row that most recently served the session,
+	 * including API-key rows (which have no OAuth identity to attribute by).
+	 *
+	 * Returns `undefined` when an override would be served instead of stored
+	 * rows: `KeyCascade` resolves runtime (`--api-key`) and config keys ahead
+	 * of the pool, and an env key can take over once stored rows go unusable —
+	 * its branch only forgets the in-memory pin, so a persisted row survives
+	 * and must not be reported as the session's auth source.
+	 */
+	sticky(provider: string, sessionId: string | undefined): SessionCredential | undefined {
+		const pin = this.get(provider, sessionId);
+		if (!pin) return undefined;
+		const restricted = this.isRestricted(provider, sessionId);
+		if (this.#overrides.suppressesOAuth(provider, restricted)) return undefined;
+		if (!restricted && getEnvApiKey(provider)) return undefined;
+		return pin;
 	}
 
 	#lookup(provider: string, sessionId: string): SessionCredential | undefined {

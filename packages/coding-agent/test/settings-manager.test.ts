@@ -17,7 +17,9 @@ import { bindEffects } from "@marsai-org/coding-agent/config/registry";
 
 import * as discovery from "@marsai-org/coding-agent/discovery";
 import { editVariantForModel } from "@marsai-org/coding-agent/utils/edit-mode";
-import MODEL_PRIO from "../src/priority.json" with { type: "json" };
+import { roleDefaultModels } from "@marsai-org/catalog/compat/behavior";
+import { getBundledModels } from "@marsai-org/catalog/models";
+import { resolveRoleChain } from "@marsai-org/coding-agent/config/model-resolver";
 import { AgentStorage } from "@marsai-org/coding-agent/session/agent-storage";
 import { getAgentDbPath, getProjectAgentDir, logger, TempDir } from "@marsai-org/utils";
 import * as fileLock from "@marsai-org/utils/file-lock";
@@ -40,15 +42,12 @@ import {
 	cfgFeaturesUnexpectedStopDetection,
 	cfgRetryFallbackChains,
 	cfgProviderAppendOnlyContext,
-	cfgCodeModeInputs,
 	cfgDefaultThinkingLevel,
 	cfgInlineToolDescriptors,
-	cfgProvidersOpenaiCodexCodeMode,
-	cfgProvidersOpenaiCodexCodeModeDirectTools,
 	cfgRetryModelFallback,
 } from "@marsai-org/coding-agent/session/settings";
 import {
-	cfgToolsXdev,
+	cfgToolsCommands,
 	cfgTodoReminders,
 	cfgTodoRemindersMax,
 	cfgDevAutoqa,
@@ -72,6 +71,7 @@ import {
 } from "@marsai-org/coding-agent/task/settings";
 import { cfgMnemopiDbPath, cfgMnemopiScoping } from "@marsai-org/coding-agent/mnemopi/settings";
 import { cfgMemoryBackend } from "@marsai-org/coding-agent/memory-backend/settings";
+import { cfgSpeechVoice, cfgTtsLocalVoice } from "@marsai-org/coding-agent/tts/settings";
 import { cfgHindsightBankId, cfgHindsightScoping } from "@marsai-org/coding-agent/hindsight/settings";
 import { cfgEditMode } from "@marsai-org/coding-agent/edit/settings";
 import { cfgExaEnabled } from "@marsai-org/coding-agent/web/settings";
@@ -81,7 +81,6 @@ import {
 } from "@marsai-org/coding-agent/session/context-settings";
 import { cfgModelRoles, cfgDisabledProviders, cfgEnabledModels } from "@marsai-org/coding-agent/config/model-settings";
 import { cfgShellPath } from "@marsai-org/coding-agent/exec/settings";
-import { cfgEvalJs } from "@marsai-org/coding-agent/eval/settings";
 
 /** Lets microtask-coalesced setting listeners run. */
 const tick = () => Promise.resolve();
@@ -392,7 +391,7 @@ describe("Settings", () => {
 
 		it("backs up a corrupted project config and retains the pending project role for retry", async () => {
 			await writeSettings({});
-			const projectConfigPath = path.join(projectDir, ".mars", "config.yml");
+			const projectConfigPath = path.join(projectDir, ".omp", "config.yml");
 			await Bun.write(
 				projectConfigPath,
 				YAML.stringify({ modelRoles: { default: "keep/default" }, custom: { keep: true } }, null, 2),
@@ -1075,7 +1074,7 @@ describe("Settings", () => {
 
 		it("leaves an unreadable project config untouched and retains its pending role", async () => {
 			await writeSettings({});
-			const projectConfigPath = path.join(projectDir, ".mars", "config.yml");
+			const projectConfigPath = path.join(projectDir, ".omp", "config.yml");
 			const original = YAML.stringify({ modelRoles: { default: "keep/default" }, custom: { keep: true } }, null, 2);
 			await Bun.write(projectConfigPath, original);
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
@@ -1101,7 +1100,7 @@ describe("Settings", () => {
 			const malformed = 'modelRoles:\n  default: "unterminated\n';
 			await Promise.all([
 				Bun.write(getConfigPath(), malformed),
-				Bun.write(path.join(projectDir, ".mars", "config.yml"), malformed),
+				Bun.write(path.join(projectDir, ".omp", "config.yml"), malformed),
 			]);
 			const unhandled: unknown[] = [];
 			const onUnhandled = (reason: unknown): void => {
@@ -1113,7 +1112,7 @@ describe("Settings", () => {
 				expect(unhandled).toEqual([]);
 				expect(fs.readdirSync(agentDir).some(name => name.startsWith("config.yml.broken-"))).toBe(true);
 				expect(
-					fs.readdirSync(path.join(projectDir, ".mars")).some(name => name.startsWith("config.yml.broken-")),
+					fs.readdirSync(path.join(projectDir, ".omp")).some(name => name.startsWith("config.yml.broken-")),
 				).toBe(true);
 			} finally {
 				process.removeListener("unhandledRejection", onUnhandled);
@@ -1123,7 +1122,7 @@ describe("Settings", () => {
 
 	describe("live persisted reload", () => {
 		it("rejects malformed live configs without moving them aside or replacing effective settings", async () => {
-			const projectConfigPath = path.join(projectDir, ".mars", "config.yml");
+			const projectConfigPath = path.join(projectDir, ".omp", "config.yml");
 			await writeSettings({
 				setupVersion: 1,
 				modelRoles: { global_role: "openai/global" },
@@ -1282,78 +1281,6 @@ describe("Settings", () => {
 				expect(signalCount).toBe(1);
 				expect(settings.getModelRole("default")).toBe("openai/updated");
 				expect(settings.getModelRole("runtime")).toBe("openai/runtime");
-			} finally {
-				unsubscribe();
-			}
-		});
-
-		it("signals Code Mode partition inputs picked up from disk", async () => {
-			await writeSettings({ providers: { "openai-codex": { codeMode: "off" } }, eval: { js: true } });
-			const settings = await Settings.init({ cwd: projectDir, agentDir });
-			let signalCount = 0;
-			const unsubscribe = cfgCodeModeInputs.listen(settings, () => {
-				signalCount++;
-			});
-
-			try {
-				await settings.reloadFromDisk();
-				await tick();
-				expect(signalCount).toBe(0);
-
-				await writeSettings({ providers: { "openai-codex": { codeMode: "on" } }, eval: { js: true } });
-				await settings.reloadFromDisk();
-				await tick();
-
-				expect(cfgProvidersOpenaiCodexCodeMode.get(settings)).toBe("on");
-				expect(signalCount).toBe(1);
-
-				// A single reload that changes several partition inputs signals once.
-				await writeSettings({
-					providers: { "openai-codex": { codeMode: "on", codeModeDirectTools: ["bash"] } },
-					eval: { js: false },
-				});
-				await settings.reloadFromDisk();
-				await tick();
-
-				expect(cfgEvalJs.get(settings)).toBe(false);
-				expect(cfgProvidersOpenaiCodexCodeModeDirectTools.get(settings)).toEqual(["bash"]);
-				expect(signalCount).toBe(2);
-
-				// `edit.mode` renames the direct edit tool on the wire.
-				await writeSettings({
-					providers: { "openai-codex": { codeMode: "on", codeModeDirectTools: ["bash"] } },
-					eval: { js: false },
-					edit: { mode: "apply_patch" },
-				});
-				await settings.reloadFromDisk();
-				await tick();
-
-				expect(cfgEditMode.get(settings)).toBe("apply_patch");
-				expect(signalCount).toBe(3);
-			} finally {
-				unsubscribe();
-			}
-		});
-
-		it("signals Code Mode partition inputs supplied by the destination project", async () => {
-			await writeSettings({ providers: { "openai-codex": { codeMode: "off" } } });
-			const settings = await Settings.init({ cwd: projectDir, agentDir });
-			const otherProject = tempDir.join("code-mode-project");
-			await Bun.write(
-				path.join(getProjectAgentDir(otherProject), "config.yml"),
-				YAML.stringify({ providers: { "openai-codex": { codeMode: "on" } } }, null, 2),
-			);
-			let signalCount = 0;
-			const unsubscribe = cfgCodeModeInputs.listen(settings, () => {
-				signalCount++;
-			});
-
-			try {
-				await settings.reloadForCwd(otherProject);
-				await tick();
-
-				expect(cfgProvidersOpenaiCodexCodeMode.get(settings)).toBe("on");
-				expect(signalCount).toBe(1);
 			} finally {
 				unsubscribe();
 			}
@@ -1718,7 +1645,7 @@ describe("Settings", () => {
 			// Process loads its #global snapshot.
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
-			// External edit (another mars instance / manual edit): changes advisor,
+			// External edit (another omp instance / manual edit): changes advisor,
 			// adds vision. This process's #global is now stale.
 			await writeSettings({
 				modelRoles: {
@@ -1893,13 +1820,13 @@ describe("Settings", () => {
 			expectedChains: Record<string, string[]>,
 		];
 
+		const MODEL_PRIO = roleDefaultModels();
 		const webExaCandidates = ["web/exa", ...MODEL_PRIO.web.filter(selector => selector !== "web/exa")];
 		const webOrderedHead = [
-			"google-gemini-cli/gemini-2.5-flash",
 			"google-antigravity/gemini-2.5-flash",
 			"google/gemini-2.5-flash",
 			"anthropic/claude-haiku-4-5",
-			"openai-codex/gpt-5.6-luna",
+			"openai-codex/gpt-6-luna",
 			"xai/grok-4.5",
 			"web/exa",
 			"web/tavily",
@@ -1949,7 +1876,7 @@ describe("Settings", () => {
 				{ image: imageOrderedCandidates[0] },
 				{ image: imageOrderedCandidates.slice(1) },
 			],
-			["local speech provider", "providers.tts", "local", { speech: "local/kokoro" }, { speech: [] }],
+			["local speech provider", "providers.tts", "local", { speech: "local/phonon-31m" }, { speech: [] }],
 			["xAI speech provider", "providers.tts", "xai", { speech: "xai/grok-tts" }, { speech: [] }],
 			[
 				"DeepInfra speech provider",
@@ -1969,19 +1896,19 @@ describe("Settings", () => {
 				"auto-thinking model",
 				"providers.autoThinkingModel",
 				"qwen3-1.7b",
-				{ judge: "typesafe/jev-latest" },
+				{ judge: "typesafe/jev-1.14.0" },
 				{ judge: ["local/qwen3-1.7b", "@tiny", "@smol", "@default"] },
 			],
 			[
 				"unexpected-stop model",
 				"providers.unexpectedStopModel",
 				"gemma-3-1b",
-				{ judge: "typesafe/jev-latest" },
+				{ judge: "typesafe/jev-1.14.0" },
 				{ judge: ["local/gemma-3-1b", "@tiny", "@smol", "@default"] },
 			],
 			["tiny model", "providers.tinyModel", "lfm2.5-230m", { tiny: "local/lfm2.5-230m" }, {}],
 			["memory model", "providers.memoryModel", "lfm2-1.2b", { memory: "local/lfm2-1.2b" }, {}],
-			["local speech model", "tts.localModel", "kokoro", {}, {}],
+			["local speech model", "tts.localModel", "phonon-31m", {}, {}],
 			["fast dictation model", "stt.modelName", "fast", { dictation: "local/whisper-base" }, {}],
 			["balanced dictation model", "stt.modelName", "balanced", { dictation: "local/whisper-small" }, {}],
 			["turbo dictation model", "stt.modelName", "turbo", { dictation: "local/whisper-large-v3-turbo" }, {}],
@@ -2025,6 +1952,46 @@ describe("Settings", () => {
 			},
 		);
 
+		it("repairs the old generated web fallback pair without changing unrelated chains", async () => {
+			await writeSettings({
+				modelRoles: { web: "web/parallel" },
+				retry: {
+					fallbackChains: {
+						web: [
+							"web/searxng",
+							"openai-codex/gpt-6-luna",
+							"openai-codex/gpt-5.6",
+							"openai-codex/gpt-5.5",
+							"xai/grok-4.5",
+						],
+						slow: ["openai-codex/gpt-5.5"],
+					},
+				},
+			});
+
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+
+			expect(cfgRetryFallbackChains.get(settings)).toEqual({
+				web: ["web/searxng", "openai-codex/gpt-6-luna", "openai-codex/gpt-5.6-sol", "xai/grok-4.5"],
+				slow: ["openai-codex/gpt-5.5"],
+			});
+			const codex = getBundledModels("openai-codex").filter(model => model.webSearch);
+			expect(resolveRoleChain("web", settings, codex).map(candidate => candidate.model.id)).toEqual([
+				"gpt-6-luna",
+				"gpt-5.6-sol",
+			]);
+		});
+
+		it("preserves independently configured Codex web selectors", async () => {
+			await writeSettings({
+				retry: { fallbackChains: { web: ["openai-codex/gpt-5.5", "openai-codex/gpt-5.6"] } },
+			});
+
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+
+			expect(cfgRetryFallbackChains.get(settings).web).toEqual(["openai-codex/gpt-5.5", "openai-codex/gpt-5.6"]);
+		});
+
 		it("keeps a legacy Gemini wire tier ahead of non-Gemini fallbacks", async () => {
 			await writeSettings({
 				providers: {
@@ -2035,8 +2002,7 @@ describe("Settings", () => {
 
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
-			expect([settings.getModelRole("web"), ...cfgRetryFallbackChains.get(settings).web.slice(0, 2)]).toEqual([
-				"google-gemini-cli/gemini-3.8-flash-high",
+			expect([settings.getModelRole("web"), ...cfgRetryFallbackChains.get(settings).web.slice(0, 1)]).toEqual([
 				"google-antigravity/gemini-3.8-flash-high",
 				"google/gemini-3.8-flash-high",
 			]);
@@ -2346,6 +2312,20 @@ describe("Settings", () => {
 			expect(cfgMnemopiScoping.get(settings)).toBe("global");
 		});
 
+		it("migrates legacy Kokoro voices and speech role to Phonon", async () => {
+			await writeSettings({
+				tts: { localVoice: "bm_george" },
+				speech: { voice: "af_bella" },
+				modelRoles: { speech: "local/kokoro" },
+			});
+
+			const settings = await Settings.init({ cwd: projectDir, agentDir });
+
+			expect(cfgTtsLocalVoice.get(settings)).toBe("edwin");
+			expect(cfgSpeechVoice.get(settings)).toBe("harper");
+			expect(settings.getModelRole("speech")).toBe("local/phonon-31m");
+		});
+
 		it("does not clobber an explicit mnemopi block when the legacy mnemosyne block is also present", async () => {
 			await writeSettings({
 				mnemosyne: { dbPath: "/tmp/old.db" },
@@ -2592,7 +2572,7 @@ describe("Settings", () => {
 			expect(cfgTodoReminders.get(reloaded)).toBe(true);
 		});
 
-		it("drops dead BM25-discovery keys and leaves tools.xdev at its default", async () => {
+		it("drops dead BM25-discovery keys and leaves tools.commands at its default", async () => {
 			await writeSettings({
 				tools: { discoveryMode: "off", essentialOverride: ["read"] },
 				mcp: { discoveryMode: "auto", discoveryDefaultServers: ["gh"] },
@@ -2600,10 +2580,10 @@ describe("Settings", () => {
 
 			const settings = await Settings.init({ cwd: projectDir, agentDir });
 
-			// No migration mapping: legacy discovery intent is discarded, xdev
-			// keeps its own default. An explicit xdev value is untouched.
-			expect(cfgToolsXdev.get(settings)).toBe(true);
-			expect(cfgToolsXdev.isConfigured(settings)).toBe(false);
+			// No migration mapping: legacy discovery intent is discarded, toolCommands
+			// keeps its own default. An explicit toolCommands value is untouched.
+			expect(cfgToolsCommands.get(settings)).toBe(true);
+			expect(cfgToolsCommands.isConfigured(settings)).toBe(false);
 		});
 
 		it("migrates from settings.json containing comments", async () => {

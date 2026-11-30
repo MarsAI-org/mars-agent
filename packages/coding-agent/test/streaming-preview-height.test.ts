@@ -12,7 +12,7 @@ import { editDiffString } from "@marsai-org/natives";
 import { TUI, visibleWidth } from "@marsai-org/tui";
 import { removeWithRetries } from "@marsai-org/utils";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal";
-import { withoutTerminalMultiplexer } from "../../tui/test/terminal-multiplexer-environment";
+import { withoutTerminalMultiplexer } from "../../tui/test/helpers/terminal-multiplexer";
 
 // The streaming edit preview is a fixed-height tail window ("cursor"): the last
 // EDIT_STREAMING_PREVIEW_LINES rows of the recomputed diff are pinned to the

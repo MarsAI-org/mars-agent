@@ -1,5 +1,5 @@
 /**
- * `mars predict`: type a prompt and watch every word-completion engine's ghost
+ * `omp predict`: type a prompt and watch every word-completion engine's ghost
  * text side by side.
  *
  * Each lane runs the composer's own {@link WordCompletionProvider} (prose
@@ -22,7 +22,7 @@ import { formatKeyHint } from "@marsai-org/tui/app-keybindings";
 import { col, compact, keyed, node, row, span, text } from "@marsai-org/tui/native/describe";
 import { Memo } from "@marsai-org/tui/native/memo";
 import type { NativeNode, NativeUiEvent } from "@marsai-org/tui/native/node";
-import { actionBar, actionButton } from "@marsai-org/tui/native/overlay";
+import { actionBar, actionButton, iconButton } from "@marsai-org/tui/native/overlay";
 import {
 	type WordCompletionEngine,
 	WordCompletionProvider,
@@ -30,7 +30,7 @@ import {
 } from "@marsai-org/tui/prompt/word-completion";
 import chalk from "@marsai-org/utils/chalk";
 import type { TspSpan } from "@marsai-org/wire";
-import { closeDaemonClients } from "../launch/client";
+import { closeDaemonClient } from "../daemon/client";
 import type { TextPredictMethod } from "../predict/protocol";
 import { closeTextPrediction, requestTextPrediction } from "../predict/client";
 
@@ -252,7 +252,7 @@ class PredictCompareComponent implements Component, Focusable {
 				[
 					row(
 						[
-							text("mars predict", { role: "omp.app.title" }),
+							text("omp predict", { role: "omp.app.title" }),
 							text([span(`${this.#lanes.length} engines · comparison typing never teaches them`, "muted")], {
 								truncate: "end",
 							}),
@@ -267,13 +267,7 @@ class PredictCompareComponent implements Component, Focusable {
 									align: "center",
 									role: "omp.app.fresh",
 								}),
-							node("icon", {
-								name: "x",
-								role: "omp.app.ibtn",
-								title: "Quit  esc",
-								aria: "Quit",
-								actions: { click: "quit" },
-							}),
+							iconButton("x", "quit", "Quit  esc", { aria: "Quit" }),
 						]),
 						{ gap: "md", align: "center", role: "omp.app.tools" },
 					),
@@ -312,7 +306,7 @@ class PredictCompareComponent implements Component, Focusable {
 
 	render(width: number): readonly string[] {
 		const value = this.#input.getValue();
-		const header = `${chalk.bold("mars predict")} ${chalk.dim(
+		const header = `${chalk.bold("omp predict")} ${chalk.dim(
 			`· type to compare engines · ${formatKeyHint("tab")} accepts ${ENGINES[0]} · ${formatKeyHint("enter")} clears · ${formatKeyHint("escape")} quits`,
 		)}`;
 		const textWidth = Math.max(8, width - LABEL_WIDTH - STATS_WIDTH - 2);
@@ -354,6 +348,6 @@ export async function runPredictCompare(): Promise<void> {
 		ui.stop();
 		// The daemon socket and the global broker lease would keep the process alive.
 		closeTextPrediction();
-		await closeDaemonClients();
+		await closeDaemonClient();
 	}
 }

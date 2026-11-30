@@ -1,6 +1,6 @@
 // End-to-end N-API token-count throughput probe.
 //
-// Build the host addon first, then run from crates/pi-natives:
+// Build the host addon first, then run from crates/natives:
 //   bun --cwd ../../packages/natives run build
 //   bun tools/bench-natives.ts
 

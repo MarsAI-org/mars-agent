@@ -1,9 +1,8 @@
 /**
- * TODO(rebrand): no Mars domain decided — see HANDOFF.md
  * Regression for https://github.com/can1357/oh-my-pi/issues/823.
  *
  * On WSL (and any host where the user moves the standalone binary away from the
- * build-time native artifacts), the compiled `mars` binary fails to load
+ * build-time native artifacts), the compiled `omp` binary fails to load
  * `pi_natives.linux-x64-*.node`. Root cause: the old loader's
  * `isCompiledBinary` detection relied on signals that are unreliable in a Bun
  * standalone binary:
@@ -16,7 +15,7 @@
  *
  * When both signals were false, the loader skipped the embedded-addon
  * extraction path and only tried `nativeDir` (the dev machine's checkout) and
- * `execDir`. On WSL with `~/.local/bin/mars` and no sibling `.node` file, this
+ * `execDir`. On WSL with `~/.local/bin/omp` and no sibling `.node` file, this
  * failed with the error reported in the issue.
  *
  * The fix is to make the loader's compiled-binary detection authoritative on
@@ -33,7 +32,7 @@ import * as path from "node:path";
 import {
 	detectCompiledBinary,
 	type EmbeddedAddonFile,
-	extractEmbeddedAddonArchive,
+	extractEmbeddedAddons,
 	getAddonFilenames,
 	resolveLoaderCandidates,
 } from "../native/loader-state.js";
@@ -56,7 +55,8 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 						{
 							variant: "modern",
 							filename: "pi_natives.linux-x64-modern.node",
-							filePath: "/$bunfs/root/packages/natives/native/pi_natives.linux-x64-modern.node",
+							size: 1,
+							zstdPath: "/$bunfs/root/pi_natives.linux-x64-modern-a1b2c3d4.node.zst",
 						},
 					],
 				},
@@ -94,7 +94,7 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 	});
 
 	it("places embedded-extracted candidates ahead of build-host candidates for linux-x64 standalone", () => {
-		const versionedDir = "/home/u/.mars/natives/14.5.2";
+		const versionedDir = "/home/u/.omp/natives/14.5.2";
 		const userDataDir = "/home/u/.local/bin";
 		const nativeDir = "/build-host/packages/natives/native";
 		const execDir = "/home/u/.local/bin";
@@ -113,8 +113,8 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 		const buildHostModern = path.join(nativeDir, "pi_natives.linux-x64-modern.node");
 
 		// Versioned cache and user-data dir candidates must exist for compiled binaries —
-		// these are where the embedded-addon extraction lands (~/.mars/natives/<v>) and where
-		// `mars update` writes the standalone binary on linux (~/.local/bin).
+		// these are where the embedded-addon extraction lands (~/.omp/natives/<v>) and where
+		// `omp update` writes the standalone binary on linux (~/.local/bin).
 		expect(candidates).toContain(versionedModern);
 		expect(candidates).toContain(versionedBaseline);
 		expect(candidates).toContain(userDataModern);
@@ -133,7 +133,7 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 			leafPackageDir,
 			nativeDir,
 			execDir: "/app/node_modules/.bin",
-			versionedDir: "/home/u/.mars/natives/15.5.15",
+			versionedDir: "/home/u/.omp/natives/15.5.15",
 			userDataDir: "/home/u/.local/bin",
 		});
 
@@ -144,7 +144,7 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 	});
 
 	it("keeps Windows staging ahead of leaf package and core nativeDir candidates", () => {
-		const versionedDir = "/home/u/.mars/natives/15.5.15";
+		const versionedDir = "/home/u/.omp/natives/15.5.15";
 		const leafPackageDir = "/app/node_modules/@marsai-org/natives-win32-x64";
 		const nativeDir = "/app/node_modules/@marsai-org/natives/native";
 		const candidates = resolveLoaderCandidates({
@@ -155,7 +155,7 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 			nativeDir,
 			execDir: "/app/node_modules/.bin",
 			versionedDir,
-			userDataDir: "/home/u/AppData/Local/mars",
+			userDataDir: "/home/u/AppData/Local/omp",
 		});
 
 		const stagedBaseline = path.join(versionedDir, "pi_natives.win32-x64-baseline.node");
@@ -174,7 +174,7 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 			isCompiledBinary: false,
 			nativeDir,
 			execDir,
-			versionedDir: "/home/u/.mars/natives/15.5.15",
+			versionedDir: "/home/u/.omp/natives/15.5.15",
 			userDataDir: "/home/u/.local/bin",
 		});
 
@@ -183,10 +183,9 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 		);
 	});
 
-	it("extracts all bundled native variants from one gzip archive and skips current files", async () => {
-		const testDir = await fs.mkdtemp(path.join(os.tmpdir(), "natives-embedded-archive-"));
+	it("extracts every bundled native variant from its zstd frame and skips current files", async () => {
+		const testDir = await fs.mkdtemp(path.join(os.tmpdir(), "natives-embedded-zstd-"));
 		try {
-			const archivePath = path.join(testDir, "embedded-addons.linux-x64.tar.gz");
 			const targetDir = path.join(testDir, "cache");
 			await fs.mkdir(targetDir);
 
@@ -194,28 +193,40 @@ describe("issue 823: standalone-binary native loader path resolution", () => {
 			const baseline = Buffer.from("baseline native addon");
 			const modernFilename = "pi_natives.linux-x64-modern.node";
 			const baselineFilename = "pi_natives.linux-x64-baseline.node";
-			await Bun.write(
-				archivePath,
-				await new Bun.Archive(
-					{
-						[modernFilename]: modern,
-						[baselineFilename]: baseline,
-					},
-					{ compress: "gzip", level: 9 },
-				).bytes(),
-			);
+			const modernZstdPath = path.join(testDir, `${modernFilename}.zst`);
+			const baselineZstdPath = path.join(testDir, `${baselineFilename}.zst`);
+			await Bun.write(modernZstdPath, Bun.zstdCompressSync(modern));
+			await Bun.write(baselineZstdPath, Bun.zstdCompressSync(baseline));
 
 			const files: EmbeddedAddonFile[] = [
-				{ variant: "modern", filename: modernFilename, size: modern.length },
-				{ variant: "baseline", filename: baselineFilename, size: baseline.length },
+				{ variant: "modern", filename: modernFilename, size: modern.length, zstdPath: modernZstdPath },
+				{ variant: "baseline", filename: baselineFilename, size: baseline.length, zstdPath: baselineZstdPath },
 			];
 
-			const written = extractEmbeddedAddonArchive({ archivePath, files, targetDir });
+			const written = extractEmbeddedAddons({ files, targetDir });
 			expect(written.map(filePath => path.basename(filePath)).sort()).toEqual([baselineFilename, modernFilename]);
 			expect(await fs.readFile(path.join(targetDir, modernFilename), "utf8")).toBe("modern native addon");
 			expect(await fs.readFile(path.join(targetDir, baselineFilename), "utf8")).toBe("baseline native addon");
 
-			expect(extractEmbeddedAddonArchive({ archivePath, files, targetDir })).toEqual([]);
+			expect(extractEmbeddedAddons({ files, targetDir })).toEqual([]);
+		} finally {
+			await fs.rm(testDir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects a zstd frame whose size disagrees with the manifest", async () => {
+		const testDir = await fs.mkdtemp(path.join(os.tmpdir(), "natives-embedded-zstd-"));
+		try {
+			const zstdPath = path.join(testDir, "pi_natives.linux-arm64.node.zst");
+			await Bun.write(zstdPath, Bun.zstdCompressSync(Buffer.from("addon")));
+			const files: EmbeddedAddonFile[] = [
+				{ variant: "default", filename: "pi_natives.linux-arm64.node", size: 6, zstdPath },
+			];
+
+			expect(() => extractEmbeddedAddons({ files, targetDir: testDir })).toThrow(
+				"Embedded addon size mismatch for pi_natives.linux-arm64.node: expected 6, got 5",
+			);
+			expect(await fs.exists(path.join(testDir, "pi_natives.linux-arm64.node"))).toBe(false);
 		} finally {
 			await fs.rm(testDir, { recursive: true, force: true });
 		}

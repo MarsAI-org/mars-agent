@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { runConfigCommand } from "@marsai-org/coding-agent/cli/config-cli";
-import { getModelPreset } from "@marsai-org/coding-agent/config/model-presets";
-import { cfgProvidersEndpoints } from "@marsai-org/coding-agent/config/provider-endpoint-settings";
-import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
-import { cfgProvidersMaxInFlightRequests } from "@marsai-org/coding-agent/session/settings";
+import { resetSettingsForTest } from "@marsai-org/coding-agent/config/settings";
 import { AgentStorage } from "@marsai-org/coding-agent/session/agent-storage";
-import { initTheme } from "@marsai-org/tui/theme";
-import { getConfigRootDir, setAgentDir, TempDir } from "@marsai-org/utils";
+import { getConfigRootDir, getProjectDir, setAgentDir, setProjectDir, TempDir } from "@marsai-org/utils";
 
 let testAgentDir: TempDir | undefined;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -34,7 +30,7 @@ async function runCliProcess(args: string[], env: NodeJS.ProcessEnv): Promise<Cl
 
 beforeEach(() => {
 	resetSettingsForTest();
-	testAgentDir = TempDir.createSync("@mars-config-cli-");
+	testAgentDir = TempDir.createSync("@omp-config-cli-");
 	setAgentDir(testAgentDir.path());
 });
 
@@ -129,108 +125,6 @@ describe("config CLI schema coverage", () => {
 		);
 	});
 
-	it("sets and gets one entry of a record setting by subkey", async () => {
-		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-
-		await runConfigCommand({
-			action: "set",
-			key: "providers.endpoints.openai",
-			value: "https://my-proxy.example.com/v1",
-			flags: { json: true },
-		});
-		await runConfigCommand({ action: "get", key: "providers.endpoints.openai", flags: { json: true } });
-
-		const payload = logSpy.mock.calls.at(-1)?.[0];
-		const parsed = JSON.parse(String(payload)) as { key: string; value: unknown };
-		expect(parsed.key).toBe("providers.endpoints.openai");
-		expect(parsed.value).toBe("https://my-proxy.example.com/v1");
-
-		// The sibling entries of the record survive a subkey write.
-		await runConfigCommand({
-			action: "set",
-			key: "providers.endpoints.anthropic",
-			value: "https://claude-gateway.example.com",
-			flags: { json: true },
-		});
-		await runConfigCommand({ action: "get", key: "providers.endpoints", flags: { json: true } });
-		const whole = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0])) as { value: unknown };
-		expect(whole.value).toEqual({
-			openai: "https://my-proxy.example.com/v1",
-			anthropic: "https://claude-gateway.example.com",
-		});
-	});
-
-	it("stores a record subkey argument as the JSON value it spells", async () => {
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		await runConfigCommand({
-			action: "set",
-			key: "modelPresets.mine",
-			value: '{"modelRoles":{"default":"anthropic/claude-sonnet-4-5"}}',
-			flags: { json: true },
-		});
-
-		// A preset is read back as a mapping, so the argument must not land as text.
-		expect(getModelPreset(Settings.instance, "mine")).toEqual({
-			kind: "found",
-			preset: { modelRoles: { default: "anthropic/claude-sonnet-4-5" } },
-		});
-
-		await runConfigCommand({
-			action: "set",
-			key: "providers.maxInFlightRequests.openai",
-			value: "3",
-			flags: { json: true },
-		});
-		expect(cfgProvidersMaxInFlightRequests.get(Settings.instance)).toEqual({ openai: 3 });
-
-		// A URL is neither a number nor a JSON literal, so it stays the typed text.
-		await runConfigCommand({
-			action: "set",
-			key: "providers.endpoints.openai",
-			value: "https://gw.example.com/v1",
-			flags: { json: true },
-		});
-		expect(cfgProvidersEndpoints.get(Settings.instance)).toEqual({ openai: "https://gw.example.com/v1" });
-	});
-
-	it("rejects a malformed JSON object argument for a record subkey", async () => {
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
-			throw new Error("process.exit");
-		}) as typeof process.exit);
-
-		await expect(
-			runConfigCommand({
-				action: "set",
-				key: "modelPresets.mine",
-				value: '{"modelRoles":',
-				flags: { json: true },
-			}),
-		).rejects.toThrow("process.exit");
-		expect(exitSpy).toHaveBeenCalledWith(1);
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Invalid JSON object or array"));
-	});
-
-	it("rejects a subkey write that is not an absolute URL", async () => {
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
-			throw new Error("process.exit");
-		}) as typeof process.exit);
-
-		await expect(
-			runConfigCommand({
-				action: "set",
-				key: "providers.endpoints.openai",
-				value: "not-a-url",
-				flags: { json: true },
-			}),
-		).rejects.toThrow("process.exit");
-		expect(exitSpy).toHaveBeenCalledWith(1);
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining("must be absolute URLs"));
-	});
-
 	it("sets and gets array settings as JSON arrays", async () => {
 		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 		const arrayValue = '["claude-opus-4-6","gpt-5.3-codex"]';
@@ -265,38 +159,6 @@ describe("config CLI schema coverage", () => {
 		expect(console.error).toHaveBeenCalledWith(
 			expect.stringContaining('Unknown status line segment: "modle". Valid status line segments: pi, status, model'),
 		);
-	});
-	it("rejects an unknown theme name on write", async () => {
-		vi.spyOn(console, "log").mockImplementation(() => {});
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
-			throw new Error("process.exit");
-		}) as typeof process.exit);
-
-		await expect(
-			runConfigCommand({ action: "set", key: "theme.dark", value: "not-a-theme", flags: {} }),
-		).rejects.toThrow("process.exit");
-		expect(exitSpy).toHaveBeenCalledWith(1);
-		expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Unknown theme: not-a-theme"));
-	});
-
-	it("accepts a built-in theme name on write", async () => {
-		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-		await initTheme();
-		await runConfigCommand({ action: "set", key: "theme.dark", value: "dark-gruvbox", flags: {} });
-		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("theme.dark"));
-	});
-
-	it("keeps commands working when config.yml already holds a stale theme name", async () => {
-		// A `validate` hook would have thrown here and taken every command down:
-		// the hook runs on load, not just on write.
-		if (!testAgentDir) throw new Error("Test agent directory was not initialized");
-		await Bun.write(path.join(testAgentDir.path(), "config.yml"), "theme:\n  dark: retired-theme\n");
-		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-
-		await runConfigCommand({ action: "get", key: "theme.dark", flags: {} });
-
-		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining("retired-theme"));
 	});
 	it("sets numeric idle compaction settings from CLI values", async () => {
 		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -417,5 +279,120 @@ describe("config CLI schema coverage", () => {
 			value: "low",
 			type: "enum",
 		});
+	});
+});
+
+describe("config list --scope", () => {
+	let projectDir: TempDir | undefined;
+	const originalProjectDir = getProjectDir();
+
+	beforeEach(() => {
+		projectDir = TempDir.createSync("@omp-config-cli-project-");
+		setProjectDir(projectDir.path());
+	});
+
+	afterEach(async () => {
+		setProjectDir(originalProjectDir);
+		await projectDir?.remove().catch(() => {});
+		projectDir = undefined;
+	});
+
+	async function listLayer(
+		scope: "global" | "project",
+	): Promise<Record<string, { value?: unknown; redacted?: true; type: string; description: string }>> {
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
+			text: string,
+			cb?: (error?: Error | null) => void,
+		) => {
+			cb?.();
+			logSpy(text);
+			return true;
+		}) as typeof process.stdout.write);
+		try {
+			await runConfigCommand({ action: "list", flags: { json: true, scope } });
+			return JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+		} finally {
+			stdoutSpy.mockRestore();
+		}
+	}
+
+	it("lists only the keys the global file sets, path-scoped entries as written", async () => {
+		if (!testAgentDir || !projectDir) throw new Error("Test directories were not initialized");
+		await Bun.write(
+			path.join(testAgentDir.path(), "config.yml"),
+			[
+				"enabledModels:",
+				"  - anthropic/claude-sonnet-4-5",
+				`  - path: ${projectDir.path()}`,
+				"    models: [openai/gpt-5]",
+				"compaction:",
+				"  enabled: false",
+				"hindsight:",
+				"  apiToken: secret-token",
+				"",
+			].join("\n"),
+		);
+		await Bun.write(path.join(projectDir.path(), ".omp", "config.yml"), "defaultThinkingLevel: high\n");
+
+		const layer = await listLayer("global");
+
+		expect(Object.keys(layer).toSorted()).toEqual(["compaction.enabled", "enabledModels", "hindsight.apiToken"]);
+		expect(layer.enabledModels.value).toEqual([
+			"anthropic/claude-sonnet-4-5",
+			{ path: projectDir.path(), models: ["openai/gpt-5"] },
+		]);
+		expect(layer["compaction.enabled"]).toMatchObject({ value: false, type: "boolean" });
+		expect(layer["hindsight.apiToken"]).toEqual({
+			redacted: true,
+			type: "string",
+			description: expect.any(String),
+		});
+		for (const entry of Object.values(layer)) expect(entry).not.toHaveProperty("source");
+	});
+
+	it("lists the project layer of the current directory", async () => {
+		if (!testAgentDir || !projectDir) throw new Error("Test directories were not initialized");
+		await Bun.write(path.join(testAgentDir.path(), "config.yml"), "compaction:\n  enabled: false\n");
+		await Bun.write(
+			path.join(projectDir.path(), ".omp", "config.yml"),
+			"defaultThinkingLevel: high\nenabledModels: [openai/gpt-5]\n",
+		);
+
+		const layer = await listLayer("project");
+
+		expect(layer).toEqual({
+			defaultThinkingLevel: expect.objectContaining({ value: "high" }),
+			enabledModels: expect.objectContaining({ value: ["openai/gpt-5"], type: "array" }),
+		});
+	});
+
+	it("prints the layer's keys in text output and masks credentials", async () => {
+		if (!testAgentDir) throw new Error("Test directory was not initialized");
+		await Bun.write(
+			path.join(testAgentDir.path(), "config.yml"),
+			"compaction:\n  enabled: false\nhindsight:\n  apiToken: secret-token\n",
+		);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await runConfigCommand({ action: "list", flags: { scope: "global" } });
+
+		const text = Bun.stripANSI(logSpy.mock.calls.map(call => String(call[0] ?? "")).join("\n"));
+		expect(text).toContain("compaction.enabled = false");
+		expect(text).toContain("hindsight.apiToken = ********");
+		expect(text).not.toContain("secret-token");
+		expect(text).not.toContain("defaultThinkingLevel");
+	});
+
+	it("rejects --scope on actions other than list", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+			throw new Error("process.exit");
+		}) as typeof process.exit);
+
+		await expect(
+			runConfigCommand({ action: "set", key: "compaction.enabled", value: "false", flags: { scope: "project" } }),
+		).rejects.toThrow("process.exit");
+		expect(exitSpy).toHaveBeenCalledWith(1);
 	});
 });

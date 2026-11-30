@@ -1,7 +1,7 @@
 /**
  * Leading global option flags must not hide a subcommand from the CLI runner.
  *
- * #2970: `mars --approval-mode=yolo acp` was rewritten to
+ * #2970: `omp --approval-mode=yolo acp` was rewritten to
  * `launch --approval-mode=yolo acp`, swallowing `acp` as a launch prompt so the
  * yolo override never reached the ACP command path. The resolver now skips
  * leading global flags (using the launch parser's value-consumption contract)
@@ -9,6 +9,7 @@
  * flags.
  */
 import { describe, expect, test } from "bun:test";
+import { parseArgs } from "@marsai-org/coding-agent/cli/args";
 import { resolveCliArgv } from "@marsai-org/coding-agent/cli-commands";
 
 describe("resolveCliArgv routes subcommands hidden behind leading global flags", () => {
@@ -90,5 +91,15 @@ describe("resolveCliArgv strips launch-global flags before non-launch subcommand
 
 	test("launch-shaped `acp` still receives forwarded launch-global flags", () => {
 		expect(resolveCliArgv(["--cwd", "/x", "acp"])).toEqual({ argv: ["acp", "--cwd", "/x"] });
+	});
+
+	test("extension-shadowable `--plan` before another flag does not hide a trailing subcommand", () => {
+		expect(resolveCliArgv(["--plan", "--cwd", "/tmp", "update"])).toEqual({ argv: ["update"] });
+		const acpResolved = resolveCliArgv(["--plan", "--model", "opus", "acp"]);
+		expect(acpResolved).toEqual({ argv: ["acp", "--plan", "--model", "opus"] });
+		if ("argv" in acpResolved) {
+			expect(parseArgs(acpResolved.argv.slice(1)).model).toBe("opus");
+		}
+		expect(resolveCliArgv(["--plan", "acp"])).toEqual({ argv: ["launch", "--plan", "acp"] });
 	});
 });

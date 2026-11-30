@@ -5,7 +5,7 @@ import type { AgentToolResult } from "@marsai-org/agent-core";
 import { validateToolArguments } from "@marsai-org/ai";
 import { Settings } from "../../src/config/settings";
 import type { ToolSession } from "../../src/tools";
-import { GlobTool } from "../../src/tools/glob";
+import { GlobTool, type GlobToolInput } from "../../src/tools/glob";
 import type { GlobToolDetails } from "@marsai-org/tui/tools/glob";
 import { findUniqueWorkspaceSuffixWithGlobForTest } from "../../src/tools/path-utils";
 import { ToolAbortError } from "../../src/tools/tool-errors";
@@ -222,31 +222,21 @@ describe("GlobTool hard-cap limit notice", () => {
 
 	type GlobExecuteResult = Awaited<ReturnType<GlobTool["execute"]>>;
 
-	function textOf(result: GlobExecuteResult): string {
-		const first = result.content[0];
-		return first?.type === "text" && first.text !== undefined ? first.text : "";
-	}
-
 	function limitNotice(result: GlobExecuteResult): string {
 		return formatOutputNotice((result.details as { meta?: OutputMeta } | undefined)?.meta);
 	}
 
-	test("discloses a clamped request and never advises a value that clamps back", async () => {
-		const result = await globToolWith(files230).execute("glob-clamp-notice", {
-			path: ".",
-			limit: 1000,
-			gitignore: false,
-		});
-
-		expect(textOf(result)).toContain("Requested limit 1000 clamped to the max of 200");
-		expect(limitNotice(result)).toContain("200 results limit reached");
-		expect(limitNotice(result)).not.toContain("Use limit=");
+	test("rejects a limit above the schema's maximum and an undeclared argument instead of dropping them", async () => {
+		const tool = globToolWith(files230);
+		await expect(tool.execute("glob-over-cap", { path: ".", limit: 1000 })).rejects.toThrow("at most 200");
+		await expect(tool.execute("glob-glob-arg", { path: ".", glob: "*.ts" } as GlobToolInput)).rejects.toThrow(
+			"glob has no `glob` argument; put the glob in `path`",
+		);
 	});
 
 	test("the default limit sitting on the cap keeps the reached notice without doomed advice", async () => {
 		const result = await globToolWith(files230).execute("glob-cap-default", { path: ".", gitignore: false });
 
-		expect(textOf(result)).not.toContain("clamped");
 		expect(limitNotice(result)).toContain("200 results limit reached");
 		expect(limitNotice(result)).not.toContain("Use limit=");
 	});
@@ -255,43 +245,6 @@ describe("GlobTool hard-cap limit notice", () => {
 		const result = await globToolWith(files230).execute("glob-below-cap", { path: ".", limit: 50, gitignore: false });
 
 		expect(limitNotice(result)).toContain("[50 results limit reached. Use limit=100 for more]");
-	});
-
-	test("exactly the limit is complete, one past it is truncated", async () => {
-		// Real native glob honours `maxResults`, so the tool must ask for one past
-		// the limit: a backend asked for exactly the limit returns 50 entries for
-		// both 50 and 51 matches, and the caller cannot tell a complete listing
-		// from a clipped one. The stub here slices like the native scan does.
-		const limitHonouringTool = (corpus: string[]): GlobTool =>
-			new GlobTool(createSession(), {
-				nativeGlob: async options => {
-					const kept = corpus.slice(0, options.maxResults);
-					return {
-						matches: kept.map(file => ({ path: file, mtime: 0, fileType: FileType.File })),
-						totalMatches: kept.length,
-					};
-				},
-			});
-		const atLimit = Array.from({ length: 50 }, (_, i) => `at-${String(i).padStart(2, "0")}.txt`);
-
-		const exact = await limitHonouringTool(atLimit).execute("glob-limit-exact", {
-			path: ".",
-			limit: 50,
-			gitignore: false,
-		});
-		expect(exact.details?.fileCount).toBe(50);
-		expect(exact.details?.resultLimitReached).toBeUndefined();
-		expect(limitNotice(exact)).not.toContain("results limit reached");
-
-		const truncated = await limitHonouringTool([...atLimit, "over.txt"]).execute("glob-limit-over", {
-			path: ".",
-			limit: 50,
-			gitignore: false,
-		});
-		expect(truncated.details?.fileCount).toBe(50);
-		expect(truncated.details?.resultLimitReached).toBe(50);
-		expect(limitNotice(truncated)).toContain("50 results limit reached");
-		expect(textOf(truncated)).not.toContain("over.txt");
 	});
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { AgentOutputManager } from "@marsai-org/coding-agent/task/output-manager";
-import { PINNED_HUD_TOGGLE_ID } from "@marsai-org/tui/prompt/composer";
+import { Settings } from "@marsai-org/coding-agent/config/settings";
+import { AgentOutputManager, PINNED_HUD_TOGGLE_ID } from "@marsai-org/coding-agent/task/output-manager";
 import { TempDir } from "@marsai-org/utils";
 
 // Contract: subagent output ids are the requested name, used verbatim the first
@@ -20,6 +20,18 @@ describe("AgentOutputManager", () => {
 		expect(await mgr.allocate("Bob")).toBe("Bob");
 	});
 
+	it("reserves numeric names for PIDs only when cross-instance messaging is enabled", async () => {
+		using tmp = TempDir.createSync("@omp-output-manager-");
+		await Bun.write(path.join(tmp.path(), "Agent123.md"), "prior output");
+		const local = new AgentOutputManager(() => tmp.path(), { settings: Settings.isolated() });
+		const sharing = new AgentOutputManager(() => tmp.path(), {
+			settings: Settings.isolated({ "task.crossInstance": true }),
+		});
+
+		expect(await local.allocate("123")).toBe("123");
+		expect(await sharing.allocate("123")).toBe("Agent123-2");
+	});
+
 	it("nests ids under a parent prefix and still suffixes repeats", async () => {
 		const mgr = new AgentOutputManager(() => null, { parentPrefix: "Anna" });
 
@@ -29,7 +41,7 @@ describe("AgentOutputManager", () => {
 	});
 
 	it("scans existing output files so a resume never clobbers prior outputs", async () => {
-		using tmp = TempDir.createSync("@mars-output-manager-");
+		using tmp = TempDir.createSync("@omp-output-manager-");
 		const dir = tmp.path();
 		await Bun.write(path.join(dir, "Anna.md"), "prior");
 		await Bun.write(path.join(dir, "Anna-2.md"), "prior");
@@ -45,7 +57,7 @@ describe("AgentOutputManager", () => {
 	});
 
 	it("awaits one disk scan before concurrent allocations", async () => {
-		using tmp = TempDir.createSync("@mars-output-manager-");
+		using tmp = TempDir.createSync("@omp-output-manager-");
 		const dir = tmp.path();
 		await Bun.write(path.join(dir, "Anna.jsonl"), "persisted child session");
 		const mgr = new AgentOutputManager(() => dir);
@@ -54,7 +66,7 @@ describe("AgentOutputManager", () => {
 	});
 
 	it("only counts files within its own prefix scope on resume", async () => {
-		using tmp = TempDir.createSync("@mars-output-manager-");
+		using tmp = TempDir.createSync("@omp-output-manager-");
 		const dir = tmp.path();
 		await Bun.write(path.join(dir, "Anna.Bob.md"), "child");
 		await Bun.write(path.join(dir, "Anna.Bob.Carol.md"), "grandchild");
@@ -90,6 +102,6 @@ describe("AgentOutputManager", () => {
 		// the jump-list expander row in click routing; it bumps to a suffix.
 		expect(await mgr.allocate(PINNED_HUD_TOGGLE_ID)).toBe(`${PINNED_HUD_TOGGLE_ID}-2`);
 		// Unrelated names sharing the prefix are unaffected.
-		expect(await mgr.allocate("@mars:other")).toBe("@mars:other");
+		expect(await mgr.allocate("@omp:other")).toBe("@omp:other");
 	});
 });

@@ -5,7 +5,7 @@ import { ReportPanel } from "@marsai-org/tui/overlays/report-panel";
 import { editorKey } from "@marsai-org/tui/chrome/keybinding-hints";
 import { COMPOSER_DEFAULTS, Composer } from "@marsai-org/tui/prompt/composer";
 import { initTheme } from "@marsai-org/tui/theme";
-import { withoutTerminalMultiplexer } from "./terminal-multiplexer-environment";
+import { withoutTerminalMultiplexer } from "./helpers/terminal-multiplexer";
 import { VirtualRenderScheduler } from "./virtual-render-scheduler";
 import { VirtualTerminal } from "./virtual-terminal";
 
@@ -18,7 +18,7 @@ beforeAll(async () => {
 });
 
 /**
- * A long transcript, a report above a one-row editor, both transient chrome as
+ * A long transcript, a report above a one-row editor, both below-transcript chrome as
  * the interactive mode mounts them, the report capped to the rows the editor
  * leaves free.
  */
@@ -38,7 +38,7 @@ async function mountReport(bodyRows: number) {
 	const dock = new Container();
 	const editor = new Container();
 	editor.addChild(new Text("EDITOR", 0, 0));
-	composer.setRuntimeChildren([transcript, dock, editor], { transient: [editor, dock] });
+	composer.setRuntimeChildren([transcript, dock, editor], { coveringChrome: [dock] });
 	composer.start({ playWelcomeIntro: false });
 	await scheduler.settle(terminal);
 	const panel = new ReportPanel({
@@ -112,8 +112,7 @@ describe("ReportPanel in text mode", () => {
 	it("keeps the editor on the bottom row when rows reached scrollback while the report was open", async () => {
 		// With the welcome header on screen, opening a tall report retires the
 		// header into scrollback, so the frame left after closing is shorter
-		// than the screen. The interactive mode notes the editor sat on the
-		// bottom row before opening and pins it there again on close.
+		// than the screen; the editor still sits on the bottom row.
 		const terminal = new VirtualTerminal(100, ROWS);
 		const scheduler = new VirtualRenderScheduler();
 		const composer = new Composer({
@@ -126,7 +125,7 @@ describe("ReportPanel in text mode", () => {
 		const dock = new Container();
 		const editor = new Container();
 		editor.addChild(new Text("EDITOR", 0, 0));
-		composer.setRuntimeChildren([transcript, dock, editor], { transient: [editor, dock] });
+		composer.setRuntimeChildren([transcript, dock, editor], { coveringChrome: [dock] });
 		composer.start({ playWelcomeIntro: false });
 		await scheduler.settle(terminal);
 		const editorRow = () => terminal.getViewport().findIndex(row => row.includes("EDITOR"));
@@ -158,12 +157,14 @@ describe("ReportPanel in text mode", () => {
 		composer.ui.requestRender();
 		await scheduler.settle(terminal);
 		dock.clear();
-		composer.pinInputToBottom();
 		composer.ui.requestRender();
 		await scheduler.settle(terminal);
 
 		expect(editorRow()).toBe(ROWS - 1);
-		expect(terminal.getViewport().some(row => row.includes(`Transcript ${transcriptRows - 1}`))).toBe(true);
+		// The rows the report covered are back on screen, once.
+		const last = `Transcript ${transcriptRows - 1}`;
+		expect(terminal.getViewport().filter(row => Bun.stripANSI(row).trim() === last).length).toBe(1);
+		expect(terminal.getScrollBuffer().filter(row => Bun.stripANSI(row).trim() === last).length).toBe(1);
 		composer.stop();
 	});
 
@@ -194,6 +195,27 @@ describe("ReportPanel in text mode", () => {
 		expect(footer()).not.toContain("Ctrl+Q");
 		expect(footer()).toContain(`${editorKey("tui.select.cancel")} to close`);
 		panel.handleInput("\x1b");
+		expect(closed).toBe(1);
+	});
+});
+
+describe("ReportPanel natively", () => {
+	it("describes the report as the scrolled reading body, then Close, which closes it like Esc", () => {
+		let closed = 0;
+		const panel = new ReportPanel({
+			title: "Report",
+			body: new Text("body", 0, 0),
+			closeKey: "Esc",
+			onClose: () => closed++,
+		});
+		expect(panel.nativeOverlay).toMatchObject({ role: "omp.overlay.report", size: "lg", head: "Report" });
+		type Described = { key?: string; p?: { role?: string }; c?: Described[]; scroll?: unknown };
+		const root = panel.describe() as Described;
+		expect(root.c?.[0]).toMatchObject({ key: "body", p: { role: "omp.report.body" } });
+		expect(root.c?.at(-1)?.p?.role).toBe("omp.actions");
+		panel.handleInput("\x1b[6~");
+		expect((panel.describe() as Described).c?.[0]?.scroll).toEqual({ by: "page-down", n: 1 });
+		panel.handleNativeEvent({ type: "action", key: "actions/close", act: "close", mods: [] });
 		expect(closed).toBe(1);
 	});
 });

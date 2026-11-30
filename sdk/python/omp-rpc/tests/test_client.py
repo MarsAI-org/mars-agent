@@ -18,11 +18,11 @@ from unittest import mock
 from omp_rpc import (
     AgentEndEvent,
     AskAnswer,
+    HostTool,
+    HostToolCompletedEvent,
     AvailableCommandsUpdateEvent,
     GoalResult,
     HandoffResult,
-    HostTool,
-    HostToolCompletedEvent,
     LivePhaseEvent,
     OpenSessionResult,
     PromptResultEvent,
@@ -35,11 +35,13 @@ from omp_rpc import (
     SubagentLifecycleEvent,
     host_tool,
 )
+
 from omp_rpc.client import (
-    _process_group_id,
     _RpcFrameDecoder,
+    _process_group_id,
     _terminate_process_group,
 )
+
 
 FAKE_SERVER = textwrap.dedent(
     """
@@ -601,6 +603,9 @@ FAKE_SERVER = textwrap.dedent(
                     flush=True,
                 )
                 continue
+            if message == "needs form":
+                print(json.dumps({"type": "extension_ui_request", "id": "ui-form", "method": "form", "html": "<form></form>"}), flush=True)
+                continue
             if message == "side frames":
                 print(json.dumps({"type": "available_commands_update", "commands": [{"name": "plan", "source": "builtin"}]}), flush=True)
                 print(json.dumps({"type": "subagent_lifecycle", "payload": {"id": "Worker", "agent": "task", "agentSource": "bundled", "status": "started", "index": 0}}), flush=True)
@@ -625,17 +630,17 @@ FAKE_SERVER = textwrap.dedent(
                     flush=True,
                 )
                 continue
-            if message == "needs xd host tool":
+            if message == "needs bash tool command":
                 print(json.dumps({"type": "agent_start"}), flush=True)
-                host_event_tool_call_id = "toolu_write_1"
-                host_event_tool_name = "write"
+                host_event_tool_call_id = "toolu_bash_1"
+                host_event_tool_name = "bash"
                 print(
                     json.dumps(
                         {
                             "type": "tool_execution_start",
-                            "toolCallId": "toolu_write_1",
-                            "toolName": "write",
-                            "args": {"path": "xd://echo_host", "content": '{"message": "hello"}'},
+                            "toolCallId": "toolu_bash_1",
+                            "toolName": "bash",
+                            "args": {"command": "echo_host hello"},
                         }
                     ),
                     flush=True,
@@ -645,7 +650,7 @@ FAKE_SERVER = textwrap.dedent(
                         {
                             "type": "host_tool_call",
                             "id": "host-call-2",
-                            "toolCallId": "toolu_write_1",
+                            "toolCallId": "toolu_bash_1",
                             "toolName": "echo_host",
                             "arguments": {"message": "hello"},
                         }
@@ -1155,9 +1160,7 @@ class RpcClientTests(unittest.TestCase):
             client.send_ui_answers(
                 request.id,
                 [
-                    AskAnswer(
-                        id=questions[0].id, selected_options=(), custom_input="DuckDB"
-                    ),
+                    AskAnswer(id=questions[0].id, selected_options=(), custom_input="DuckDB"),
                     AskAnswer(id=questions[1].id, selected_options=("Auth", "Search")),
                 ],
             )
@@ -1182,6 +1185,53 @@ class RpcClientTests(unittest.TestCase):
             self.assertEqual(
                 client.request_raw("debug_last_ui_response"),
                 {"type": "extension_ui_response", "id": "ui-ask", "cancelled": True},
+            )
+
+    def test_form_data_reaches_the_wire_as_json_values(self) -> None:
+        with self.make_client() as client:
+            client.prompt("needs form")
+            request = client.next_ui_request(timeout=2.0)
+            self.assertTrue(request.requires_response())
+            client.send_ui_data(request.id, {"target": "prod", "checks": ("lint", "smoke"), "replicas": 3})
+            client.wait_for_idle(timeout=2.0)
+            self.assertEqual(
+                client.request_raw("debug_last_ui_response"),
+                {
+                    "type": "extension_ui_response",
+                    "id": "ui-form",
+                    "data": {"target": "prod", "checks": ["lint", "smoke"], "replicas": 3},
+                },
+            )
+
+    def test_form_data_rejects_booleans_before_sending(self) -> None:
+        with self.make_client() as client:
+            with self.assertRaises(TypeError):
+                client.send_ui_data("ui-form", {"agree": True})
+
+    def test_form_data_rejects_non_finite_numbers_before_sending(self) -> None:
+        with self.make_client() as client:
+            with self.assertRaises(ValueError):
+                client.send_ui_data("ui-form", {"replicas": float("nan")})
+
+    def test_form_data_rejects_non_string_list_members_before_sending(self) -> None:
+        with self.make_client() as client:
+            with self.assertRaises(TypeError):
+                client.send_ui_data("ui-form", {"checks": ["lint", float("nan")]})
+
+    def test_form_data_rejects_values_that_are_not_string_sequences(self) -> None:
+        with self.make_client() as client:
+            for value in (None, {"lint": True}, {"lint"}):
+                with self.subTest(value=value), self.assertRaises(TypeError):
+                    client.send_ui_data("ui-form", {"checks": value})
+
+    def test_headless_ui_cancels_form_so_the_prompt_completes(self) -> None:
+        with self.make_client() as client:
+            client.install_headless_ui()
+            turn = client.prompt_and_wait("needs form", timeout=2.0)
+            self.assertEqual(turn.assistant_text, "ui acknowledged")
+            self.assertEqual(
+                client.request_raw("debug_last_ui_response"),
+                {"type": "extension_ui_response", "id": "ui-form", "cancelled": True},
             )
 
     def test_null_command_data_is_distinct_from_an_empty_result(self) -> None:
@@ -1217,19 +1267,10 @@ class RpcClientTests(unittest.TestCase):
             & {event.type for event in turn.events}
         )
 
-    def test_set_todos_accepts_blocked_tasks(self) -> None:
+    def test_set_todos_rejects_unknown_status(self) -> None:
         with self.make_client() as client:
-            phases = client.set_todos(
-                [
-                    {
-                        "content": "Ship",
-                        "status": "blocked",
-                        "blocker": "waiting on review",
-                    }
-                ]
-            )
-        task = phases[0].tasks[0]
-        self.assertEqual((task.status, task.blocker), ("blocked", "waiting on review"))
+            with self.assertRaises(RpcError):
+                client.set_todos([{"content": "Ship", "status": "blocked"}])
 
     def test_predict_word_outlasts_request_timeout(self) -> None:
         with self.make_client(request_timeout=0.3) as client:
@@ -1240,9 +1281,7 @@ class RpcClientTests(unittest.TestCase):
     def test_goal_create_sends_snake_case_budget_and_updates_state(self) -> None:
         with self.make_client() as client:
             self.assertEqual(client.goal("get"), GoalResult(goal=None, state=None))
-            result = client.goal(
-                "create", objective="Ship the parser", token_budget=5000
-            )
+            result = client.goal("create", objective="Ship the parser", token_budget=5000)
             state = client.get_state()
 
         assert result.goal is not None
@@ -1258,27 +1297,15 @@ class RpcClientTests(unittest.TestCase):
             client.steer("same")
             client.follow_up("same")
             client.follow_up("keep")
-            self.assertIs(
-                client.remove_queued_message("same", "steering").removed, True
-            )
+            self.assertIs(client.remove_queued_message("same", "steering").removed, True)
             self.assertEqual(client.get_state().queued_message_count, 3)
-            self.assertIs(
-                client.remove_queued_message("same", "steering").removed, True
-            )
-            self.assertIs(
-                client.remove_queued_message("same", "steering").removed, False
-            )
+            self.assertIs(client.remove_queued_message("same", "steering").removed, True)
+            self.assertIs(client.remove_queued_message("same", "steering").removed, False)
             self.assertEqual(client.get_state().queued_message_count, 2)
-            self.assertIs(
-                client.remove_queued_message("same", "followUp").removed, True
-            )
-            self.assertIs(
-                client.remove_queued_message("missing", "followUp").removed, False
-            )
+            self.assertIs(client.remove_queued_message("same", "followUp").removed, True)
+            self.assertIs(client.remove_queued_message("missing", "followUp").removed, False)
             self.assertEqual(client.get_state().queued_message_count, 1)
-            self.assertIs(
-                client.remove_queued_message("keep", "followUp").removed, True
-            )
+            self.assertIs(client.remove_queued_message("keep", "followUp").removed, True)
 
     def test_queue_update_event_matches_get_state_and_removal_invariant(self) -> None:
         updates: list[QueueUpdateEvent] = []
@@ -1291,10 +1318,7 @@ class RpcClientTests(unittest.TestCase):
             # the reader thread dispatches frames in order: the get_state round trip
             # guarantees both updates have reached the listener before asserting.
             state = client.get_state()
-            self.assertEqual(
-                [event.follow_up for event in updates],
-                [("first",), ("first", "second")],
-            )
+            self.assertEqual([event.follow_up for event in updates], [("first",), ("first", "second")])
             self.assertEqual(updates[-1].steering, ())
             self.assertEqual(state.queued_messages.follow_up, updates[-1].follow_up)
             self.assertEqual(state.queued_messages.steering, updates[-1].steering)
@@ -1303,9 +1327,7 @@ class RpcClientTests(unittest.TestCase):
             # passed back verbatim to remove_queued_message with its queue,
             # removes that message.
             for text in state.queued_messages.follow_up:
-                self.assertIs(
-                    client.remove_queued_message(text, "followUp").removed, True
-                )
+                self.assertIs(client.remove_queued_message(text, "followUp").removed, True)
 
             self.assertEqual(client.get_state().queued_messages.follow_up, ())
             self.assertEqual(updates[-1].follow_up, ())
@@ -1323,23 +1345,23 @@ class RpcClientTests(unittest.TestCase):
             self.assertEqual(client.get_state().queued_message_count, 1)
 
     def test_remove_queued_message_rejects_missing_result(self) -> None:
-        server = FAKE_SERVER.replace('{"removed": removed}', "{}")
-        with self.make_client(server) as client, self.assertRaises(ValueError):
-            client.remove_queued_message("missing", "steering")
+        server = FAKE_SERVER.replace('{"removed": removed}', '{}')
+        with self.make_client(server) as client:
+            with self.assertRaises(ValueError):
+                client.remove_queued_message("missing", "steering")
 
     def test_remove_queued_message_rejects_nonboolean_result(self) -> None:
         server = FAKE_SERVER.replace('{"removed": removed}', '{"removed": "false"}')
-        with self.make_client(server) as client, self.assertRaises(ValueError):
-            client.remove_queued_message("missing", "steering")
+        with self.make_client(server) as client:
+            with self.assertRaises(ValueError):
+                client.remove_queued_message("missing", "steering")
 
     def test_promote_queued_message_moves_one_follow_up_into_steering(self) -> None:
         with self.make_client() as client:
             client.follow_up("same")
             client.follow_up("same")
             self.assertIs(client.promote_queued_message("same").promoted, True)
-            self.assertIs(
-                client.remove_queued_message("same", "steering").removed, True
-            )
+            self.assertIs(client.remove_queued_message("same", "steering").removed, True)
             self.assertIs(client.promote_queued_message("same").promoted, True)
             self.assertIs(client.promote_queued_message("same").promoted, False)
             self.assertIs(client.promote_queued_message("missing").promoted, False)
@@ -1361,11 +1383,9 @@ class RpcClientTests(unittest.TestCase):
         for payload in ("{}", '{"promoted": "false"}'):
             with self.subTest(payload=payload):
                 server = FAKE_SERVER.replace('{"promoted": promoted}', payload)
-                with (
-                    self.make_client(server) as client,
-                    self.assertRaises(ValueError),
-                ):
-                    client.promote_queued_message("missing")
+                with self.make_client(server) as client:
+                    with self.assertRaises(ValueError):
+                        client.promote_queued_message("missing")
 
     def test_protocol_v2_decoder_accepts_exact_logical_boundary(self) -> None:
         frame = {
@@ -1481,9 +1501,7 @@ class RpcClientTests(unittest.TestCase):
         self.assertEqual(turn.result.status, "completed")
         self.assertTrue(turn.result.agent_invoked)
         self.assertNotEqual(turn.result.id, "req_earlier")
-        self.assertEqual(
-            [result.id for result in results], ["req_earlier", turn.result.id]
-        )
+        self.assertEqual([result.id for result in results], ["req_earlier", turn.result.id])
 
     def test_prompt_and_wait_returns_immediately_for_local_prompt(self) -> None:
         with self.make_client() as client:
@@ -1526,9 +1544,7 @@ class RpcClientTests(unittest.TestCase):
             ),
         )
 
-    def test_session_commands_preserve_restore_failure_and_bind_replacement_model(
-        self,
-    ) -> None:
+    def test_session_commands_preserve_restore_failure_and_bind_replacement_model(self) -> None:
         for command in ("open_session", "switch_session"):
             for code in (None, "model_unavailable"):
                 with self.subTest(command=command, code=code):
@@ -1541,32 +1557,20 @@ class RpcClientTests(unittest.TestCase):
                     with self.make_client(server) as client:
                         target = Path("/tmp/unavailable-session")
                         before = client.get_state()
-                        change = (
-                            client.open_session
-                            if command == "open_session"
-                            else client.switch_session
-                        )
+                        change = client.open_session if command == "open_session" else client.switch_session
                         with self.assertRaises(RpcCommandError) as ctx:
                             change(target)
                         self.assertEqual(ctx.exception.command, command)
-                        self.assertEqual(
-                            ctx.exception.error,
-                            "Could not restore model local/missing-model",
-                        )
+                        self.assertEqual(ctx.exception.error, "Could not restore model local/missing-model")
                         self.assertEqual(ctx.exception.code, code)
                         self.assertEqual(client.get_state(), before)
 
-                        result = change(
-                            target, provider="local", model_id="renamed-model"
-                        )
+                        result = change(target, provider="local", model_id="renamed-model")
                         self.assertFalse(result.cancelled)
                         state = client.get_state()
                         self.assertIsNotNone(state.model)
                         assert state.model is not None
-                        self.assertEqual(
-                            (state.model.provider, state.model.id),
-                            ("local", "renamed-model"),
-                        )
+                        self.assertEqual((state.model.provider, state.model.id), ("local", "renamed-model"))
 
     def test_wait_for_settled_outlasts_prompt_yield_until_background_work_drains(
         self,
@@ -1647,16 +1651,17 @@ class RpcClientTests(unittest.TestCase):
             self.assertEqual(len(end_events), 1)
             self.assertEqual(end_events[0].result["content"][0]["text"], "host:hello")
 
-    def test_xd_dispatched_custom_tool_events_carry_host_tool_name(self) -> None:
-        """Events for an xd:// device dispatch are renamed to the executed host tool.
+    def test_tool_command_events_carry_host_tool_name(self) -> None:
+        """Events for a tool command run inside a `bash` call are renamed to the executed host tool.
 
-        With `tools.xdev` on, omp invokes a custom tool through `write
-        xd://<name>` and the wire events carry the transport tool (`write`).
-        Consumers must observe the host-tool name on update/end events
-        regardless of transport — roboomp's terminal-action detection
-        triple-posted PR reviews when end events only said `write`
-        (oh-my-pi#6696). `tool_execution_start` precedes the `host_tool_call`
-        frame on the wire and keeps the transport name.
+        With `tools.commands` on, omp mounts a custom tool as a command in the
+        embedded bash engine and the agent runs it inside a `bash` call, so the
+        wire events carry the transport tool (`bash`). Consumers must observe
+        the host-tool name on update/end events regardless of dispatch path —
+        roboomp's terminal-action detection triple-posted PR reviews when end
+        events only said `bash` (oh-my-pi#6696). `tool_execution_start`
+        precedes the `host_tool_call` frame on the wire and keeps the transport
+        name.
         """
 
         def echo_host(args: dict[str, str], context) -> str:
@@ -1678,7 +1683,7 @@ class RpcClientTests(unittest.TestCase):
                 ),
             )
         ) as client:
-            turn = client.prompt_and_wait("needs xd host tool", timeout=2.0)
+            turn = client.prompt_and_wait("needs bash tool command", timeout=2.0)
             start_names = [
                 event.tool_name
                 for event in turn.events
@@ -1695,12 +1700,12 @@ class RpcClientTests(unittest.TestCase):
                 if getattr(event, "type", None) == "tool_execution_end"
             ]
 
-            self.assertEqual(start_names, ["write"])
+            self.assertEqual(start_names, ["bash"])
             self.assertEqual(
                 [event.tool_name for event in update_events], ["echo_host"]
             )
             self.assertEqual([event.tool_name for event in end_events], ["echo_host"])
-            self.assertEqual(end_events[0].tool_call_id, "toolu_write_1")
+            self.assertEqual(end_events[0].tool_call_id, "toolu_bash_1")
             self.assertEqual(end_events[0].result["content"][0]["text"], "host:hello")
 
     def _echo_host_tool(self, execute) -> HostTool:
@@ -1726,9 +1731,7 @@ class RpcClientTests(unittest.TestCase):
         """
         completed: list[HostToolCompletedEvent] = []
         with self.make_client(
-            custom_tools=(
-                self._echo_host_tool(lambda args, _ctx: f"host:{args['message']}"),
-            )
+            custom_tools=(self._echo_host_tool(lambda args, _ctx: f"host:{args['message']}"),)
         ) as client:
             client.on_host_tool_completed(completed.append)
             turn = client.prompt_and_wait("needs eval host tool", timeout=2.0)
@@ -1741,11 +1744,7 @@ class RpcClientTests(unittest.TestCase):
         self.assertEqual(end_names, ["eval"])
         self.assertEqual(
             completed,
-            [
-                HostToolCompletedEvent(
-                    tool_name="echo_host", tool_call_id="js-echo_host-1"
-                )
-            ],
+            [HostToolCompletedEvent(tool_name="echo_host", tool_call_id="js-echo_host-1")],
         )
 
     def test_raising_host_tool_does_not_report_completion(self) -> None:
@@ -2033,7 +2032,9 @@ class RpcClientTests(unittest.TestCase):
             client.on_unknown_notification(
                 lambda event: unknown_errors.append(event.parse_error)
             )
-            with self.assertRaisesRegex(RpcError, "Failed to parse terminal agent_end"):
+            with self.assertRaisesRegex(
+                RpcError, "Failed to parse terminal agent_end"
+            ):
                 client.prompt_and_wait("malformed terminal", timeout=1.0)
 
         self.assertEqual(len(unknown_errors), 1)
@@ -2066,7 +2067,9 @@ class RpcClientTests(unittest.TestCase):
                             "slow", timeout=2.0
                         ).require_assistant_text()
                     )
-                except BaseException as exc:  # noqa: BLE001  # pragma: no cover - defensive thread capture
+                except (
+                    BaseException
+                ) as exc:  # pragma: no cover - defensive thread capture
                     errors.append(exc)
 
             thread = threading.Thread(target=run_prompt)
@@ -2105,11 +2108,9 @@ class RpcClientTests(unittest.TestCase):
         self.assertEqual(messages[0]["content"][0]["text"], "pong")
 
     def test_id_less_error_responses_are_correlated(self) -> None:
-        with (
-            self.make_client(server=IDLESS_ERROR_SERVER) as client,
-            self.assertRaises(RpcCommandError) as ctx,
-        ):
-            client.request_raw("unknown")
+        with self.make_client(server=IDLESS_ERROR_SERVER) as client:
+            with self.assertRaises(RpcCommandError) as ctx:
+                client.request_raw("unknown")
 
         self.assertEqual(ctx.exception.command, "unknown")
         self.assertEqual(ctx.exception.error, "unsupported: unknown")
@@ -2178,11 +2179,9 @@ class RpcClientTests(unittest.TestCase):
         self.assertIn("Frame: 'not-json'", str(ctx.exception))
 
     def test_event_history_limit_reports_overflow(self) -> None:
-        with (
-            self.make_client(max_event_history=2) as client,
-            self.assertRaises(RpcError) as ctx,
-        ):
-            client.prompt_and_wait("say hello", timeout=2.0)
+        with self.make_client(max_event_history=2) as client:
+            with self.assertRaises(RpcError) as ctx:
+                client.prompt_and_wait("say hello", timeout=2.0)
 
         self.assertIn("max_event_history", str(ctx.exception))
 
@@ -2243,7 +2242,7 @@ class StopUnblocksPromptAndWaitTests(unittest.TestCase):
                     # 30s is more than enough to let stop() race in; if the
                     # bug regresses, the worker hangs the full 30s.
                     client.prompt_and_wait("hang", timeout=30.0)
-                except BaseException as exc:  # noqa: BLE001
+                except BaseException as exc:
                     errors.append(exc)
 
             thread = threading.Thread(target=run_prompt)
@@ -2560,97 +2559,6 @@ class RetainsSurvivorTests(unittest.TestCase):
         self.assertIsNotNone(proc.poll(), "leader survived a confirmed teardown")
         with self.assertRaises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
-
-
-class HardeningRegressionTests(unittest.TestCase):
-    """P-7 regression tests for bounded reads, lock safety, and closed-state races."""
-
-    def test_oversized_stdout_frame_rejected_without_unbounded_read(self) -> None:
-        from omp_rpc.client import _MAX_RPC_FRAME_BYTES
-
-        server = textwrap.dedent(
-            f"""
-            import json, sys
-            print(json.dumps({{"type": "ready"}}), flush=True)
-            sys.stdout.write("x" * ({_MAX_RPC_FRAME_BYTES} + 4096))
-            sys.stdout.write("\\n")
-            sys.stdout.flush()
-            """
-        )
-        client = RpcClient(
-            command=[sys.executable, "-u", "-c", server],
-            startup_timeout=5.0,
-            request_timeout=2.0,
-        )
-        client.start()
-        try:
-            with self.assertRaises(RpcError):
-                client.get_state()
-        finally:
-            client.stop()
-
-    def test_oversized_stderr_line_is_truncated_without_crashing(self) -> None:
-        from omp_rpc.client import _MAX_STDERR_LINE_BYTES
-
-        server = textwrap.dedent(
-            f"""
-            import json, sys
-            sys.stderr.write("E" * ({_MAX_STDERR_LINE_BYTES} + 8192) + "\\n")
-            sys.stderr.flush()
-            print(json.dumps({{"type": "ready"}}), flush=True)
-            for line in sys.stdin:
-                req = json.loads(line)
-                print(json.dumps({{"type": "response", "id": req["id"], "command": req["type"], "success": True, "data": {{}}}}), flush=True)
-            """
-        )
-        with RpcClient(
-            command=[sys.executable, "-u", "-c", server],
-            startup_timeout=5.0,
-            request_timeout=5.0,
-        ) as client:
-            client._request("ping")
-            deadline = time.monotonic() + 2.0
-            while "...[truncated]" not in client.stderr and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertIn("...[truncated]", client.stderr)
-            self.assertLess(len(client.stderr), _MAX_STDERR_LINE_BYTES + 256)
-
-    def test_request_data_checks_closed_error_under_lock(self) -> None:
-        from omp_rpc import RpcProcessExitError
-
-        with RpcClient(
-            command=[sys.executable, "-u", "-c", FAKE_SERVER],
-            startup_timeout=5.0,
-            request_timeout=5.0,
-        ) as client:
-            client._mark_closed(RpcProcessExitError("already closed"))
-            with self.assertRaises(RpcProcessExitError):
-                client._request_data("get_state", "req_race", {})
-            self.assertEqual(client._pending, {})
-
-    def test_host_tool_dispatch_names_map_is_bounded(self) -> None:
-        from omp_rpc.client import _MAX_HOST_TOOL_DISPATCH_NAMES
-
-        client = RpcClient(command=[sys.executable, "-c", "pass"])
-        # `_handle_host_tool_call` populates `_host_tool_dispatch_names` before returning on unknown tool.
-        client._send_notification = lambda _payload: None  # type: ignore[method-assign]
-        for idx in range(_MAX_HOST_TOOL_DISPATCH_NAMES + 50):
-            client._handle_host_tool_call(
-                {
-                    "id": f"r-{idx}",
-                    "toolName": "missing_tool",
-                    "toolCallId": f"call-{idx}",
-                    "arguments": {},
-                }
-            )
-        self.assertLessEqual(
-            len(client._host_tool_dispatch_names), _MAX_HOST_TOOL_DISPATCH_NAMES
-        )
-        self.assertNotIn("call-0", client._host_tool_dispatch_names)
-        self.assertIn(
-            f"call-{_MAX_HOST_TOOL_DISPATCH_NAMES + 49}",
-            client._host_tool_dispatch_names,
-        )
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ exports_files(["Cargo.toml"])
 # leaf — which recompiles whenever its own sources change — does not pay for
 # the voice stack's monomorphization.
 rust_library(
-    name = "pi-voice",
+    name = "voice",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "pi_voice",
@@ -21,8 +21,8 @@ rust_library(
 )
 
 rust_test(
-    name = "pi-voice_test",
-    crate = ":pi-voice",
+    name = "voice_test",
+    crate = ":voice",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True),

@@ -1,19 +1,22 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { CONFIG_DIR_NAME, getConfigAgentDirName, getProjectDir } from "@marsai-org/utils";
-// Side-effect-free module: importing `@marsai-org/utils/env` here would load
-// dotenv before the CLI applies --profile.
-import { resolveEnvAlias } from "@marsai-org/utils/env-alias";
+import { CONFIG_DIR_NAME, getAgentDir, getProjectDir } from "@marsai-org/utils";
 import { isUserSourceEnabled } from "./capability";
 import { resolveClaudePaths } from "./config/claude-paths";
 import { expandTilde } from "./tools/path-utils";
 
 export * from "./config/config-file";
 
-const priorityList = [
-	{ dir: CONFIG_DIR_NAME, globalAgentDir: getConfigAgentDirName },
-	{ dir: ".claude" },
+/**
+ * Config sources, highest priority first. `userBase` overrides the default
+ * `~/<dir>` user-level location: omp's own user dir follows `getAgentDir()`
+ * (profile, `PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR` aware), Claude's follows
+ * its active config directory.
+ */
+const priorityList: Array<{ dir: string; userBase?: () => string }> = [
+	{ dir: CONFIG_DIR_NAME, userBase: getAgentDir },
+	{ dir: ".claude", userBase: () => resolveClaudePaths().configDir },
 	{ dir: ".codex" },
 	{ dir: ".gemini" },
 ];
@@ -46,20 +49,19 @@ export function walkUpForPackageDir(startDir: string): string | undefined {
 /**
  * Get the base directory for resolving optional package assets (docs, examples, CHANGELOG.md).
  *
- * Honors the `MARS_PACKAGE_DIR` override (useful for Nix/Guix store paths),
- * falling back to the legacy `PI_PACKAGE_DIR`; otherwise walks up from
- * `import.meta.dir` looking for a `package.json`.
+ * Honors the `PI_PACKAGE_DIR` override (useful for Nix/Guix store paths);
+ * otherwise walks up from `import.meta.dir` looking for a `package.json`.
  * Returns `undefined` when no owning package is locatable — notably inside
  * `bun --compile` binaries where `import.meta.dir` resolves to `/$bunfs/root`
  * and the walk hits the filesystem root with nothing found.
  *
  * Callers MUST treat `undefined` as "no package assets available" and skip the
  * lookup. NEVER fall back to the user's `cwd` here: that conflates the host
- * project with mars's own assets and was the source of issue #1423 (the host
- * project's `CHANGELOG.md` rendered as mars's startup changelog).
+ * project with omp's own assets and was the source of issue #1423 (the host
+ * project's `CHANGELOG.md` rendered as omp's startup changelog).
  */
 export function getPackageDir(): string | undefined {
-	const envDir = resolveEnvAlias("MARS_PACKAGE_DIR", "PI_PACKAGE_DIR");
+	const envDir = process.env.PI_PACKAGE_DIR;
 	if (envDir) {
 		return expandTilde(envDir);
 	}
@@ -67,7 +69,7 @@ export function getPackageDir(): string | undefined {
 }
 
 /**
- * Path to mars's own `CHANGELOG.md`, or `undefined` when the package directory
+ * Path to omp's own `CHANGELOG.md`, or `undefined` when the package directory
  * cannot be resolved (e.g. inside `bun --compile` binaries that don't bundle
  * package assets). Callers MUST skip changelog parsing when this is undefined;
  * see issue #1423.
@@ -82,12 +84,11 @@ export function getChangelogPath(): string | undefined {
 // =============================================================================
 
 /**
- * User-level: ~/.mars/agent, Claude's active config directory, ~/.codex, ~/.gemini
- * Project-level: .mars, .claude, .codex, .gemini
+ * User-level: the omp agent dir (~/.omp/agent), Claude's active config directory, ~/.codex, ~/.gemini
+ * Project-level: .omp, .claude, .codex, .gemini
  */
-const USER_CONFIG_BASES = priorityList.map(({ dir, globalAgentDir }) => ({
-	base: () =>
-		dir === ".claude" ? resolveClaudePaths().configDir : path.join(os.homedir(), globalAgentDir?.() ?? dir),
+const USER_CONFIG_BASES = priorityList.map(({ dir, userBase }) => ({
+	base: userBase ?? (() => path.join(os.homedir(), dir)),
 	name: dir,
 }));
 
@@ -103,9 +104,9 @@ export interface ConfigDirEntry {
 }
 
 export interface GetConfigDirsOptions {
-	/** Include user-level directories (~/.mars/agent/...). Default: true */
+	/** Include user-level directories (~/.omp/agent/...). Default: true */
 	user?: boolean;
-	/** Include project-level directories (.mars/...). Default: true */
+	/** Include project-level directories (.omp/...). Default: true */
 	project?: boolean;
 	/** Current working directory for project paths. Default: getProjectDir() */
 	cwd?: string;
@@ -216,7 +217,7 @@ export function findConfigFileWithMeta(
 
 /**
  * Find all nearest config directories by walking up from cwd.
- * Returns one entry per config base (.mars, .claude) - the nearest one found.
+ * Returns one entry per config base (.omp, .claude) - the nearest one found.
  * Results are in priority order (highest first).
  */
 export function findAllNearestProjectConfigDirs(subpath: string, cwd: string = getProjectDir()): ConfigDirEntry[] {

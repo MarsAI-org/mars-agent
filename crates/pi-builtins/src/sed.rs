@@ -189,12 +189,12 @@ impl ReplacementTemplate {
 				ReplacementPart::Literal(s) => result.push_str(s),
 
 				ReplacementPart::WholeMatch => {
-					result.push_str(caps.get(0)?.map(|m| m.as_str()).unwrap_or_default());
+					result.push_str(caps.get(0)?.map_or_default(|m| m.as_str()));
 				},
 
 				ReplacementPart::Group(n) => {
 					let i: usize = (*n).try_into().unwrap();
-					result.push_str(caps.get(i)?.map(|m| m.as_str()).unwrap_or_default());
+					result.push_str(caps.get(i)?.map_or_default(|m| m.as_str()));
 				},
 			}
 		}
@@ -578,7 +578,7 @@ use std::{cell::RefCell, mem, path::PathBuf, rc::Rc};
 
 use crate::sed::error_handling::{SedError, SedResult};
 
-use brush_core::openfiles::OpenFile;
+use crate::openfile::OpenFile;
 use crate::host::ShellPaths;
 use crate::sed::{
 	command::{
@@ -1103,6 +1103,12 @@ fn parse_command_ending(
 	line: &mut ScriptCharProvider,
 	cmd: &mut Command,
 ) -> SedResult<()> {
+	line.eat_spaces();
+	// Leave a closing brace for compile_sequence to validate and close the group.
+	// GNU sed recognizes it at a command boundary even under --posix.
+	if !line.eol() && line.current() == '}' {
+		return Ok(());
+	}
 	if !line.eol() && line.current() == ';' {
 		line.advance();
 		return Ok(());
@@ -1480,7 +1486,7 @@ pub fn compile_subst_flags(
 				return Ok(()); // 'w' is the last flag allowed
 			},
 
-			';' | '\n' => break,
+			';' | '\n' | '}' => break,
 
 			other => {
 				return compilation_error(lines, line, format!("invalid substitute flag: '{other}'"));
@@ -1503,7 +1509,6 @@ fn compile_end_group_command(
 	}
 	context.parsed_block_nesting -= 1;
 	line.advance();
-	line.eat_spaces();
 	parse_command_ending(lines, line, cmd)?;
 	Ok(CommandHandling::Return)
 }
@@ -1533,8 +1538,6 @@ fn compile_empty_command(
 	_context: &mut ProcessingContext,
 ) -> SedResult<CommandHandling> {
 	line.advance(); // Skip the command character
-	line.eat_spaces(); // Skip any trailing whitespace
-
 	parse_command_ending(lines, line, cmd)?;
 	Ok(CommandHandling::Continue)
 }
@@ -1616,7 +1619,6 @@ fn compile_label_command(
 		cmd.data = CommandData::Label(Some(label));
 	}
 
-	line.eat_spaces(); // Skip any trailing whitespace
 	parse_command_ending(lines, line, cmd)?;
 	Ok(CommandHandling::Continue)
 }
@@ -1654,7 +1656,6 @@ fn compile_number_command(
 		},
 	}
 
-	line.eat_spaces(); // Skip any trailing whitespace
 	parse_command_ending(lines, line, cmd)?;
 	Ok(CommandHandling::Continue)
 }
@@ -6189,8 +6190,10 @@ mod tests {
 	}
 
 	/// Truncating an input file after sed opened it must not fault the host
-	/// process; the reader keeps serving the bytes captured at open.
+	/// process; the reader keeps serving the bytes captured at open. Unix only:
+	/// the snapshot is the `SliceInput` path; Windows always streams.
 	#[test]
+	#[cfg(unix)]
 	fn test_file_truncated_after_open() -> io::Result<()> {
 		let mut tmp = NamedTempFile::new()?;
 		for _ in 0..4 {
@@ -7281,7 +7284,7 @@ use pi_vfs::Permissions;
 use pi_vfs::{BlockingFs, File, TempOptions};
 use uucore::display::Quotable;
 
-use brush_core::openfiles::OpenFile;
+use crate::openfile::OpenFile;
 use crate::sed::{
 	command::ProcessingContext,
 	error_handling::{IoContext, SedError, SedResult},
@@ -7654,7 +7657,7 @@ use std::{
 	rc::Rc,
 };
 
-use brush_core::openfiles::{DescriptorPath, OpenFiles};
+use crate::openfile::{DescriptorPath, STDERR_FD, STDOUT_FD};
 use pi_vfs::{File, OpenOptions};
 use crate::host::{Host, ShellPaths};
 use crate::sed::fast_io::OutputBuffer;
@@ -7703,8 +7706,8 @@ impl NamedWriter {
 		location: ScriptLocation,
 	) -> SedResult<Rc<RefCell<Self>>> {
 		let target = match DescriptorPath::parse(&path) {
-			Some(DescriptorPath::Fd(OpenFiles::STDOUT_FD)) => Target::Stdout,
-			Some(DescriptorPath::Fd(OpenFiles::STDERR_FD)) => Target::Stderr,
+			Some(DescriptorPath::Fd(STDOUT_FD)) => Target::Stdout,
+			Some(DescriptorPath::Fd(STDERR_FD)) => Target::Stderr,
 			_ => {
 				let file = paths
 					.fs()
@@ -8084,14 +8087,17 @@ fn substitute(
 						Ok(caps) => caps,
 						Err(e) => break 'captures Err(e),
 					};
-					count += 1;
-
 					let m = caps.get(0)?.unwrap();
 
 					// Always write the unmatched text before this match.
 					if text.is_none() {
 						text = Some(pattern.as_str()?);
 					}
+					// Byte regexes also match empty text inside a character; skip it.
+					if !text.unwrap().is_char_boundary(m.start()) {
+						continue;
+					}
+					count += 1;
 					result.push_str(&text.unwrap()[last_end..m.start()]);
 
 					if sub.occurrence == 0 || count == sub.occurrence {
@@ -8138,7 +8144,7 @@ fn substitute(
 				)
 				.unwrap_err()
 			})?;
-			let mut shell_out = String::from_utf8_lossy(&output_bytes.stdout).into_owned();
+			let mut shell_out = String::from_utf8_lossy_owned(output_bytes.stdout);
 			if shell_out.ends_with("\r\n") {
 				// On windows, both return carriage and newline characters are used
 				shell_out.truncate(shell_out.len() - 2);
@@ -8787,7 +8793,7 @@ use std::{
 
 use uucore::display::Quotable;
 
-use brush_core::openfiles::OpenFile;
+use crate::openfile::OpenFile;
 use crate::{host::ShellPaths, sed::error_handling::{IoContext, SedResult}};
 
 #[derive(Debug, PartialEq)]
@@ -8933,8 +8939,7 @@ impl fmt::Debug for State {
 				.field("index", index)
 				.field("input_name", input_name)
 				.field("line_number", line_number)
-				.field("reader", &"<BufRead>")
-				.finish(),
+				.finish_non_exhaustive(),
 		}
 	}
 }
@@ -9090,11 +9095,9 @@ mod tests {
 
 use std::{collections::HashMap, ffi::OsString, io::Write, path::PathBuf};
 
-use brush_core::{ShellExtensions, builtins::Registration};
-
 use clap::{Arg, ArgMatches, Command, arg};
 
-use crate::host::{Host, ShellPaths, Utility, format_usage, matches_parser, util};
+use crate::host::{Host, ShellPaths, Utility, format_usage, matches_parser};
 use crate::sed::error_handling::{SedError, SedResult};
 
 use crate::sed::{
@@ -9382,11 +9385,6 @@ impl Utility for Sed {
 	}
 }
 
-/// Creates the `sed` builtin registration.
-pub(crate) fn sed_builtin<SE: ShellExtensions>() -> Registration<SE> {
-	util::<Sed, SE>()
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*; // Allows access to private functions/items in this module
@@ -9644,6 +9642,51 @@ mod tests {
 	}
 
 	#[test]
+	fn builtin_group_closing_brace_terminates_commands() {
+		let swap = "1{h;d};2{G}";
+		for args in [&[swap][..], &["--posix", swap][..]] {
+			let (code, capture) = crate::host::run_util::<Sed>(args, "one\ntwo\nthree\n", "/");
+			assert_eq!(code, 0, "{}", capture.err());
+			assert_eq!(capture.out(), "two\none\nthree\n");
+		}
+
+		// The first two escaped braces belong to the delimited arguments;
+		// only the final two unescaped braces after g close groups.
+		let nested = r"1{1{s}\}}x\}}g}};y/x/X/";
+		let (code, capture) = crate::host::run_util::<Sed>(&[nested], "}}\nx\n", "/");
+		assert_eq!(code, 0, "{}", capture.err());
+		assert_eq!(capture.out(), "X}X}\nX\n");
+
+		let (code, capture) = crate::host::run_util::<Sed>(&["1{a text }\n}"], "one\n", "/");
+		assert_eq!(code, 0, "{}", capture.err());
+		assert_eq!(capture.out(), "one\ntext }\n");
+	}
+
+	#[test]
+	fn builtin_group_ending_in_substitution_edits_file() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("input");
+		std::fs::write(&path, "skip\none\ntwo\nend\n").unwrap();
+		let (code, capture) = crate::host::run_util::<Sed>(
+			&["-i", r"2{N;s/\n/ /}", "input"],
+			"",
+			dir.path(),
+		);
+		assert_eq!(code, 0, "{}", capture.err());
+		assert_eq!(capture.out(), "");
+		assert_eq!(std::fs::read_to_string(path).unwrap(), "skip\none two\nend\n");
+	}
+
+	#[test]
+	fn builtin_group_ending_rejects_invalid_syntax() {
+		for script in ["1{dX}", "1{s/x/y/gX}", "1{p}p", "1{s/x/y/}}", "1{p"] {
+			let (code, capture) = crate::host::run_util::<Sed>(&[script], "x\n", "/");
+			assert_ne!(code, 0, "{script}");
+			assert_eq!(capture.out(), "", "{script}");
+		}
+	}
+
+	#[test]
 	fn builtin_carries_pattern_and_hold_space_across_cycles() {
 		// `:a;N;$!ba` grows the pattern space by one line per cycle; each `N`
 		// must carry everything accumulated so far, for stdin and for file
@@ -9708,5 +9751,15 @@ mod tests {
 			crate::host::run_util::<Sed>(&["-n", "-f", "script.sed"], "saved\n", dir.path());
 		assert_eq!(code, 0, "{}", capture.err());
 		assert_eq!(std::fs::read(dir.path().join("output.txt")).unwrap(), b"saved\n");
+	}
+
+	#[test]
+	fn builtin_substitutes_empty_matches_around_multibyte_characters() {
+		let (code, capture) = crate::host::run_util::<Sed>(&["s/ */_/g"], "café au lait\n", "/");
+		assert_eq!(code, 0, "{}", capture.err());
+		assert_eq!(capture.out(), "_c_a_f_é_a_u_l_a_i_t_\n");
+		let (code, capture) = crate::host::run_util::<Sed>(&["s/x*/-/2"], "éa\n", "/");
+		assert_eq!(code, 0, "{}", capture.err());
+		assert_eq!(capture.out(), "é-a\n");
 	}
 }

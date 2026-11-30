@@ -14,6 +14,7 @@ import {
 } from "@marsai-org/coding-agent/extensibility/skills";
 import { parseInternalUrl } from "@marsai-org/coding-agent/internal-urls/parse";
 import { SkillProtocolHandler } from "@marsai-org/coding-agent/internal-urls/skill-protocol";
+import { buildSystemPrompt } from "@marsai-org/coding-agent/system-prompt";
 import { CombinedAutocompleteProvider } from "@marsai-org/tui/autocomplete";
 import { __resetDirsFromEnvForTests, removeWithRetries, setAgentDir } from "@marsai-org/utils";
 import { restoreEnvValue } from "./helpers/settings-test-state";
@@ -33,7 +34,7 @@ const expectedFixtureSkillOrder: string[] = [
 /**
  * Disable every named built-in skill source. Used by `loadSkills` option tests
  * that need to isolate a custom directory or assert "no built-in leakage".
- * Plugin providers (`mars-plugins`, `claude-plugins`, `agent-plugins`) have no
+ * Plugin providers (`omp-plugins`, `claude-plugins`, `agent-plugins`) have no
  * toggle; the file-wide isolated home below keeps the developer's real plugin
  * installs out of every assertion.
  */
@@ -49,7 +50,7 @@ const DISABLE_ALL_BUILTIN_SKILLS = {
 
 // Every provider resolves user-level roots from `os.homedir()` (HOME on POSIX,
 // USERPROFILE on Windows) and the agent dir; point both at an empty temp home
-// so real `~/.mars/plugins`, `~/.claude/plugins`, and `~/.agents/skills`
+// so real `~/.omp/plugins`, `~/.claude/plugins`, and `~/.agents/skills`
 // installs never leak into these tests. On POSIX, Bun fixes `os.homedir()` at
 // process start, so setting HOME alone is not enough; spy on it as well.
 const isolatedEnvKeys = [
@@ -77,7 +78,7 @@ beforeAll(async () => {
 	}
 	delete process.env.CLAUDE_CONFIG_DIR;
 	delete Bun.env.CLAUDE_CONFIG_DIR;
-	setAgentDir(path.join(isolatedHome, ".mars", "agent"));
+	setAgentDir(path.join(isolatedHome, ".omp", "agent"));
 });
 
 beforeEach(() => {
@@ -198,7 +199,7 @@ describe("skills", () => {
 
 		// Regression for issue #2401: a user who disables the named third-party
 		// CLI toggles (codex/claude/native) MUST still see skills from the
-		// canonical Mars-native `~/.agent[s]/skills` (the `agents` provider).
+		// canonical OMP-native `~/.agent[s]/skills` (the `agents` provider).
 		// Pre-fix `loadSkills` gated `agents` on `anyBuiltInSkillSourceEnabled`,
 		// so flipping the five third-party toggles off silently disabled it.
 		it("should still load ~/.agents/skills when codex/claude/native toggles are off (#2401)", async () => {
@@ -341,7 +342,7 @@ describe("skills", () => {
 
 		// Regression for PR #2405 review: the fall-through gate used by
 		// unknown third-party providers (opencode/github/claude-plugins/...)
-		// MUST NOT consider the Mars-native `enableAgentsUser`/`...Project`
+		// MUST NOT consider the OMP-native `enableAgentsUser`/`...Project`
 		// toggles. Otherwise a user who disables Codex/Claude/Pi to silence
 		// third-party CLI noise but keeps the default agents toggles on still
 		// sees opencode skills resurface via the fallback branch.
@@ -392,7 +393,7 @@ describe("skills", () => {
 		});
 
 		it("should skip skills disabled via frontmatter", async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-disabled-skill-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-disabled-skill-"));
 			const skillDir = path.join(tempDir, "disabled-skill");
 			await fs.mkdir(skillDir, { recursive: true });
 			await fs.writeFile(
@@ -416,7 +417,7 @@ enabled: false
 		});
 
 		it("should hide skills with disable-model-invocation frontmatter (Agent Skills spec)", async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-dmi-skill-"));
+			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-dmi-skill-"));
 			const skillDir = path.join(tempDir, "hidden-by-spec");
 			await fs.mkdir(skillDir, { recursive: true });
 			await fs.writeFile(
@@ -529,6 +530,148 @@ description: Skill loaded from a tilde-expanded custom directory.
 	});
 });
 
+describe("manual skill visibility", () => {
+	const first = path.join(collisionFixturesDir, "first");
+	const second = path.join(collisionFixturesDir, "second");
+
+	it("hides exact matches without removing them, while ignored matches are removed", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "manual-skills-"));
+		try {
+			for (const [name, description] of [
+				["valid-skill", "Valid"],
+				["other-skill", "Other"],
+			]) {
+				const dir = path.join(root, name);
+				await fs.mkdir(dir, { recursive: true });
+				await Bun.write(
+					path.join(dir, "SKILL.md"),
+					`---\nname: ${name}\ndescription: ${description}\n---\nContent\n`,
+				);
+			}
+			const { skills } = await loadSkills({
+				...DISABLE_ALL_BUILTIN_SKILLS,
+				customDirectories: [root],
+				manualSkills: ["valid-skill"],
+			});
+			expect(skills.map(skill => [skill.name, skill.hide === true])).toEqual([
+				["other-skill", false],
+				["valid-skill", true],
+			]);
+			const ignored = await loadSkills({
+				...DISABLE_ALL_BUILTIN_SKILLS,
+				customDirectories: [root],
+				manualSkills: ["valid-skill"],
+				ignoredSkills: ["valid-skill"],
+			});
+			expect(ignored.skills.map(skill => skill.name)).toEqual(["other-skill"]);
+		} finally {
+			await removeWithRetries(root);
+		}
+	});
+
+	it("only adds hiding on top of frontmatter visibility", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "manual-skills-frontmatter-"));
+		try {
+			for (const [name, fields] of [
+				["hidden", "description: Hidden\nhide: true"],
+				["explicit-false", "description: Explicitly visible\nhide: false"],
+			]) {
+				const dir = path.join(root, name);
+				await fs.mkdir(dir, { recursive: true });
+				await Bun.write(path.join(dir, "SKILL.md"), `---\nname: ${name}\n${fields}\n---\nContent\n`);
+			}
+			const { skills } = await loadSkills({
+				...DISABLE_ALL_BUILTIN_SKILLS,
+				customDirectories: [root],
+				manualSkills: ["explicit-false"],
+			});
+			expect(skills.map(skill => [skill.name, skill.hide])).toEqual([
+				["explicit-false", true],
+				["hidden", true],
+			]);
+		} finally {
+			await removeWithRetries(root);
+		}
+	});
+
+	it("matches raw names through namespaces and collision suffixes", async () => {
+		const pair = await loadSkills({
+			...DISABLE_ALL_BUILTIN_SKILLS,
+			customDirectories: [first, second],
+			manualSkills: ["calendar"],
+		});
+		expect(pair.skills).toHaveLength(2);
+		expect(pair.skills.every(skill => skill.hide === true)).toBe(true);
+		const nested = path.join(collisionFixturesDir, "nested", "second");
+		const triple = await loadSkills({
+			...DISABLE_ALL_BUILTIN_SKILLS,
+			customDirectories: [first, second, nested],
+			manualSkills: ["calend*"],
+		});
+		expect(triple.skills.map(skill => skill.name).sort()).toEqual([
+			"calendar",
+			"second/calendar",
+			"second/calendar~2",
+		]);
+		expect(triple.skills.every(skill => skill.hide === true)).toBe(true);
+	});
+
+	it("matches namespaced final names and drops matches from the system prompt", async () => {
+		const { skills } = await loadSkills({
+			...DISABLE_ALL_BUILTIN_SKILLS,
+			customDirectories: [first, second],
+			manualSkills: ["second/*"],
+		});
+		expect(skills.map(skill => [skill.name, skill.hide === true])).toEqual([
+			["calendar", false],
+			["second/calendar", true],
+		]);
+		const project = await fs.mkdtemp(path.join(os.tmpdir(), "manual-skills-prompt-"));
+		try {
+			const prompt = await buildSystemPrompt({
+				cwd: project,
+				contextFiles: [],
+				rules: [],
+				toolNames: ["read"],
+				skills,
+			});
+			const text = prompt.systemPrompt.join("\n");
+			expect(text).toContain("First calendar skill.");
+			expect(text).not.toContain("Second calendar skill.");
+		} finally {
+			await removeWithRetries(project);
+		}
+	});
+
+	it("matches the final name of a displaced provider skill", async () => {
+		const project = await fs.mkdtemp(path.join(os.tmpdir(), "skills-displaced-manual-"));
+		try {
+			const providerDir = path.join(project, ".claude", "skills", "calendar");
+			const claudeRoot = path.join(project, "x", "claude");
+			await fs.mkdir(providerDir, { recursive: true });
+			await fs.mkdir(path.join(claudeRoot, "calendar"), { recursive: true });
+			await fs.copyFile(path.join(first, "calendar", "SKILL.md"), path.join(providerDir, "SKILL.md"));
+			await fs.copyFile(
+				path.join(collisionFixturesDir, "nested", "second", "calendar", "SKILL.md"),
+				path.join(claudeRoot, "calendar", "SKILL.md"),
+			);
+			const { skills } = await loadSkills({
+				...DISABLE_ALL_BUILTIN_SKILLS,
+				enableClaudeProject: true,
+				cwd: project,
+				customDirectories: [second, claudeRoot],
+				manualSkills: ["claude/calendar"],
+			});
+			const byName = new Map(skills.map(skill => [skill.name, skill]));
+			expect(byName.get("calendar")?.hide).not.toBe(true);
+			expect(byName.get("claude/calendar")?.hide).toBe(true);
+			expect(byName.get("claude/calendar~2")?.hide).not.toBe(true);
+		} finally {
+			await removeWithRetries(project);
+		}
+	});
+});
+
 describe("collision handling", () => {
 	const first = path.join(collisionFixturesDir, "first");
 	const second = path.join(collisionFixturesDir, "second");
@@ -561,7 +704,7 @@ describe("collision handling", () => {
 	});
 
 	it("silently collapses identical bodies across different namespaces", async () => {
-		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-skills-mirror-"));
+		const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-skills-mirror-"));
 		const thirdDir = path.join(tempDir, "third", "calendar");
 		await fs.mkdir(thirdDir, { recursive: true });
 		await fs.copyFile(path.join(second, "calendar", "SKILL.md"), path.join(thirdDir, "SKILL.md"));

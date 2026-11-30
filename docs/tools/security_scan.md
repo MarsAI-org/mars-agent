@@ -1,6 +1,6 @@
 # security_scan
 
-> Plan and run Mars-native security reviews, validate stored findings, and explicitly interact with Codex Security cloud scans.
+> Plan and run OMP-native security reviews, validate stored findings, and explicitly interact with Codex Security cloud scans.
 
 ## Availability and prerequisites
 
@@ -24,36 +24,36 @@
 
 ## Inputs
 
-| Field | Type | Used by | Description |
-| --- | --- | --- | --- |
-| `action` | `"preflight" \| "start" \| "status" \| "cancel" \| "validate" \| "cloud_scans" \| "cloud_start" \| "cloud_status" \| "cloud_pull"` | All | Required dispatch selector. |
-| `plan_id` | `string` | `start` | Plan ID returned by `preflight`. |
-| `operation_id` | `string` | `status`, `cancel` | Operation ID returned by `start`. |
-| `target_kind` | `"repository" \| "scoped_path" \| "ref_diff" \| "working_tree"` | `preflight` | Defaults to `repository`. |
-| `include_paths` | `string[]` | `preflight` | Repository-relative paths included in the immutable scope. At least one nonblank value is required for `scoped_path`. |
-| `exclude_paths` | `string[]` | `preflight` | Repository-relative paths removed from the scope. Exclusion wins over inclusion. |
-| `base_revision` | `string` | `preflight` with `ref_diff` | Required with `head_revision`; resolved to a commit during preflight. |
-| `head_revision` | `string` | `preflight` with `ref_diff` | Required with `base_revision`; resolved to a commit during preflight. |
-| `knowledge_base_paths` | `string[]` | `preflight` | Files resolved relative to the repository root, canonicalized, and pinned by SHA-256 and size. |
-| `output_root` | `string` | `preflight` | Optional external result directory. It must be outside the repository, canonical, non-symlinked, and empty unless `archive_existing=true`. |
-| `archive_existing` | `boolean` | `preflight` | Defaults to `false`. Allows a nonempty output directory to be renamed to `<output_root>.archive-<scan-id>` when execution begins. |
-| `credential_id` | positive integer | Native `preflight`; every cloud action | Pins one stored OAuth credential. Native scans select it for the active model provider; cloud actions select it for `openai-codex`. An explicit unavailable id fails rather than using provider-owned auth. |
-| `scan_id` | `string` | `validate` | Stored scan containing the finding. |
-| `finding_id` | `string` | `validate` | Stored finding to update. |
-| `validation_status` | `"unvalidated" \| "validated" \| "rejected" \| "partial" \| "error"` | `validate` | New validation state. |
-| `validation_summary` | `string` | `validate` | Required, nonblank validation explanation. |
-| `validation_evidence` | `{label: string, explanation: string}[]` | `validate` | Optional evidence appended as validation evidence; labels must be nonempty. |
-| `cloud_configuration_id` | `string` | `cloud_status`, `cloud_pull` | Codex Security cloud configuration ID. |
-| `repository_id` | `string` | `cloud_start` | Required cloud repository identifier. |
-| `repository_url` | `string` | `cloud_start` | Required cloud repository URL. |
-| `environment_id` | `string` | `cloud_start` | Required cloud environment identifier. |
-| `lookback_days` | positive integer or `"all"` | `cloud_start` | Defaults to `30`; `"all"` sends an unlimited lookback. |
+| Field                    | Type                                                                                                                               | Used by                                | Description                                                                                                                                                                                                 |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `action`                 | `"preflight" \| "start" \| "status" \| "cancel" \| "validate" \| "cloud_scans" \| "cloud_start" \| "cloud_status" \| "cloud_pull"` | All                                    | Required dispatch selector.                                                                                                                                                                                 |
+| `plan_id`                | `string`                                                                                                                           | `start`                                | Plan ID returned by `preflight`.                                                                                                                                                                            |
+| `operation_id`           | `string`                                                                                                                           | `status`, `cancel`                     | Operation ID returned by `start`.                                                                                                                                                                           |
+| `target_kind`            | `"repository" \| "scoped_path" \| "ref_diff" \| "working_tree"`                                                                    | `preflight`                            | Defaults to `repository`.                                                                                                                                                                                   |
+| `include_paths`          | `string[]`                                                                                                                         | `preflight`                            | Repository-relative paths included in the immutable scope. At least one nonblank value is required for `scoped_path`.                                                                                       |
+| `exclude_paths`          | `string[]`                                                                                                                         | `preflight`                            | Repository-relative paths removed from the scope. Exclusion wins over inclusion.                                                                                                                            |
+| `base_revision`          | `string`                                                                                                                           | `preflight` with `ref_diff`            | Required with `head_revision`; resolved to a commit during preflight.                                                                                                                                       |
+| `head_revision`          | `string`                                                                                                                           | `preflight` with `ref_diff`            | Required with `base_revision`; resolved to a commit during preflight.                                                                                                                                       |
+| `knowledge_base_paths`   | `string[]`                                                                                                                         | `preflight`                            | Files resolved relative to the repository root, canonicalized, and pinned by SHA-256 and size.                                                                                                              |
+| `output_root`            | `string`                                                                                                                           | `preflight`                            | Optional external result directory. It must be outside the repository, canonical, non-symlinked, and empty unless `archive_existing=true`.                                                                  |
+| `archive_existing`       | `boolean`                                                                                                                          | `preflight`                            | Defaults to `false`. Allows a nonempty output directory to be renamed to `<output_root>.archive-<scan-id>` when execution begins.                                                                           |
+| `credential_id`          | positive integer                                                                                                                   | Native `preflight`; every cloud action | Pins one stored OAuth credential. Native scans select it for the active model provider; cloud actions select it for `openai-codex`. An explicit unavailable id fails rather than using provider-owned auth. |
+| `scan_id`                | `string`                                                                                                                           | `validate`                             | Stored scan containing the finding.                                                                                                                                                                         |
+| `finding_id`             | `string`                                                                                                                           | `validate`                             | Stored finding to update.                                                                                                                                                                                   |
+| `validation_status`      | `"unvalidated" \| "validated" \| "rejected" \| "partial" \| "error"`                                                               | `validate`                             | New validation state.                                                                                                                                                                                       |
+| `validation_summary`     | `string`                                                                                                                           | `validate`                             | Required, nonblank validation explanation.                                                                                                                                                                  |
+| `validation_evidence`    | `{label: string, explanation: string}[]`                                                                                           | `validate`                             | Optional evidence appended as validation evidence; labels must be nonempty.                                                                                                                                 |
+| `cloud_configuration_id` | `string`                                                                                                                           | `cloud_status`, `cloud_pull`           | Codex Security cloud configuration ID.                                                                                                                                                                      |
+| `repository_id`          | `string`                                                                                                                           | `cloud_start`                          | Required cloud repository identifier.                                                                                                                                                                       |
+| `repository_url`         | `string`                                                                                                                           | `cloud_start`                          | Required cloud repository URL.                                                                                                                                                                              |
+| `environment_id`         | `string`                                                                                                                           | `cloud_start`                          | Required cloud environment identifier.                                                                                                                                                                      |
+| `lookback_days`          | positive integer or `"all"`                                                                                                        | `cloud_start`                          | Defaults to `30`; `"all"` sends an unlimited lookback.                                                                                                                                                      |
 
 Unused optional fields are ignored by actions that do not read them.
 
 ## Outputs and execution model
 
-Every action returns one text content block plus structured `details` containing `action` and the action-specific object described below. The tool itself does not stream partial arguments or progress updates. `start` returns an operation immediately; a Mars job reports progress when a job manager is available, otherwise the coordinator runs its local background promise. Use `status` for durable operation state.
+Every action returns one text content block plus structured `details` containing `action` and the action-specific object described below. The tool itself does not stream partial arguments or progress updates. `start` returns an operation immediately; an OMP job reports progress when a job manager is available, otherwise the coordinator runs its local background promise. Use `status` for durable operation state.
 
 ## Action reference
 
@@ -80,7 +80,7 @@ The plan pins:
 
 For `repository`, `scoped_path`, and `working_tree`, the target digest covers in-scope tracked and untracked file paths and contents, executable bits, symlink targets, and the current HEAD (or `unborn`). `ref_diff` instead fingerprints the resolved base/head commits and their raw tree diff. Scope paths must be repository-relative, must exist and resolve inside the repository, and are normalized, deduplicated, and sorted.
 
-If `output_root` is omitted, preflight allocates a private unique directory under the project's Mars security state. A caller-supplied output directory is created during preflight if absent; its parent must already have a canonical identity. Nonempty directories require `archive_existing=true`.
+If `output_root` is omitted, preflight allocates a private unique directory under the project's OMP security state. A caller-supplied output directory is created during preflight if absent; its parent must already have a canonical identity. Nonempty directories require `archive_existing=true`.
 
 ### `start`
 
@@ -155,7 +155,7 @@ Requires `cloud_configuration_id`. It reports the current step and finished/pend
 
 ### `cloud_pull`
 
-Requires `cloud_configuration_id`. It fetches the configuration, status, and all attributed finding details, converts them to Mars's canonical schema, generates a report and SARIF, and persists a completed imported scan.
+Requires `cloud_configuration_id`. It fetches the configuration, status, and all attributed finding details, converts them to OMP's canonical schema, generates a report and SARIF, and persists a completed imported scan.
 
 Import fails closed unless the current project has an `origin` remote whose normalized repository identity matches the cloud configuration URL. Cloud coverage is recorded as `unknown` because the findings API does not expose coverage receipts. `details.importedScan` contains the new scan ID and finding count.
 
@@ -169,7 +169,7 @@ Import fails closed unless the current project has an `origin` remote whose norm
 
 Publication checks cited finding and evidence locations against real files and line counts in the reviewed tree (the pinned head worktree for `ref_diff`). Findings with missing/unreadable paths or out-of-range lines are withheld and reported in `details.droppedFindings`. Grounded paths must be repository-relative and in scope. Repeated findings with the same canonical fingerprint are deduplicated. A second successful publication call fails. If the scan session ends without publication, the scan is persisted as `partial`; a successful publication remains `completed` even if later metrics/output refresh fails.
 
-Canonical state is private and project-keyed under Mars's security state root. A completed native output directory contains:
+Canonical state is private and project-keyed under OMP's security state root. A completed native output directory contains:
 
 - `scan.json` — public scan manifest, written last as the commit marker;
 - `findings.json`;
@@ -183,18 +183,18 @@ Directories are hardened to mode `0700` and files to `0600` on non-Windows platf
 
 The `security://` namespace is read-only and project-scoped; reads reflect the current stored state:
 
-| URL | Result |
-| --- | --- |
-| `security://` | Namespace index. |
-| `security://scans` | Stored scan list. |
-| `security://scans/<scan-id>` | Scan summary and child-resource index. |
-| `security://scans/<scan-id>/manifest` | Public manifest JSON, including the plan. |
-| `security://scans/<scan-id>/findings` | Finding list. |
+| URL                                                | Result                                                  |
+| -------------------------------------------------- | ------------------------------------------------------- |
+| `security://`                                      | Namespace index.                                        |
+| `security://scans`                                 | Stored scan list.                                       |
+| `security://scans/<scan-id>`                       | Scan summary and child-resource index.                  |
+| `security://scans/<scan-id>/manifest`              | Public manifest JSON, including the plan.               |
+| `security://scans/<scan-id>/findings`              | Finding list.                                           |
 | `security://scans/<scan-id>/findings/<finding-id>` | Rendered finding, locations, evidence, and remediation. |
-| `security://scans/<scan-id>/coverage` | Coverage JSON. |
-| `security://scans/<scan-id>/report` | Markdown report, when present. |
-| `security://scans/<scan-id>/sarif` | SARIF JSON, when present. |
-| `security://scans/<scan-id>/provenance` | Redacted provenance JSON. |
+| `security://scans/<scan-id>/coverage`              | Coverage JSON.                                          |
+| `security://scans/<scan-id>/report`                | Markdown report, when present.                          |
+| `security://scans/<scan-id>/sarif`                 | SARIF JSON, when present.                               |
+| `security://scans/<scan-id>/provenance`            | Redacted provenance JSON.                               |
 
 Use `security_scan` actions or explicit security commands for mutations; URI reads never validate, import, cancel, or otherwise modify state.
 
@@ -203,22 +203,22 @@ Use `security_scan` actions or explicit security commands for mutations; URI rea
 Plan and launch a repository scan:
 
 ```json
-{"action":"preflight","target_kind":"repository","exclude_paths":["vendor","dist"]}
+{ "action": "preflight", "target_kind": "repository", "exclude_paths": ["vendor", "dist"] }
 ```
 
 ```json
-{"action":"start","plan_id":"secplan_<id>"}
+{ "action": "start", "plan_id": "secplan_<id>" }
 ```
 
 Plan an exact revision diff with an external output directory:
 
 ```json
 {
-  "action": "preflight",
-  "target_kind": "ref_diff",
-  "base_revision": "origin/main",
-  "head_revision": "HEAD",
-  "output_root": "/tmp/mars-security-review"
+	"action": "preflight",
+	"target_kind": "ref_diff",
+	"base_revision": "origin/main",
+	"head_revision": "HEAD",
+	"output_root": "/tmp/omp-security-review"
 }
 ```
 
@@ -226,14 +226,12 @@ Validate a finding:
 
 ```json
 {
-  "action": "validate",
-  "scan_id": "secscan_<id>",
-  "finding_id": "secfinding_<id>",
-  "validation_status": "validated",
-  "validation_summary": "Reproduced with an untrusted archive entry.",
-  "validation_evidence": [
-    {"label":"Reproduction","explanation":"The entry writes outside the extraction root."}
-  ]
+	"action": "validate",
+	"scan_id": "secscan_<id>",
+	"finding_id": "secfinding_<id>",
+	"validation_status": "validated",
+	"validation_summary": "Reproduced with an untrusted archive entry.",
+	"validation_evidence": [{ "label": "Reproduction", "explanation": "The entry writes outside the extraction root." }]
 }
 ```
 
@@ -241,17 +239,17 @@ Explicitly start and later import a cloud scan:
 
 ```json
 {
-  "action": "cloud_start",
-  "repository_id": "repo_<id>",
-  "repository_url": "https://github.com/owner/repo",
-  "environment_id": "env_<id>",
-  "lookback_days": 30,
-  "credential_id": 7
+	"action": "cloud_start",
+	"repository_id": "repo_<id>",
+	"repository_url": "https://github.com/owner/repo",
+	"environment_id": "env_<id>",
+	"lookback_days": 30,
+	"credential_id": 7
 }
 ```
 
 ```json
-{"action":"cloud_pull","cloud_configuration_id":"scan_<id>","credential_id":7}
+{ "action": "cloud_pull", "cloud_configuration_id": "scan_<id>", "credential_id": 7 }
 ```
 
 ## Errors and constraints

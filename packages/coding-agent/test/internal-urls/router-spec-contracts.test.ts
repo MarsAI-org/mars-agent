@@ -9,6 +9,7 @@ import {
 	type ProtocolHandler,
 	type SchemeSpec,
 } from "@marsai-org/coding-agent/internal-urls";
+import { registerArtifactsDir } from "@marsai-org/coding-agent/internal-urls/registry-helpers";
 import type { ToolSession } from "@marsai-org/coding-agent/tools";
 import { resolveApproval } from "@marsai-org/coding-agent/tools/approval";
 import { WriteTool } from "@marsai-org/coding-agent/tools/write";
@@ -94,53 +95,6 @@ describe("InternalUrlRouter.register invariants", () => {
 		expect(router.isBuiltin("fixture")).toBe(false);
 		expect(router.isBuiltin("LOCAL")).toBe(true);
 	});
-
-	it("registers aliases that share the canonical handler and spec", () => {
-		const router = InternalUrlRouter.instance();
-		router.register({
-			...fixture({ backing: "virtual", selectors: "lines", immutable: true }),
-			aliases: ["fixture-alias"],
-		});
-		expect(router.canHandle("fixture://x")).toBe(true);
-		expect(router.canHandle("fixture-alias://x")).toBe(true);
-		expect(router.getHandler("fixture-alias")).toBe(router.getHandler("fixture"));
-		expect(router.spec("fixture-alias")).toEqual(router.spec("fixture"));
-	});
-
-	it("registers constructor-time aliases as built-ins and advertises only the canonical scheme", () => {
-		const router = InternalUrlRouter.instance();
-		expect(router.isBuiltin("mars")).toBe(true);
-		expect(router.isBuiltin("OMP")).toBe(true);
-		const lines = router.describe({
-			skillUriAccess: false,
-			ruleCount: 0,
-			securityEnabled: false,
-			settingsApproval: false,
-		});
-		expect(lines.some(line => line.startsWith("`mars://`"))).toBe(true);
-		expect(lines.some(line => line.startsWith("`omp://`"))).toBe(false);
-	});
-
-	it("refuses an alias that is already registered", () => {
-		const router = InternalUrlRouter.instance();
-		expect(() =>
-			router.register({
-				...fixture({ backing: "virtual", selectors: "lines", immutable: true }),
-				aliases: ["local"],
-			}),
-		).toThrow("local:// is already registered");
-	});
-
-	it("unregisters every alias with its canonical scheme", () => {
-		const router = InternalUrlRouter.instance();
-		router.register({
-			...fixture({ backing: "virtual", selectors: "lines", immutable: true }),
-			aliases: ["fixture-alias"],
-		});
-		expect(router.unregister("fixture")).toBe(true);
-		expect(router.canHandle("fixture://x")).toBe(false);
-		expect(router.canHandle("fixture-alias://x")).toBe(false);
-	});
 });
 
 describe("InternalUrlRouter URL shape", () => {
@@ -148,7 +102,6 @@ describe("InternalUrlRouter URL shape", () => {
 		const router = InternalUrlRouter.instance();
 		expect(router.normalize("local:/notes.md")).toBe("local://notes.md");
 		expect(router.normalize("vault:/Work/a.md")).toBe("vault:/Work/a.md");
-		expect(router.normalize("artifact:/3")).toBe("artifact:/3");
 	});
 
 	it("strips a filesystem path prefixed onto an aliasing scheme's URL", () => {
@@ -166,7 +119,7 @@ describe("InternalUrlRouter URL shape", () => {
 		expect(router.normalize("/home/me/repo/local:/notes.md")).toBe("/home/me/repo/local:/notes.md");
 		// A prefix that is itself a URL, or a scheme without the alias, is not repaired.
 		expect(router.normalize("https://host/local://x")).toBe("https://host/local://x");
-		expect(router.normalize("/repo/artifact://3")).toBe("/repo/artifact://3");
+		expect(router.normalize("/repo/skill://x")).toBe("/repo/skill://x");
 	});
 
 	it("never treats a URL query as a glob, but keeps path globs", () => {
@@ -187,17 +140,16 @@ describe("InternalUrlRouter URL shape", () => {
 });
 
 describe("InternalUrlRouter.requireLocal diagnostics", () => {
-	it("surfaces the handler's not-found detail for an unknown artifact id", async () => {
+	it("surfaces the handler's not-found detail for an unknown agent output id", async () => {
 		const artifactsDir = await fs.mkdtemp(path.join(os.tmpdir(), "router-require-local-"));
+		const unregister = registerArtifactsDir(artifactsDir);
 		try {
-			await Bun.write(path.join(artifactsDir, "4.bash.log"), "log\n");
-			const context = {
-				localProtocolOptions: { getArtifactsDir: () => artifactsDir, getSessionId: () => "s" },
-			};
-			await expect(InternalUrlRouter.instance().requireLocal("artifact://9", "find", context)).rejects.toThrow(
-				"Cannot find artifact://9: Artifact 9 not found. Available: 4",
+			await Bun.write(path.join(artifactsDir, "reviewer_0.md"), "report\n");
+			await expect(InternalUrlRouter.instance().requireLocal("agent://reviewer_9", "find", {})).rejects.toThrow(
+				"Cannot find agent://reviewer_9: Not found: reviewer_9",
 			);
 		} finally {
+			unregister();
 			await fs.rm(artifactsDir, { recursive: true, force: true });
 		}
 	});
@@ -217,7 +169,7 @@ describe("InternalUrlRouter write approval", () => {
 			settings: Settings.isolated(),
 		};
 		const tool = new WriteTool(session);
-		for (const target of ["artifact://3", "history://Worker", "skill://docs/SKILL.md"]) {
+		for (const target of ["history://Worker", "skill://docs/SKILL.md"]) {
 			expect(resolveApproval(tool, { path: target, content: "x" }, "always-ask")).toMatchObject({
 				policy: "deny",
 				source: "tool",

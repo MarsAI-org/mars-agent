@@ -1,5 +1,5 @@
 /**
- * Regression for the Windows `bun install -g` update path: when a `mars`
+ * Regression for the Windows `bun install -g` update path: when an `omp`
  * process is running, bun cannot overwrite a locked
  * `node_modules/@marsai-org/natives/native/pi_natives.win32-x64.node` during
  * package update and silently keeps the old binary next to the new ESM
@@ -8,7 +8,7 @@
  *
  * The fix has two halves, both pinned by this test:
  *   1. The loader stages `nativeDir/<filename>.node` → `versionedDir/<filename>.node`
- *      (per-package-version cache under `~/.mars/natives/<version>/`) so the
+ *      (per-package-version cache under `~/.omp/natives/<version>/`) so the
  *      running process holds its OS-level handle on a path bun is never asked
  *      to overwrite. Gated to Windows + node_modules installs + non-compiled
  *      mode by `shouldStageNodeModulesAddon`.
@@ -33,8 +33,8 @@ import {
 } from "../native/loader-state.js";
 import packageJson from "../package.json" with { type: "json" };
 
-const winNodeModulesNativeDir = "C:\\Users\\Admin\\node_modules\\@marsai-org\\natives\\native";
-const winWorkspaceNativeDir = "C:\\Users\\Admin\\dev\\mars-agent\\packages\\natives\\native";
+const winNodeModulesNativeDir = "C:\\Users\\Admin\\node_modules\\@oh-my-pi\\pi-natives\\native";
+const winWorkspaceNativeDir = "C:\\Users\\Admin\\dev\\oh-my-pi\\packages\\natives\\native";
 const posixNodeModulesNativeDir = "/home/u/proj/node_modules/@marsai-org/natives/native";
 
 describe("windows native addon staging", () => {
@@ -87,8 +87,8 @@ describe("windows native addon staging", () => {
 	});
 
 	it("prepends versionedDir candidates ahead of node_modules when staging on Windows", () => {
-		const versionedDir = "C:\\Users\\Admin\\.mars\\natives\\15.0.1";
-		const userDataDir = "C:\\Users\\Admin\\AppData\\Local\\mars";
+		const versionedDir = "C:\\Users\\Admin\\.omp\\natives\\15.0.1";
+		const userDataDir = "C:\\Users\\Admin\\AppData\\Local\\omp";
 		const candidates = resolveLoaderCandidates({
 			addonFilenames: getAddonFilenames({ tag: "win32-x64", arch: "x64", variant: "baseline" }),
 			isCompiledBinary: false,
@@ -173,15 +173,11 @@ describe("windows native addon staging", () => {
 	});
 
 	it("removes only older version directories after the current native version loads", async () => {
-		const nativesDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-natives-cache-"));
+		const nativesDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-natives-cache-"));
 		const currentMajor = Number.parseInt(packageJson.version, 10);
 		const futureVersion = `${currentMajor + 1}.0.0`;
-		// Derive the surrounding versions from the package's own major so the case
-		// keeps testing "older than current" regardless of the release line. The
-		// literals used to be hardcoded to a 15.x line, which stopped being older
-		// than the current version once the project shipped its own 0.x line.
-		const staleVersion = `${currentMajor}.0.0`;
-		const freshVersion = `${currentMajor}.0.1`;
+		const staleVersion = "15.10.11";
+		const freshVersion = "15.10.12";
 		try {
 			await fs.mkdir(path.join(nativesDir, staleVersion));
 			await fs.mkdir(path.join(nativesDir, freshVersion));

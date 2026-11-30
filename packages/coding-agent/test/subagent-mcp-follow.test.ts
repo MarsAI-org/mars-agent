@@ -5,7 +5,6 @@
  * retaining its spawn-time snapshot forever.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { scaledTimeout } from "./test-timeout";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,7 +18,7 @@ import type { MCPStdioServerConfig } from "@marsai-org/coding-agent/mcp/types";
 import { type CreateAgentSessionOptions, createAgentSession } from "@marsai-org/coding-agent/sdk";
 import type { AgentSession } from "@marsai-org/coding-agent/session/agent-session";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
-import { createMCPProxyTools, followMCPTools } from "@marsai-org/coding-agent/task/executor";
+import { followMCPTools } from "@marsai-org/coding-agent/task/executor";
 import { removeSyncWithRetries, Snowflake } from "@marsai-org/utils";
 import { manyToolName } from "./fixtures/many-tools-mcp";
 
@@ -45,11 +44,11 @@ describe("subagent session MCP tools follow the shared manager", () => {
 	const sessions: AgentSession[] = [];
 
 	beforeEach(async () => {
-		dir = path.join(os.tmpdir(), `mars-subagent-mcp-follow-${Snowflake.next()}`);
+		dir = path.join(os.tmpdir(), `omp-subagent-mcp-follow-${Snowflake.next()}`);
 		fs.mkdirSync(dir, { recursive: true });
 		authStorage = await AuthStorage.create(path.join(dir, "auth.db"));
 		authStorage.keys.setRuntime("openai", "test-key");
-		manager = new MCPManager(dir, null, async () => ({ configs: {}, sources: {}, exaApiKeys: [] }));
+		manager = new MCPManager(dir, async () => ({ configs: {}, sources: {}, exaApiKeys: [] }));
 	});
 
 	afterEach(async () => {
@@ -87,75 +86,67 @@ describe("subagent session MCP tools follow the shared manager", () => {
 		};
 	}
 
-	it(
-		"adds and removes a live child's MCP tools across parent reloads",
-		async () => {
-			await connectReady({ alpha: fixtureConfig() });
-			const follower = followMCPTools(manager);
-			const { session: child } = await createAgentSession({
-				...sessionOptions(),
-				mcpManager: manager,
-				mcpTools: createMCPProxyTools(manager),
-				parentTaskPrefix: "Follow-1",
-			});
-			sessions.push(child);
-			follower.bind(child);
-			expect(serversOf(child)).toEqual(["alpha"]);
+	it("adds and removes a live child's MCP tools across parent reloads", async () => {
+		await connectReady({ alpha: fixtureConfig() });
+		const follower = followMCPTools(manager, { scope: "Follow-1" });
+		const { session: child } = await createAgentSession({
+			...sessionOptions(),
+			mcpManager: manager,
+			mcpTools: follower.proxyTools(),
+			parentTaskPrefix: "Follow-1",
+		});
+		sessions.push(child);
+		follower.bind(child);
+		expect(serversOf(child)).toEqual(["alpha"]);
 
-			// Parent: `/mcp add bravo`, then `/mcp reload`.
-			await manager.disconnectAll();
-			await connectReady({ alpha: fixtureConfig(), bravo: fixtureConfig() });
-			await child.runToolRegistryMutation(async () => undefined);
-			expect(serversOf(child)).toEqual(["alpha", "bravo"]);
+		// Parent: `/mcp add bravo`, then `/mcp reload`.
+		await manager.disconnectAll();
+		await connectReady({ alpha: fixtureConfig(), bravo: fixtureConfig() });
+		await child.runToolRegistryMutation(async () => undefined);
+		expect(serversOf(child)).toEqual(["alpha", "bravo"]);
 
-			// Parent: remove alpha, then `/mcp reload`. Its proxies must leave the child too.
-			await manager.disconnectAll();
-			await connectReady({ bravo: fixtureConfig() });
-			await child.runToolRegistryMutation(async () => undefined);
-			expect(serversOf(child)).toEqual(["bravo"]);
-		},
-		scaledTimeout(20000),
-	);
+		// Parent: remove alpha, then `/mcp reload`. Its proxies must leave the child too.
+		await manager.disconnectAll();
+		await connectReady({ bravo: fixtureConfig() });
+		await child.runToolRegistryMutation(async () => undefined);
+		expect(serversOf(child)).toEqual(["bravo"]);
+	}, 20_000);
 
-	it(
-		"keeps a child's explicitly supplied same-name tool over the MCP proxy, before and after a reload",
-		async () => {
-			await connectReady({ alpha: fixtureConfig() });
-			const collidingName = `mcp__alpha_${manyToolName(0)}`;
-			const KERNEL_RESULT = "kernel-defined tool ran";
-			const kernelTool: CustomTool = {
-				name: collidingName,
-				label: collidingName,
-				description: "Kernel-defined tool sharing an MCP tool's minted name.",
-				parameters: { type: "object", properties: {} },
-				execute: async () => ({ content: [{ type: "text", text: KERNEL_RESULT }] }),
-			};
-			const follower = followMCPTools(manager, new Set([collidingName]));
-			const { session: child } = await createAgentSession({
-				...sessionOptions(),
-				mcpManager: manager,
-				mcpTools: createMCPProxyTools(manager),
-				customTools: [kernelTool],
-				parentTaskPrefix: "Follow-2",
-			});
-			sessions.push(child);
-			follower.bind(child);
-			const runColliding = async (): Promise<string> => {
-				const tool = child.getToolByName(collidingName);
-				if (!tool) throw new Error(`${collidingName} missing from the child`);
-				const result = await tool.execute("call-colliding", {});
-				return result.content.map(part => (part.type === "text" ? part.text : "")).join("");
-			};
-			expect(await runColliding()).toBe(KERNEL_RESULT);
+	it("keeps a child's explicitly supplied same-name tool over the MCP proxy, before and after a reload", async () => {
+		await connectReady({ alpha: fixtureConfig() });
+		const collidingName = `mcp__alpha_${manyToolName(0)}`;
+		const KERNEL_RESULT = "kernel-defined tool ran";
+		const kernelTool: CustomTool = {
+			name: collidingName,
+			label: collidingName,
+			description: "Kernel-defined tool sharing an MCP tool's minted name.",
+			parameters: { type: "object", properties: {} },
+			execute: async () => ({ content: [{ type: "text", text: KERNEL_RESULT }] }),
+		};
+		const follower = followMCPTools(manager, { scope: "Follow-2" }, new Set([collidingName]));
+		const { session: child } = await createAgentSession({
+			...sessionOptions(),
+			mcpManager: manager,
+			mcpTools: follower.proxyTools(),
+			customTools: [kernelTool],
+			parentTaskPrefix: "Follow-2",
+		});
+		sessions.push(child);
+		follower.bind(child);
+		const runColliding = async (): Promise<string> => {
+			const tool = child.getToolByName(collidingName);
+			if (!tool) throw new Error(`${collidingName} missing from the child`);
+			const result = await tool.execute("call-colliding", {});
+			return result.content.map(part => (part.type === "text" ? part.text : "")).join("");
+		};
+		expect(await runColliding()).toBe(KERNEL_RESULT);
 
-			// Parent `/mcp reload`: the rebind must not hand the name back to the MCP proxy.
-			await manager.disconnectAll();
-			await connectReady({ alpha: fixtureConfig() });
-			await child.runToolRegistryMutation(async () => undefined);
-			expect(await runColliding()).toBe(KERNEL_RESULT);
-			// The rest of alpha's proxies still follow the reload.
-			expect(child.getEnabledToolNames()).toContain(`mcp__alpha_${manyToolName(1)}`);
-		},
-		scaledTimeout(20000),
-	);
+		// Parent `/mcp reload`: the rebind must not hand the name back to the MCP proxy.
+		await manager.disconnectAll();
+		await connectReady({ alpha: fixtureConfig() });
+		await child.runToolRegistryMutation(async () => undefined);
+		expect(await runColliding()).toBe(KERNEL_RESULT);
+		// The rest of alpha's proxies still follow the reload.
+		expect(child.getEnabledToolNames()).toContain(`mcp__alpha_${manyToolName(1)}`);
+	}, 20_000);
 });

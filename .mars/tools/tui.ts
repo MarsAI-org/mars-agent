@@ -1,9 +1,8 @@
 /**
  * Project-local `tui` tool: run and debug pi-tui apps headlessly. Each session
- * spawns a TypeScript/JavaScript entry or executable on a Bun-native PTY — a
- * real controlling terminal, so capability probes, SIGWINCH resizes, and
- * immediate-mode hosts all behave as in production — with `MARS_TUI_DEBUG`
- * pointed at the unix socket served by a mars/pi-tui host. Injected input
+ * spawns a TypeScript/JavaScript entry or executable on a real PTY: ConPTY on
+ * Windows, Bun's controlling terminal on POSIX. `OMP_TUI_DEBUG` points at the
+ * local IPC endpoint served by an omp/pi-tui host. Injected input
  * rides the app's own input path, while renderer and component queries inspect
  * the last painted frame.
  *
@@ -20,15 +19,23 @@
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import * as net from "node:net";
 import { inflateSync } from "node:zlib";
 import type * as CanvasModule from "@napi-rs/canvas";
+import {
+	IpcConnection,
+	ipcEndpoint,
+	normalizePtyDimensions,
+	type PtyArgvStartOptions,
+	type PtyDimensions,
+	PtySession,
+} from "@marsai-org/natives";
+import { $which, isCompiledBinary } from "@marsai-org/utils";
 import type * as KittyVt from "kitty-vt-wasm";
 import type { Color, KittyEvent, KittyTerminal } from "kitty-vt-wasm";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-/** Minimal slice of the host schema builder (`mars.zod`) this tool uses. */
+/** Minimal slice of the host schema builder (`omp.zod`) this tool uses. */
 interface Schema {
 	describe(text: string): Schema;
 	optional(): Schema;
@@ -50,7 +57,10 @@ interface ToolUpdate {
 	details?: Record<string, unknown>;
 }
 interface ToolResult {
-	content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+	content: (
+		| { type: "text"; text: string }
+		| { type: "image"; data: string; mimeType: string }
+	)[];
 	details?: Record<string, unknown>;
 }
 
@@ -98,9 +108,11 @@ let vtApi: Promise<typeof KittyVt> | null = null;
 
 function loadVt() {
 	// Lazy import: a missing optional install must degrade `start`, not fail tool load.
-	vtApi ??= import("kitty-vt-wasm").catch(error => {
+	vtApi ??= import("kitty-vt-wasm").catch((error) => {
 		vtApi = null;
-		throw new Error(`screen emulation needs kitty-vt-wasm — run \`bun install\` in .mars/tools (${error})`);
+		throw new Error(
+			`screen emulation needs kitty-vt-wasm — run \`bun install\` in .omp/tools (${error})`,
+		);
 	});
 	return vtApi;
 }
@@ -185,12 +197,15 @@ async function loadCanvas() {
 		// Lazy import: a missing optional install must degrade `shot`, not fail tool load.
 		mod = await import("@napi-rs/canvas");
 	} catch (error) {
-		throw new Error(`shot needs @napi-rs/canvas — run \`bun install\` in .mars/tools (${error})`);
+		throw new Error(
+			`shot needs @napi-rs/canvas — run \`bun install\` in .omp/tools (${error})`,
+		);
 	}
-	const families = mod.GlobalFonts.families.map(entry => entry.family);
+	const families = mod.GlobalFonts.families.map((entry) => entry.family);
 	const stack = ["Menlo"];
 	const nerd =
-		families.find(family => /nerd font mono/i.test(family)) ?? families.find(family => /nerd font/i.test(family));
+		families.find((family) => /nerd font mono/i.test(family)) ??
+		families.find((family) => /nerd font/i.test(family));
 	if (nerd) stack.push(nerd);
 	for (const wanted of [
 		"Apple Braille",
@@ -205,7 +220,7 @@ async function loadCanvas() {
 	canvasApi = {
 		create: mod.createCanvas,
 		load: mod.loadImage,
-		stack: stack.map(family => `"${family}"`).join(", "),
+		stack: stack.map((family) => `"${family}"`).join(", "),
 	};
 	return canvasApi;
 }
@@ -229,7 +244,7 @@ function lerpColor(from: number, to: number, t: number): number {
  * Terminal emulation fed every PTY byte: kitty's real core (screen.c +
  * vt-parser.c compiled to wasm via kitty-vt-wasm), so SGR, rewrap-on-resize,
  * scrollback, graphemes, and wide chars behave exactly as in kitty. Any
- * session — mars-tui host or not — can be read as plain text (`snapshot`) or
+ * session — omp-tui host or not — can be read as plain text (`snapshot`) or
  * rasterized to pixels (`png`). Backs the `screen`/`shot` ops, the socketless
  * `text` fallback, and the after-screenshot on input ops. Query replies the
  * core emits (DA, DECRQSS, XTGETTCAP, OSC color queries) surface on
@@ -264,10 +279,10 @@ export class Screen {
 			scrollback: 2000,
 		});
 		const screen = new Screen(term);
-		term.onOutput = bytes => screen.onReply?.(bytes);
+		term.onOutput = (bytes) => screen.onReply?.(bytes);
 		// Image transmissions are kept for `shot`; the handler also keeps
 		// core logs and other host events off the host's stderr.
-		term.onEvent = event => {
+		term.onEvent = (event) => {
 			if (event.type === "graphics_command") screen.#graphics(event);
 		};
 		return screen;
@@ -294,7 +309,10 @@ export class Screen {
 		if (cmd.payload) pending.chunks.push(Buffer.from(cmd.payload, "base64"));
 		if (cmd.more) return;
 		this.#pending = null;
-		let bytes: Buffer = pending.chunks.length === 1 ? pending.chunks[0] : Buffer.concat(pending.chunks);
+		let bytes: Buffer =
+			pending.chunks.length === 1
+				? pending.chunks[0]
+				: Buffer.concat(pending.chunks);
 		if (pending.compressed) {
 			try {
 				bytes = inflateSync(bytes);
@@ -350,7 +368,8 @@ export class Screen {
 		}
 		const channels = image.format === 24 ? 3 : 4;
 		const { width, height } = image;
-		if (!width || !height || image.bytes.length < width * height * channels) return null;
+		if (!width || !height || image.bytes.length < width * height * channels)
+			return null;
 		const off = create(width, height);
 		const ctx = off.getContext("2d");
 		const data = ctx.createImageData(width, height);
@@ -377,10 +396,13 @@ export class Screen {
 		if (history > 0) {
 			const total = term.scrollbackLength;
 			for (let i = Math.max(0, total - history); i < total; i++) {
-				out.push(`┆${(term.scrollbackLine(i) ?? "").replace(PLACEHOLDER_RE, "▒")}`);
+				out.push(
+					`┆${(term.scrollbackLine(i) ?? "").replace(PLACEHOLDER_RE, "▒")}`,
+				);
 			}
 		}
-		for (let y = 0; y < term.rows; y++) out.push(`│${term.line(y).replace(PLACEHOLDER_RE, "▒")}`);
+		for (let y = 0; y < term.rows; y++)
+			out.push(`│${term.line(y).replace(PLACEHOLDER_RE, "▒")}`);
 		return out.join("\n");
 	}
 
@@ -445,7 +467,11 @@ export class Screen {
 					// Image placeholder: fg encodes the image id, combining
 					// diacritics the tile row/col; omitted diacritics continue
 					// the previous cell's run (kitty spec).
-					const id = cell.fg ? ("rgb" in cell.fg ? cell.fg.rgb : cell.fg.index) : 0;
+					const id = cell.fg
+						? "rgb" in cell.fg
+							? cell.fg.rgb
+							: cell.fg.index
+						: 0;
 					const row = rowcolIndex.get(cell.combining[0]?.codePointAt(0) ?? -1);
 					const col = rowcolIndex.get(cell.combining[1]?.codePointAt(0) ?? -1);
 					const prev = holders.at(-1);
@@ -475,8 +501,11 @@ export class Screen {
 		}
 		// Decode every image referenced by a placement or placeholder cell.
 		const placements = term.graphicsPlacements();
-		const drawable = new Map<number, CanvasModule.Image | CanvasModule.Canvas>();
-		const wanted = new Set(holders.map(holder => holder.id));
+		const drawable = new Map<
+			number,
+			CanvasModule.Image | CanvasModule.Canvas
+		>();
+		const wanted = new Set(holders.map((holder) => holder.id));
 		for (const placement of placements) {
 			if (!placement.unicodePlacement) wanted.add(placement.imageId);
 		}
@@ -486,7 +515,9 @@ export class Screen {
 			const image = await this.#decodeImage(create, load, stored);
 			if (image) drawable.set(id, image);
 		}
-		const direct = placements.filter(placement => !placement.unicodePlacement).sort((a, b) => a.zIndex - b.zIndex);
+		const direct = placements
+			.filter((placement) => !placement.unicodePlacement)
+			.sort((a, b) => a.zIndex - b.zIndex);
 		const drawDirect = (placement: (typeof direct)[number]) => {
 			const image = drawable.get(placement.imageId);
 			if (!image) return;
@@ -494,11 +525,29 @@ export class Screen {
 			// assumes 10x20px cells when sizing them.
 			const spanCols = placement.numCols || Math.ceil(image.width / 10);
 			const spanRows = placement.numRows || Math.ceil(image.height / 20);
-			ctx.drawImage(image, placement.col * CW, placement.row * CH, spanCols * CW, spanRows * CH);
+			ctx.drawImage(
+				image,
+				placement.col * CW,
+				placement.row * CH,
+				spanCols * CW,
+				spanRows * CH,
+			);
 		};
 		// kitty z-order: negative z-index draws under text, the rest above.
-		for (const placement of direct) if (placement.zIndex < 0) drawDirect(placement);
-		for (const { px, py, ch, fg, deco, bold, italic, underline, strike, span } of cells) {
+		for (const placement of direct)
+			if (placement.zIndex < 0) drawDirect(placement);
+		for (const {
+			px,
+			py,
+			ch,
+			fg,
+			deco,
+			bold,
+			italic,
+			underline,
+			strike,
+			span,
+		} of cells) {
 			if (underline) {
 				// Coarse style fidelity: double gets two bars; straight,
 				// curly, dotted, and dashed all render as one.
@@ -537,15 +586,22 @@ export class Screen {
 				}
 				continue;
 			}
-			ctx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}` + `${FONT_PX}px ${stack}`;
+			ctx.font =
+				`${italic ? "italic " : ""}${bold ? "bold " : ""}` +
+				`${FONT_PX}px ${stack}`;
 			ctx.fillText(ch, px, py + BASELINE);
 		}
-		for (const placement of direct) if (placement.zIndex >= 0) drawDirect(placement);
+		for (const placement of direct)
+			if (placement.zIndex >= 0) drawDirect(placement);
 		// Placeholder tiles: scale each image to its virtual grid (or the max
 		// extent seen) and draw the cell's slice.
 		const grids = new Map<number, { cols: number; rows: number }>();
 		for (const placement of placements) {
-			if (placement.unicodePlacement && placement.numCols && placement.numRows) {
+			if (
+				placement.unicodePlacement &&
+				placement.numCols &&
+				placement.numRows
+			) {
 				grids.set(placement.imageId, {
 					cols: placement.numCols,
 					rows: placement.numRows,
@@ -564,7 +620,17 @@ export class Screen {
 			if (!image || !grid) continue;
 			const sw = image.width / grid.cols;
 			const sh = image.height / grid.rows;
-			ctx.drawImage(image, holder.col * sw, holder.row * sh, sw, sh, holder.px, holder.py, CW, CH);
+			ctx.drawImage(
+				image,
+				holder.col * sw,
+				holder.row * sh,
+				sw,
+				sh,
+				holder.px,
+				holder.py,
+				CW,
+				CH,
+			);
 		}
 		const cursor = term.cursor;
 		if (cursor.visible) {
@@ -585,14 +651,14 @@ interface Waiter {
 	timer: NodeJS.Timeout;
 }
 
-/** The slice of `Bun.spawn`'s PTY handle this tool touches. */
+/** Terminal operations shared by Bun's PTY and the native ConPTY adapter. */
 interface TerminalHandle {
 	write(data: string | Uint8Array): void;
 	resize(cols: number, rows: number): void;
 	close(): void;
 }
 
-/** The slice of Bun's PTY-backed subprocess this tool touches. */
+/** Child process lifecycle owned by the TUI launcher. */
 interface Child {
 	pid: number;
 	exited: Promise<number>;
@@ -608,18 +674,20 @@ interface Session {
 	rows: number;
 	dir: string;
 	screen: Screen;
-	sock: net.Socket | null;
-	sockBuf: string;
+	sock: IpcConnection | null;
 	waiters: Waiter[];
 	raw: Buffer[];
 	rawBytes: number;
 	exit: number | null;
+	exitError: unknown;
+	closed: boolean;
 }
 
 const sessions = new Map<string, Session>();
 
 /** Appends one PTY chunk to the session's capped raw capture. */
 function capture(session: Session, chunk: Uint8Array) {
+	if (session.closed) return;
 	session.screen.feed(chunk);
 	const bytes = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
 	session.raw.push(bytes);
@@ -631,44 +699,50 @@ function capture(session: Session, chunk: Uint8Array) {
 	}
 }
 
-function connectSocket(session: Session, path: string, timeoutMs: number): Promise<boolean> {
+function connectSocket(
+	session: Session,
+	path: string,
+	timeoutMs: number,
+): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	const { promise, resolve } = Promise.withResolvers<boolean>();
-	const attempt = () => {
-		const sock = net.createConnection(path);
-		sock.on("connect", () => {
-			sock.setEncoding("utf8");
-			sock.on("data", (data: string) => {
-				session.sockBuf += data;
-				for (;;) {
-					const index = session.sockBuf.indexOf("\n");
-					if (index < 0) return;
-					const line = session.sockBuf.slice(0, index);
-					session.sockBuf = session.sockBuf.slice(index + 1);
-					const waiter = session.waiters.shift();
-					if (!waiter) continue;
-					clearTimeout(waiter.timer);
-					try {
-						waiter.resolve(JSON.parse(line));
-					} catch (error) {
-						waiter.reject(new Error(`bad response line: ${error}`));
-					}
-				}
+	const attempt = async () => {
+		let conn: IpcConnection;
+		try {
+			conn = await IpcConnection.connect(path, {
+				framing: "lines",
+				timeoutMs: Math.max(1, Math.min(1_000, deadline - Date.now())),
 			});
-			sock.on("close", () => {
-				if (session.sock === sock) session.sock = null;
-			});
-			sock.on("error", () => {});
-			session.sock = sock;
-			resolve(true);
-		});
-		sock.on("error", () => {
-			sock.destroy();
-			if (Date.now() >= deadline || session.exit !== null) resolve(false);
+		} catch {
+			if (Date.now() >= deadline || session.exit !== null || session.closed)
+				resolve(false);
 			else setTimeout(attempt, 150);
-		});
+			return;
+		}
+		if (session.closed) {
+			conn.destroy();
+			resolve(false);
+			return;
+		}
+		conn.start(
+			(frame) => {
+				const waiter = session.waiters.shift();
+				if (!waiter) return;
+				clearTimeout(waiter.timer);
+				try {
+					waiter.resolve(JSON.parse(frame));
+				} catch (error) {
+					waiter.reject(new Error(`bad response line: ${error}`));
+				}
+			},
+			() => {
+				if (session.sock === conn) session.sock = null;
+			},
+		);
+		session.sock = conn;
+		resolve(true);
 	};
-	attempt();
+	void attempt();
 	return promise;
 }
 
@@ -683,18 +757,19 @@ function request(
 		return Promise.reject(
 			new Error(
 				`session "${session.name}" has no debug socket — the app is not an ` +
-					"mars-tui host (or exited). screen/raw/send/resize/stop still work.",
+					"omp-tui host (or exited). screen/raw/send/resize/stop still work.",
 			),
 		);
 	}
-	const { promise, resolve, reject } = Promise.withResolvers<Record<string, unknown>>();
+	const { promise, resolve, reject } =
+		Promise.withResolvers<Record<string, unknown>>();
 	const timer = setTimeout(() => {
-		const index = session.waiters.findIndex(waiter => waiter.timer === timer);
+		const index = session.waiters.findIndex((waiter) => waiter.timer === timer);
 		if (index >= 0) session.waiters.splice(index, 1);
 		reject(new Error(`debug request timed out: ${JSON.stringify(body)}`));
 	}, timeoutMs);
 	session.waiters.push({ resolve, reject, timer });
-	sock.write(`${JSON.stringify(body)}\n`);
+	sock.send(JSON.stringify(body));
 	return promise;
 }
 
@@ -714,29 +789,47 @@ function sleep(ms: number): Promise<null> {
 	return promise;
 }
 
+/** Reject queued PTY output before freeing the screen's WASM state. */
+function disposeSession(session: Session) {
+	session.closed = true;
+	session.screen.onReply = null;
+	for (const waiter of session.waiters.splice(0)) {
+		clearTimeout(waiter.timer);
+		waiter.reject(new Error("Session stopped"));
+	}
+	session.sock?.destroy();
+	session.sock = null;
+	try {
+		session.proc.terminal.close();
+	} finally {
+		session.screen.dispose();
+		rmSync(session.dir, { recursive: true, force: true });
+		sessions.delete(session.name);
+	}
+}
+
 async function stopSession(session: Session): Promise<number | null> {
 	try {
 		if (session.sock) {
 			await request(session, { op: "quit" }, 2_000);
 		} else if (session.exit === null) {
-			// Non-mars-tui apps have no debug socket; Ctrl-C is the
+			// Non-omp-tui apps have no debug socket; Ctrl-C is the
 			// conventional quit chord.
 			session.proc.terminal.write("\x03");
 		}
 	} catch {
 		// Fall through to signals.
 	}
-	const exited = await Promise.race([session.proc.exited, sleep(2_000)]);
-	if (exited === null) {
-		session.proc.kill("SIGKILL");
-		await session.proc.exited.catch(() => {});
+	try {
+		const exited = await Promise.race([session.proc.exited, sleep(2_000)]);
+		if (exited === null) {
+			session.proc.kill("SIGKILL");
+			await session.proc.exited;
+		}
+		return exited ?? -9;
+	} finally {
+		disposeSession(session);
 	}
-	session.sock?.destroy();
-	session.proc.terminal.close();
-	session.screen.dispose();
-	rmSync(session.dir, { recursive: true, force: true });
-	sessions.delete(session.name);
-	return exited ?? -9;
 }
 
 // ─── Response narrowing ──────────────────────────────────────────────────────
@@ -763,14 +856,18 @@ function screenshotText(response: Record<string, unknown>): string {
 		`── viewport (window_top=${response.window_top}` +
 		`${response.alt_screen ? ", alt screen" : ""}` +
 		`${response.cursor ? `, cursor=${JSON.stringify(response.cursor)}` : ""}) ──`;
-	return `${header}\n${lines.map(line => `│${line}`).join("\n")}`;
+	return `${header}\n${lines.map((line) => `│${line}`).join("\n")}`;
 }
 
 /**
  * After-input screenshot: the renderer's viewport when a debug socket exists
  * (and answers), else the emulator's screen.
  */
-async function settled(session: Session, note: string, waitMs = 180): Promise<string> {
+async function settled(
+	session: Session,
+	note: string,
+	waitMs = 180,
+): Promise<string> {
 	await sleep(waitMs);
 	if (session.sock) {
 		try {
@@ -798,7 +895,9 @@ function renderTree(node: unknown, depth: number, out: string[]) {
 	out.push(
 		"  ".repeat(depth) +
 			`${field(node, "kind")}${typeof id === "string" ? `#${id}` : ""}` +
-			(Array.isArray(rect) ? ` [${rect[0]},${rect[1]} ${rect[2]}x${rect[3]}]` : "") +
+			(Array.isArray(rect)
+				? ` [${rect[0]},${rect[1]} ${rect[2]}x${rect[3]}]`
+				: "") +
 			(flags ? `  ${flags}` : ""),
 	);
 	const children = field(node, "children");
@@ -838,7 +937,8 @@ function visible(bytes: Buffer): string {
 		if (byte === 0x1b) out += "\\e";
 		else if (byte === 0x0a) out += "\n";
 		else if (byte === 0x0d) out += "\\r";
-		else if (byte < 0x20 || byte === 0x7f) out += `\\x${byte.toString(16).padStart(2, "0")}`;
+		else if (byte < 0x20 || byte === 0x7f)
+			out += `\\x${byte.toString(16).padStart(2, "0")}`;
 		else out += String.fromCharCode(byte);
 	}
 	return out;
@@ -890,10 +990,105 @@ function gated(gate: string, command: string[]): string[] {
 	const script = 'gate=$1; shift; while [ ! -e "$gate" ]; do sleep 0.01; done; exec "$@"';
 	return ["/bin/sh", "-c", script, "sh", gate, ...command];
 }
+/**
+ * Launch an executable directly on ConPTY. Race PID delivery against process
+ * completion so a failed spawn cannot leave start waiting for a missing callback.
+ */
+async function startWindowsPty(
+	options: PtyArgvStartOptions,
+	onData: (chunk: Uint8Array) => void,
+): Promise<Child> {
+	const pty = new PtySession();
+	const inputDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+	const started = Promise.withResolvers<number>();
+	let running = true;
+	const exited = pty
+		.startArgv(
+			options,
+			(error, chunk) => {
+				if (error) started.reject(error);
+				else onData(Buffer.from(chunk));
+			},
+			(error, pid) => {
+				if (error) started.reject(error);
+				else started.resolve(pid);
+			},
+		)
+		.then((result) => result.exitCode ?? (result.cancelled ? -9 : 1))
+		.finally(() => {
+			running = false;
+		});
+	// `close` repeats `kill` during teardown; signal the native session once.
+	const kill = () => {
+		if (!running) return;
+		running = false;
+		pty.kill();
+	};
+	try {
+		const pid = await Promise.race([
+			started.promise,
+			exited.then((code) => {
+				throw new Error(`PTY exited before reporting its pid (code ${code})`);
+			}),
+		]);
+		return {
+			pid,
+			exited,
+			kill,
+			terminal: {
+				write(data) {
+					let text: string;
+					if (typeof data === "string") {
+						text = data;
+					} else {
+						try {
+							text = inputDecoder.decode(data);
+						} catch (error) {
+							throw new Error(
+								"Windows PTY input must be valid UTF-8; raw non-UTF-8 bytes are not supported",
+								{ cause: error },
+							);
+						}
+					}
+					pty.write(text);
+				},
+				resize(cols, rows) {
+					pty.resize(cols, rows);
+				},
+				close: kill,
+			},
+		};
+	} catch (error) {
+		kill();
+		await exited.catch(() => {});
+		throw error;
+	}
+}
 
 // ─── Tool ────────────────────────────────────────────────────────────────────
 
-const factory = (mars: ToolHost) => {
+function ptyDimensions(cols: number, rows: number): PtyDimensions {
+	return process.platform === "win32"
+		? normalizePtyDimensions(cols, rows)
+		: { cols, rows };
+}
+
+/**
+ * Runtime for `file` entries. In the compiled binary `process.execPath` is omp,
+ * which would take the entry path as its first prompt, so run the `bun` on PATH
+ * (the one `bun install --cwd .omp/tools` needs). Not `BUN_BE_BUN=1`: the child
+ * would pass it to every command it runs, turning an `omp` there into Bun.
+ */
+function bunRuntime(): string {
+	if (!isCompiledBinary()) return process.execPath;
+	const bun = $which("bun");
+	if (!bun) {
+		throw new Error("`file` needs `bun` on PATH under the compiled omp; pass `bin` instead");
+	}
+	return bun;
+}
+
+const factory = (omp: ToolHost) => {
 	const startSession = async (params: TuiParams): Promise<string> => {
 		const name = params.name ?? "main";
 		if (sessions.has(name)) {
@@ -902,123 +1097,182 @@ const factory = (mars: ToolHost) => {
 		if (params.file && params.bin) {
 			throw new Error("start takes `file` or `bin`, not both");
 		}
-		// Default target: this repo's own TUI, mars itself.
+		// Default target: this repo's own TUI, omp itself.
 		const file = params.bin ? undefined : (params.file ?? "packages/coding-agent/src/cli.ts");
 		const target = file ?? params.bin ?? "";
 		const command = file
-			? [process.execPath, resolve(mars.cwd, file), ...(params.args ?? [])]
+			? [bunRuntime(), resolve(omp.cwd, file), ...(params.args ?? [])]
 			: [target, ...(params.args ?? [])];
 
-		const rows = params.rows ?? 30;
-		const cols = params.cols ?? 100;
-		const dir = mkdtempSync(join(tmpdir(), `mars-tui-${name}-`));
-		const sockPath = join(dir, "debug.sock");
-		const gatePath = join(dir, "spawn.gate");
-		const screen = await Screen.create(cols, rows);
-		// The PTY data callback closes over `session`; Bun.spawn returns
-		// synchronously and the callback fires on the event loop, so the
-		// binding is assigned before the first chunk can arrive.
-		let session: Session;
-		let proc: Child;
+		const { cols, rows } = ptyDimensions(params.cols ?? 100, params.rows ?? 30);
+		const dir = mkdtempSync(join(tmpdir(), `omp-tui-${name}-`));
+		let screen: Screen | undefined;
+		let session: Session | undefined;
+		// Native output may arrive before the PID promise resumes. Buffer it until
+		// the session and its terminal query-reply sink have both been initialized.
+		const pending: Uint8Array[] = [];
+		const onData = (chunk: Uint8Array) => {
+			if (session) capture(session, chunk);
+			else pending.push(chunk);
+		};
 		try {
-			const spawned = Bun.spawn(gated(gatePath, command), {
-				cwd: mars.cwd,
-				env: {
-					...process.env,
-					MARS_TUI_DEBUG: sockPath,
-					TERM: "xterm-256color",
-					COLORTERM: "truecolor",
-				},
-				terminal: {
-					cols,
-					rows,
-					data(_terminal, chunk) {
-						capture(session, chunk);
-					},
-				},
-			});
-			const terminal = spawned.terminal;
-			if (!terminal) throw new Error("Bun.spawn did not create a PTY");
-			writeFileSync(gatePath, "");
-			proc = {
-				pid: spawned.pid,
-				exited: spawned.exited,
-				terminal,
-				kill(signal) {
-					spawned.kill(signal);
-				},
+			screen = await Screen.create(cols, rows);
+			const sockPath = ipcEndpoint(dir, "debug");
+			const env = {
+				OMP_TUI_DEBUG: sockPath,
+				TERM: "xterm-256color",
+				COLORTERM: "truecolor",
 			};
+			let proc: Child;
+			if (process.platform === "win32") {
+				proc = await startWindowsPty(
+					{
+						application: command[0],
+						args: command.slice(1),
+						cwd: omp.cwd,
+						env,
+						cols,
+						rows,
+					},
+					onData,
+				);
+			} else {
+				const gatePath = join(dir, "spawn.gate");
+				const spawned = Bun.spawn(gated(gatePath, command), {
+					cwd: omp.cwd,
+					env: { ...process.env, ...env },
+					terminal: {
+						cols,
+						rows,
+						data(_terminal, chunk) {
+							onData(chunk);
+						},
+					},
+				});
+				const terminal = spawned.terminal;
+				if (!terminal) throw new Error("Bun.spawn did not create a PTY");
+				writeFileSync(gatePath, "");
+				proc = {
+					pid: spawned.pid,
+					exited: spawned.exited,
+					terminal,
+					kill(signal) {
+						spawned.kill(signal);
+					},
+				};
+			}
+			// ConPTY emits ESC[6n on startup and the native layer pre-answers it
+			// (crates/pi-natives/src/pty.rs, "ConPTY sends ESC[6n"). Drop only the
+			// screen's duplicate reply to that first query; keep later cursor
+			// reports and any other replies sharing the same output buffer.
+			let hostCursorHandshake = process.platform === "win32";
+			screen.onReply = (bytes) => {
+				if (hostCursorHandshake) {
+					const reply = Buffer.from(
+						bytes.buffer,
+						bytes.byteOffset,
+						bytes.byteLength,
+					).toString();
+					const cursor = /\x1b\[\d+;\d+R/.exec(reply);
+					if (cursor) {
+						hostCursorHandshake = false;
+						const remaining =
+							reply.slice(0, cursor.index) +
+							reply.slice(cursor.index + cursor[0].length);
+						if (remaining) proc.terminal.write(remaining);
+						return;
+					}
+				}
+				proc.terminal.write(bytes);
+			};
+			session = {
+				name,
+				target,
+				proc,
+				cols,
+				rows,
+				dir,
+				screen,
+				sock: null,
+				waiters: [],
+				raw: [],
+				rawBytes: 0,
+				exit: null,
+				exitError: null,
+				closed: false,
+			};
+			const active = session;
+			proc.exited.then(
+				(code) => {
+					active.exit = code;
+				},
+				(error) => {
+					active.exit = 1;
+					active.exitError = error;
+				},
+			);
+			for (const chunk of pending) capture(session, chunk);
+			pending.length = 0;
+			sessions.set(name, session);
+
+			const deadline = Date.now() + (params.timeout ?? 15) * 1000;
+			const connected = await connectSocket(
+				session,
+				sockPath,
+				(params.timeout ?? 15) * 1000,
+			);
+			if (session.exit !== null) {
+				const tail = visible(Buffer.concat(session.raw)).slice(-3000);
+				if (session.exitError) throw session.exitError;
+				throw new Error(
+					`"${target}" exited immediately (code ${session.exit}).\n` +
+						`terminal tail: ${tail || "(empty)"}`,
+				);
+			}
+			let text = `session "${name}": ${target} pid=${proc.pid} pty=${cols}x${rows}`;
+			if (connected) {
+				// The socket binds at terminal entry, before the first frame
+				// paints; retry until the snapshot exists so `start` reliably
+				// returns the opening screenshot.
+				let shot = await request(session, { op: "text" });
+				while (
+					shot.ok === false &&
+					String(shot.error ?? "").includes("no frame painted yet") &&
+					session.exit === null &&
+					Date.now() < deadline
+				) {
+					await sleep(50);
+					shot = await request(session, { op: "text" });
+				}
+				text += `\n${screenshotText(shot)}`;
+			} else {
+				text +=
+					"\n(no debug socket: app is not an omp-tui host; `send` injects " +
+					"input, `screen` renders the emulated display)" +
+					`\n${session.screen.snapshot()}`;
+			}
+			return text;
 		} catch (error) {
-			screen.dispose();
-			rmSync(dir, { recursive: true, force: true });
+			if (session) {
+				// Cleanup failures must not mask the launch error being reported.
+				await stopSession(session).catch(() => {});
+			} else {
+				screen?.dispose();
+				rmSync(dir, { recursive: true, force: true });
+			}
 			throw error;
 		}
-		// Route the core's query replies (DA, DECRQSS, OSC color queries) back
-		// to the child: capability probes resolve as on a real terminal.
-		screen.onReply = bytes => proc.terminal.write(bytes);
-		session = {
-			name,
-			target,
-			proc,
-			cols,
-			rows,
-			dir,
-			screen,
-			sock: null,
-			sockBuf: "",
-			waiters: [],
-			raw: [],
-			rawBytes: 0,
-			exit: null,
-		};
-		proc.exited.then(code => {
-			session.exit = code;
-		});
-		sessions.set(name, session);
-
-		const deadline = Date.now() + (params.timeout ?? 15) * 1000;
-		const connected = await connectSocket(session, sockPath, (params.timeout ?? 15) * 1000);
-		if (session.exit !== null) {
-			const tail = visible(Buffer.concat(session.raw)).slice(-3000);
-			await stopSession(session).catch(() => {});
-			throw new Error(
-				`"${target}" exited immediately (code ${session.exit}).\n` + `terminal tail: ${tail || "(empty)"}`,
-			);
-		}
-		let text = `session "${name}": ${target} pid=${proc.pid} pty=${cols}x${rows}`;
-		if (connected) {
-			// The socket binds at terminal entry, before the first frame
-			// paints; retry until the snapshot exists so `start` reliably
-			// returns the opening screenshot.
-			let shot = await request(session, { op: "text" });
-			while (
-				shot.ok === false &&
-				String(shot.error ?? "").includes("no frame painted yet") &&
-				session.exit === null &&
-				Date.now() < deadline
-			) {
-				await sleep(50);
-				shot = await request(session, { op: "text" });
-			}
-			text += `\n${screenshotText(shot)}`;
-		} else {
-			text +=
-				"\n(no debug socket: app is not a mars-tui host; `send` injects " +
-				"input, `screen` renders the emulated display)" +
-				`\n${session.screen.snapshot()}`;
-		}
-		return text;
 	};
 
 	return {
 		name: "tui",
 		label: "TUI Debug",
 		description:
-			"Run and debug mars/pi-tui apps headlessly on a real PTY plus the " +
-			"MARS_TUI_DEBUG socket. Start defaults to mars itself " +
+			"Run and debug omp/pi-tui apps headlessly on a real PTY plus the " +
+			"OMP_TUI_DEBUG socket. Start defaults to omp itself " +
 			"(packages/coding-agent/src/cli.ts); override with file (a TS/JS entry, e.g. " +
-			'file: "packages/tui/examples/debug-demo.ts") or bin (an executable name/path), plus optional rows/cols and args. Any mars/pi-tui app serves ' +
-			"MARS_TUI_DEBUG. Ops: text (viewport screenshot as plain text), screen " +
+			"file: \"packages/tui/examples/debug-demo.ts\") or bin (an executable name/path), plus optional rows/cols and args. Any omp/pi-tui app serves " +
+			"OMP_TUI_DEBUG. Ops: text (viewport screenshot as plain text), screen " +
 			"(plain-text screen from kitty's real terminal core — works for any app, no " +
 			"debug socket needed; peek=N prepends N scrollback lines), frame (full " +
 			"document), tree (component tree with ids/rects/focus), values (widget " +
@@ -1034,35 +1288,68 @@ const factory = (mars: ToolHost) => {
 			"resize) return an after-screenshot of the resulting display (quiet:true " +
 			"skips it). Sessions persist across calls; injected input rides the " +
 			"app's real input path.",
-		parameters: mars.zod.object({
-			op: mars.zod
+		parameters: omp.zod.object({
+			op: omp.zod
 				.string()
 				.describe(
 					"operation: start | stop | list | text | screen | shot | frame | tree | values | info | keys | type | paste | mouse | send | resize | raw",
 				),
-			name: mars.zod.string().optional().describe("session name (default: main)"),
-			file: mars.zod
+			name: omp.zod
 				.string()
 				.optional()
-				.describe(
-					"start: TS/JS entry path relative to cwd (default: packages/coding-agent/src/cli.ts — mars itself)",
-				),
-			bin: mars.zod.string().optional().describe("start: executable name or path"),
-			args: mars.zod.array(mars.zod.string()).optional().describe("start: program argv"),
-			rows: mars.zod.number().optional().describe("start/resize: pty rows (default 30)"),
-			cols: mars.zod.number().optional().describe("start/resize: pty cols (default 100)"),
-			keys: mars.zod.string().optional().describe("keys: spec, e.g. \"tab tab enter C-c pgdn 'hello'\""),
-			text: mars.zod.string().optional().describe("type/paste/send: payload text"),
-			x: mars.zod.number().optional().describe("mouse: zero-based column"),
-			y: mars.zod.number().optional().describe("mouse: zero-based viewport row"),
-			action: mars.zod.string().optional().describe("mouse: gesture (default click)"),
-			peek: mars.zod
+				.describe("session name (default: main)"),
+			file: omp.zod
+				.string()
+				.optional()
+				.describe("start: TS/JS entry path relative to cwd (default: packages/coding-agent/src/cli.ts — omp itself)"),
+			bin: omp.zod
+				.string()
+				.optional()
+				.describe("start: executable name or path"),
+			args: omp.zod
+				.array(omp.zod.string())
+				.optional()
+				.describe("start: program argv"),
+			rows: omp.zod
 				.number()
 				.optional()
-				.describe("screen: scrollback lines to include; raw: tail bytes (default 2000)"),
-			clear: mars.zod.boolean().optional().describe("raw: reset capture after reading"),
-			quiet: mars.zod.boolean().optional().describe("input ops: skip the after-screenshot"),
-			timeout: mars.zod.number().optional().describe("start: socket wait seconds (default 15)"),
+				.describe("start/resize: pty rows (default 30)"),
+			cols: omp.zod
+				.number()
+				.optional()
+				.describe("start/resize: pty cols (default 100)"),
+			keys: omp.zod
+				.string()
+				.optional()
+				.describe("keys: spec, e.g. \"tab tab enter C-c pgdn 'hello'\""),
+			text: omp.zod
+				.string()
+				.optional()
+				.describe("type/paste/send: payload text"),
+			x: omp.zod.number().optional().describe("mouse: zero-based column"),
+			y: omp.zod.number().optional().describe("mouse: zero-based viewport row"),
+			action: omp.zod
+				.string()
+				.optional()
+				.describe("mouse: gesture (default click)"),
+			peek: omp.zod
+				.number()
+				.optional()
+				.describe(
+					"screen: scrollback lines to include; raw: tail bytes (default 2000)",
+				),
+			clear: omp.zod
+				.boolean()
+				.optional()
+				.describe("raw: reset capture after reading"),
+			quiet: omp.zod
+				.boolean()
+				.optional()
+				.describe("input ops: skip the after-screenshot"),
+			timeout: omp.zod
+				.number()
+				.optional()
+				.describe("start: socket wait seconds (default 15)"),
 		}),
 
 		async execute(
@@ -1070,7 +1357,10 @@ const factory = (mars: ToolHost) => {
 			params: TuiParams,
 			_onUpdate?: (update: ToolUpdate) => void,
 		): Promise<ToolResult> {
-			const reply = (text: string, details?: Record<string, unknown>): ToolResult => ({
+			const reply = (
+				text: string,
+				details?: Record<string, unknown>,
+			): ToolResult => ({
 				content: [{ type: "text", text }],
 				details,
 			});
@@ -1080,7 +1370,7 @@ const factory = (mars: ToolHost) => {
 					return reply(await startSession(params));
 				case "list": {
 					const rows = [...sessions.values()].map(
-						session =>
+						(session) =>
 							`${session.name}: ${session.target} pid=${session.proc.pid} ` +
 							`${session.cols}x${session.rows} ` +
 							`${session.exit === null ? "running" : `exited(${session.exit})`}` +
@@ -1095,7 +1385,8 @@ const factory = (mars: ToolHost) => {
 				}
 				case "text": {
 					const session = need(params.name);
-					if (!session.sock) return reply(session.screen.snapshot(params.peek ?? 0));
+					if (!session.sock)
+						return reply(session.screen.snapshot(params.peek ?? 0));
 					const response = await request(session, { op: "text" });
 					return reply(screenshotText(response), response);
 				}
@@ -1104,7 +1395,10 @@ const factory = (mars: ToolHost) => {
 				}
 				case "shot": {
 					const session = need(params.name);
-					const png = join(tmpdir(), `mars-tui-${session.name}-${Date.now()}.png`);
+					const png = join(
+						tmpdir(),
+						`omp-tui-${session.name}-${Date.now()}.png`,
+					);
 					const bytes = await session.screen.png();
 					writeFileSync(png, bytes);
 					return {
@@ -1121,7 +1415,7 @@ const factory = (mars: ToolHost) => {
 				case "frame": {
 					const response = await request(need(params.name), { op: "frame" });
 					const lines = stringLines(response.lines);
-					return reply(lines.map(line => `│${line}`).join("\n"), response);
+					return reply(lines.map((line) => `│${line}`).join("\n"), response);
 				}
 				case "tree": {
 					const response = await request(need(params.name), { op: "tree" });
@@ -1154,10 +1448,14 @@ const factory = (mars: ToolHost) => {
 					});
 					if (!response.ok) throw new Error(String(response.error));
 					const note = `injected ${response.injected} events`;
-					return reply(params.quiet ? note : await settled(session, note), response);
+					return reply(
+						params.quiet ? note : await settled(session, note),
+						response,
+					);
 				}
 				case "type": {
-					if (params.text === undefined) throw new Error("type op needs `text`");
+					if (params.text === undefined)
+						throw new Error("type op needs `text`");
 					const session = need(params.name);
 					const response = await request(session, {
 						op: "bytes",
@@ -1165,17 +1463,24 @@ const factory = (mars: ToolHost) => {
 					});
 					if (!response.ok) throw new Error(String(response.error));
 					const note = `typed ${params.text.length} chars`;
-					return reply(params.quiet ? note : await settled(session, note), response);
+					return reply(
+						params.quiet ? note : await settled(session, note),
+						response,
+					);
 				}
 				case "paste": {
-					if (params.text === undefined) throw new Error("paste op needs `text`");
+					if (params.text === undefined)
+						throw new Error("paste op needs `text`");
 					const session = need(params.name);
 					const response = await request(session, {
 						op: "paste",
 						text: params.text,
 					});
 					if (!response.ok) throw new Error(String(response.error));
-					return reply(params.quiet ? "pasted" : await settled(session, "pasted"), response);
+					return reply(
+						params.quiet ? "pasted" : await settled(session, "pasted"),
+						response,
+					);
 				}
 				case "mouse": {
 					if (params.x === undefined || params.y === undefined) {
@@ -1190,10 +1495,14 @@ const factory = (mars: ToolHost) => {
 					});
 					if (!response.ok) throw new Error(String(response.error));
 					const note = `mouse ${params.action ?? "click"} at ${params.x},${params.y}`;
-					return reply(params.quiet ? note : await settled(session, note), response);
+					return reply(
+						params.quiet ? note : await settled(session, note),
+						response,
+					);
 				}
 				case "send": {
-					if (params.text === undefined) throw new Error("send op needs `text`");
+					if (params.text === undefined)
+						throw new Error("send op needs `text`");
 					const session = need(params.name);
 					const bytes = unescapeBytes(params.text);
 					session.proc.terminal.write(bytes);
@@ -1202,8 +1511,10 @@ const factory = (mars: ToolHost) => {
 				}
 				case "resize": {
 					const session = need(params.name);
-					const rows = params.rows ?? session.rows;
-					const cols = params.cols ?? session.cols;
+					const { cols, rows } = ptyDimensions(
+						params.cols ?? session.cols,
+						params.rows ?? session.rows,
+					);
 					session.proc.terminal.resize(cols, rows);
 					session.screen.resize(cols, rows);
 					session.cols = cols;
@@ -1225,7 +1536,10 @@ const factory = (mars: ToolHost) => {
 					}
 					const peek = params.peek ?? 2000;
 					const tail = peek > 0 ? visible(blob.subarray(-peek)) : "";
-					return reply(`${JSON.stringify(stats)}${tail ? `\n── tail ──\n${tail}` : ""}`, { stats });
+					return reply(
+						`${JSON.stringify(stats)}${tail ? `\n── tail ──\n${tail}` : ""}`,
+						{ stats },
+					);
 				}
 				default:
 					throw new Error(`unknown op ${JSON.stringify(params.op)}`);
@@ -1237,9 +1551,7 @@ const factory = (mars: ToolHost) => {
 				for (const session of sessions.values()) {
 					try {
 						session.proc.kill("SIGKILL");
-						session.proc.terminal.close();
-						session.screen.dispose();
-						rmSync(session.dir, { recursive: true, force: true });
+						disposeSession(session);
 					} catch {
 						// Best-effort teardown.
 					}

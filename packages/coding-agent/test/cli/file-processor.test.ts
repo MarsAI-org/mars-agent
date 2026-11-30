@@ -9,10 +9,9 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { processFileArguments } from "@marsai-org/coding-agent/cli/file-processor";
-import { removeWithRetries } from "@marsai-org/utils";
-import { h264Encoder, hasFfmpegBinaries, hasH264Encoder } from "../helpers/ffmpeg-encoders";
+import { $which, removeWithRetries } from "@marsai-org/utils";
 
-const hasFfmpeg = hasFfmpegBinaries && hasH264Encoder;
+const hasFfmpeg = Boolean($which("ffmpeg") && $which("ffprobe"));
 
 describe.skipIf(!hasFfmpeg)("processFileArguments video attachments", () => {
 	let testDir: string;
@@ -34,7 +33,7 @@ describe.skipIf(!hasFfmpeg)("processFileArguments video attachments", () => {
 			"-pix_fmt",
 			"yuv420p",
 			"-c:v",
-			h264Encoder!,
+			"libx264",
 			videoPath,
 		]);
 		expect(await process.exited).toBe(0);

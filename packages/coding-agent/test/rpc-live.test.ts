@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { scaledTimeout } from "./test-timeout";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,6 +12,8 @@ import { readLines, removeWithRetries } from "@marsai-org/utils";
 class FakeLiveSession implements RpcLiveSession {
 	muted = false;
 	stopCalls = 0;
+	/** What the controller reports once started; `undefined` models a session that ended first. */
+	sdpAnswer: string | undefined;
 	readonly started = Promise.withResolvers<void>();
 	#stopped: Promise<void> | undefined;
 	constructor(readonly options: LiveSessionControllerOptions) {}
@@ -120,6 +121,26 @@ describe("RpcLiveBridge", () => {
 		expect(frames.at(-1)).toEqual({ type: "live_end" });
 	});
 
+	test("an sdpOffer session reaches the controller and resolves with its SDP answer", async () => {
+		const { bridge, sessions } = harness();
+		const starting = bridge.start({ sdpOffer: "v=0 offer" });
+		const live = sessions[0]!;
+		expect(live.options.sdpOffer).toBe("v=0 offer");
+		live.sdpAnswer = "v=0 answer";
+		live.started.resolve();
+		expect(await starting).toEqual({ voice: "sol", sdpAnswer: "v=0 answer" });
+		expect(bridge.active).toBe(true);
+	});
+
+	test("an sdpOffer session that ends before its answer exists rejects and releases the slot", async () => {
+		const { bridge, frames, sessions } = harness();
+		const starting = bridge.start({ sdpOffer: "v=0 offer" });
+		sessions[0]!.started.resolve();
+		await expect(starting).rejects.toThrow("stopped before its SDP answer");
+		expect(bridge.active).toBe(false);
+		expect(frames.at(-1)).toEqual({ type: "live_end" });
+	});
+
 	test("mute sets or toggles and fails without a session", async () => {
 		const { bridge, live } = await startedBridge();
 		expect(bridge.setMuted()).toEqual({ muted: true });
@@ -168,89 +189,100 @@ describe("RpcLiveBridge", () => {
 });
 
 describe("live commands over RPC", () => {
-	test(
-		"start/mute/stop wire shapes; frames bypass set_event_filter; stdin end stops the session",
-		async () => {
-			const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-live-"));
-			const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures", "live-rpc-agent.ts")], {
-				cwd: dir,
-				env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_NO_TITLE: "1" },
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe",
-			});
-			const stderr = new Response(child.stderr).text();
-			const lines = readLines(child.stdout, AbortSignal.timeout(30_000));
-			const decoder = new TextDecoder();
-			const seen: Record<string, unknown>[] = [];
-			const receive = async (): Promise<Record<string, unknown> | undefined> => {
-				const line = await lines.next();
-				if (line.done) return undefined;
-				const frame = JSON.parse(decoder.decode(line.value)) as Record<string, unknown>;
-				seen.push(frame);
-				return frame;
-			};
-			let id = 0;
-			const command = async (fields: object): Promise<Record<string, unknown>> => {
-				const requestId = String(++id);
-				child.stdin.write(`${JSON.stringify({ ...fields, id: requestId })}\n`);
-				await child.stdin.flush();
-				for (;;) {
-					const frame = await receive();
-					if (!frame) throw new Error(await stderr);
-					if (frame.type === "response" && frame.id === requestId) return frame;
-				}
-			};
-			try {
-				while ((await receive())?.type !== "ready") {}
-				expect(await command({ type: "set_event_filter", events: ["agent_end"] })).toMatchObject({ success: true });
-				expect(await command({ type: "live_mute" })).toMatchObject({
-					type: "response",
-					command: "live_mute",
-					success: false,
-					error: "No live session is active",
-				});
-				expect(await command({ type: "live_stop" })).toEqual({
-					id: "3",
-					type: "response",
-					command: "live_stop",
-					success: true,
-				});
-				expect(await command({ type: "live_start", instructions: "Hey {{firstName}}" })).toEqual({
-					id: "4",
-					type: "response",
-					command: "live_start",
-					success: true,
-					data: { voice: "sol" },
-				});
-				expect(seen.filter(frame => String(frame.type).startsWith("live_"))).toEqual([
-					{ type: "live_phase", phase: "connecting" },
-					{ type: "live_transcript", role: "user", turn: 1, text: "hello", final: true },
-					{ type: "live_phase", phase: "listening" },
-				]);
-				expect(await command({ type: "live_start" })).toMatchObject({
-					command: "live_start",
-					success: false,
-					error: "A live session is already active",
-				});
-				expect(await command({ type: "live_mute" })).toMatchObject({ success: true, data: { muted: true } });
-				expect(await command({ type: "live_mute", muted: false })).toMatchObject({ data: { muted: false } });
-
-				await child.stdin.end();
-				while (await receive()) {}
-				expect(await child.exited).toBe(0);
-				expect(seen.at(-1)).toEqual({ type: "live_end" });
-				expect(await Bun.file(path.join(dir, "live-stopped.json")).json()).toEqual({
-					voice: "sol",
-					instructions: "Hey {{firstName}}",
-				});
-			} finally {
-				child.kill();
-				await child.exited;
-				await stderr;
-				await removeWithRetries(dir);
+	test("start/mute/stop wire shapes; frames bypass set_event_filter; stdin end stops the session", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-rpc-live-"));
+		const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures", "live-rpc-agent.ts")], {
+			cwd: dir,
+			env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_NO_TITLE: "1" },
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		const stderr = new Response(child.stderr).text();
+		const lines = readLines(child.stdout, AbortSignal.timeout(30_000));
+		const decoder = new TextDecoder();
+		const seen: Record<string, unknown>[] = [];
+		const receive = async (): Promise<Record<string, unknown> | undefined> => {
+			const line = await lines.next();
+			if (line.done) return undefined;
+			const frame = JSON.parse(decoder.decode(line.value)) as Record<string, unknown>;
+			seen.push(frame);
+			return frame;
+		};
+		let id = 0;
+		const command = async (fields: object): Promise<Record<string, unknown>> => {
+			const requestId = String(++id);
+			child.stdin.write(`${JSON.stringify({ ...fields, id: requestId })}\n`);
+			await child.stdin.flush();
+			for (;;) {
+				const frame = await receive();
+				if (!frame) throw new Error(await stderr);
+				if (frame.type === "response" && frame.id === requestId) return frame;
 			}
-		},
-		scaledTimeout(60000),
-	);
+		};
+		try {
+			while ((await receive())?.type !== "ready") {}
+			expect(await command({ type: "set_event_filter", events: ["agent_end"] })).toMatchObject({ success: true });
+			expect(await command({ type: "live_mute" })).toMatchObject({
+				type: "response",
+				command: "live_mute",
+				success: false,
+				error: "No live session is active",
+			});
+			expect(await command({ type: "live_stop" })).toEqual({
+				id: "3",
+				type: "response",
+				command: "live_stop",
+				success: true,
+			});
+			expect(await command({ type: "live_connect", sdpOffer: "v=0 offer" })).toEqual({
+				id: "4",
+				type: "response",
+				command: "live_connect",
+				success: true,
+				data: { voice: "sol", sdpAnswer: "answer to v=0 offer" },
+			});
+			expect(await command({ type: "live_stop" })).toMatchObject({ success: true });
+			seen.length = 0;
+			expect(await command({ type: "live_start", instructions: "Hey {{firstName}}" })).toEqual({
+				id: "6",
+				type: "response",
+				command: "live_start",
+				success: true,
+				data: { voice: "sol" },
+			});
+			expect(seen.filter(frame => String(frame.type).startsWith("live_"))).toEqual([
+				{ type: "live_phase", phase: "connecting" },
+				{ type: "live_transcript", role: "user", turn: 1, text: "hello", final: true },
+				{ type: "live_phase", phase: "listening" },
+			]);
+			expect(await command({ type: "live_start" })).toMatchObject({
+				command: "live_start",
+				success: false,
+				error: "A live session is already active",
+			});
+			// Without an offer, live_connect must fail at the boundary, not fall back to host audio.
+			expect(await command({ type: "live_connect" })).toMatchObject({
+				command: "live_connect",
+				success: false,
+				error: "live_connect requires a non-empty sdpOffer",
+			});
+			expect(await command({ type: "live_mute" })).toMatchObject({ success: true, data: { muted: true } });
+			expect(await command({ type: "live_mute", muted: false })).toMatchObject({ data: { muted: false } });
+
+			await child.stdin.end();
+			while (await receive()) {}
+			expect(await child.exited).toBe(0);
+			expect(seen.at(-1)).toEqual({ type: "live_end" });
+			expect(await Bun.file(path.join(dir, "live-stopped.json")).json()).toEqual({
+				voice: "sol",
+				instructions: "Hey {{firstName}}",
+			});
+		} finally {
+			child.kill();
+			await child.exited;
+			await stderr;
+			await removeWithRetries(dir);
+		}
+	}, 60_000);
 });

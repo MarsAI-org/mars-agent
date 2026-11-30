@@ -1,5 +1,8 @@
-//! Brush-based shell execution exported via N-API.
+//! Embedded bash engine shell execution exported via N-API.
 
+mod changes;
+pub mod commands;
+pub mod speech;
 pub mod vfs;
 
 use std::{
@@ -8,7 +11,7 @@ use std::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
 	},
-	time::Duration,
+	time::{Duration, UNIX_EPOCH},
 };
 
 use napi::{
@@ -18,14 +21,115 @@ use napi::{
 };
 use napi_derive::napi;
 use pi_shell::{
-	MinimizerResult as CoreMinimizerResult, Shell as CoreShell,
+	MinimizerResult as CoreMinimizerResult, PipeTaps, Shell as CoreShell,
 	ShellExecuteOptions as CoreShellExecuteOptions, ShellOptions as CoreShellOptions,
 	ShellRunOptions as CoreShellRunOptions, ShellRunResult as CoreShellRunResult,
+	bash::trace::viz::{self, model},
 	execute_shell as core_execute_shell, minimizer,
 };
 
-use self::vfs::ShellFilesystem;
+use self::{commands::ShellCommands, speech::ShellSpeech, vfs::ShellFilesystem};
 use crate::task;
+
+/// Native non-executing visualization transformations.
+#[napi(object)]
+pub struct ShellVizLayers {
+	pub color:   bool,
+	pub inline:  bool,
+	pub idioms:  bool,
+	pub effects: bool,
+	pub unwrap:  bool,
+}
+
+/// Native presentation controls. Node identities are opaque engine keys.
+#[napi(object)]
+pub struct ShellVizOptions {
+	#[napi(ts_type = "'raw' | 'pseudo'")]
+	pub view:           String,
+	pub layers:         ShellVizLayers,
+	pub split:          bool,
+	pub cursor:         Option<u32>,
+	pub cursor_seq:     Option<f64>,
+	pub playing:        bool,
+	pub speed:          f64,
+	pub selected_node:  Option<String>,
+	pub expanded_nodes: Vec<String>,
+	/// The script is a command still streaming in, not yet run: its
+	/// unfinished end is drawn as it will most likely continue.
+	pub streaming:      Option<bool>,
+}
+
+impl TryFrom<ShellVizOptions> for model::Options {
+	type Error = Error;
+
+	fn try_from(value: ShellVizOptions) -> Result<Self> {
+		let view = match value.view.as_str() {
+			"raw" => model::View::Raw,
+			"pseudo" => model::View::Pseudo,
+			_ => return Err(Error::from_reason("view must be raw or pseudo")),
+		};
+		let node = |value: String| value.parse::<model::NodeKey>().map_err(Error::from_reason);
+		let cursor_seq = value
+			.cursor_seq
+			.map(|seq| {
+				if seq.is_finite() && seq >= 0.0 && seq.fract() == 0.0 && seq <= 9_007_199_254_740_991.0
+				{
+					Ok(seq as u64)
+				} else {
+					Err(Error::from_reason("cursorSeq must be a nonnegative safe integer"))
+				}
+			})
+			.transpose()?;
+		Ok(Self {
+			view,
+			layers: model::Layers {
+				color:   value.layers.color,
+				inline:  value.layers.inline,
+				idioms:  value.layers.idioms,
+				effects: value.layers.effects,
+				unwrap:  value.layers.unwrap,
+			},
+			split: value.split,
+			cursor: value.cursor.map(|cursor| cursor as usize),
+			cursor_seq,
+			playing: value.playing,
+			speed: value.speed,
+			selected_node: value.selected_node.map(node).transpose()?,
+			expanded_nodes: value
+				.expanded_nodes
+				.into_iter()
+				.map(node)
+				.collect::<Result<_>>()?,
+			streaming: value.streaming.unwrap_or(false),
+		})
+	}
+}
+
+/// Persisted native visualization, restored once rather than reparsed on each
+/// frame.
+#[napi]
+pub struct ShellVisualization {
+	inner: viz::StoredVisualization,
+}
+
+#[napi]
+impl ShellVisualization {
+	#[napi(constructor)]
+	pub fn new(snapshot: String) -> Result<Self> {
+		Ok(Self {
+			inner: viz::StoredVisualization::from_snapshot_json(&snapshot)
+				.map_err(|error| Error::from_reason(error.to_string()))?,
+		})
+	}
+
+	#[napi]
+	pub fn present(&self, options: ShellVizOptions) -> Result<String> {
+		self
+			.inner
+			.presentation_json(&options.try_into()?)
+			.map_err(|error| Error::from_reason(error.to_string()))
+	}
+}
 
 /// Expand Windows 8.3 components without resolving symlinks or junctions.
 #[napi]
@@ -34,7 +138,6 @@ pub fn expand_windows_long_path(path: String) -> String {
 	#[cfg(windows)]
 	{
 		pi_shell::expand_to_long_path(std::path::Path::new(&path))
-			.into_os_string()
 			.into_string()
 			.unwrap_or(path)
 	}
@@ -51,7 +154,6 @@ pub fn get_windows_short_path(path: String) -> String {
 	#[cfg(windows)]
 	{
 		pi_shell::get_short_path(std::path::Path::new(&path))
-			.into_os_string()
 			.into_string()
 			.unwrap_or(path)
 	}
@@ -59,6 +161,29 @@ pub fn get_windows_short_path(path: String) -> String {
 	{
 		path
 	}
+}
+
+/// The commands the embedded shell adds to bash's own builtins, sorted.
+///
+/// For a session started with `sessionEnv` over this process's environment,
+/// whose `PI_DISABLE_*` switches gate them. omp's bash tool lists them to the
+/// model.
+#[napi(ts_args_type = "sessionEnv?: Record<string, string>")]
+pub fn shell_builtins(session_env: Option<Object<'_>>) -> Vec<&'static str> {
+	let var = |name: &str| {
+		session_env
+			.as_ref()
+			.and_then(|env| env.get::<String>(name).ok().flatten())
+			.or_else(|| std::env::var(name).ok())
+	};
+	pi_shell::tools::builtins(|name| pi_shell::git::flag_on(var(name).as_deref()))
+}
+
+/// Every name the engine resolves before a session command (reserved words,
+/// shell builtins, pi shell tools, in-process utilities, bash/sh/zsh).
+#[napi]
+pub fn shell_reserved_command_names() -> Vec<&'static str> {
+	pi_shell::reserved_command_names()
 }
 
 /// N-API opt-in handle for the minimizer.
@@ -118,6 +243,11 @@ pub struct ShellOptions {
 	pub minimizer:     Option<MinimizerOptions>,
 	/// Filesystem backing every run of this session (native when absent).
 	pub filesystem:    Option<ShellFilesystem>,
+	/// The shell is this process's own: every run reads the process's stdin
+	/// and writes its stdout and stderr directly (`run` streams no chunks and
+	/// minimizes nothing), and externals stay in the process's session and
+	/// process group, sharing its controlling terminal.
+	pub process:       Option<bool>,
 }
 
 impl From<ShellOptions> for CoreShellOptions {
@@ -147,9 +277,179 @@ pub struct ShellRunOptions<'env> {
 	/// Filesystem for this run only, replacing the session's; the session's
 	/// filesystem applies again to later runs.
 	pub filesystem: Option<ShellFilesystem>,
+	/// The application's speech synthesizer, which `say` speaks through when
+	/// it has one configured; absent leaves `say` to the system's.
+	pub speech:     Option<ShellSpeech>,
+	/// Host-provided commands installed for this run only, resolved after
+	/// the shell's builtins, pi's shell tools and in-process utilities, and
+	/// before shell functions, aliases and `PATH`.
+	pub commands:   Option<ShellCommands>,
+	/// Receives a copy of every byte crossing the run's pipeline pipes.
+	pub streams:    Option<ClassInstance<'env, PipeStreams>>,
+	/// Folds the run's engine events into a live model of the command.
+	pub trace:      Option<ClassInstance<'env, RunTrace>>,
 }
 
-/// Options for executing a shell command via brush-core.
+/// Actual command state, source units and bounded history for one shell run,
+/// including observed assignments and producer-attributed output.
+///
+/// Create one over the command text and
+/// pass it as [`ShellRunOptions::trace`]; poll [`RunTrace::version`] while the
+/// run is in flight and take [`RunTrace::snapshot`] when it changed.
+#[napi]
+pub struct RunTrace {
+	inner: Arc<pi_shell::bash::trace::RunTrace>,
+}
+
+#[napi]
+impl RunTrace {
+	/// A trace of `script`, the exact command text about to run.
+	#[napi(constructor)]
+	pub fn new(script: String) -> Self {
+		Self { inner: Arc::new(pi_shell::bash::trace::RunTrace::new(script)) }
+	}
+
+	/// Revision of semantic events, assignments and visible output; unchanged
+	/// means `snapshot()` is unchanged, even when adjacent output coalesces.
+	#[napi]
+	pub fn version(&self) -> f64 {
+		self.inner.version() as f64
+	}
+
+	/// The `ShellTrace` JSON with byte-offset layout, current node states and
+	/// ordered replay `history`. The newest 20,000 records retain at most
+	/// 2 MiB visible output and 8 MiB payload; `historyTruncated` explicitly
+	/// reports eviction. History timestamps are measured ns since `RunStart`;
+	/// output identifies its real producer (`u`, `n`, `command`) when known.
+	/// Semantic entries carry their actual `vpid`; `rootVpid` distinguishes
+	/// root lifecycle from owned tool children even after journal trimming.
+	/// A UTF-8 scalar spanning producers has exact byte `contributors`
+	/// instead of an invented primary producer. Decoding ends at capture EOF.
+	/// Segmented minimizer submissions share one epoch and final status;
+	/// their history carries `segment`, with `logicalEnd`/`logicalStatus`
+	/// finalizing the last actual root `RunEnd` after output draining.
+	/// Serialization borrows the locked model rather than cloning its history.
+	#[napi]
+	pub fn snapshot(&self) -> String {
+		self.inner.snapshot_json()
+	}
+
+	/// Render directly over the borrowed native state; no snapshot or syntax
+	/// roundtrip.
+	#[napi]
+	pub fn present(&self, options: ShellVizOptions) -> Result<String> {
+		self
+			.inner
+			.presentation_json(&options.try_into()?)
+			.map_err(|error| Error::from_reason(error.to_string()))
+	}
+}
+
+/// The output of one shell run that never reaches its own stdout, during and
+/// after the run: the bytes crossing its pipeline pipes, and the files its
+/// commands redirect their output into.
+///
+/// For `cargo build 2>&1 | tail -5`, stream 1 holds what `cargo` has written
+/// so far while `tail` still holds it back; for `cargo build > build.log`,
+/// stream 1 reads `build.log`. Create one per run and pass it as
+/// [`ShellRunOptions::streams`]. Streams are numbered from 1 in the order the
+/// run opened them; each keeps (a file: reads) its most recent 1 MiB, and a
+/// run keeps its 4 newest finished pipes and its 8 newest files.
+#[derive(Default)]
+#[napi]
+pub struct PipeStreams {
+	taps: Arc<PipeTaps>,
+}
+
+/// A tapped pipe or redirected file of a run.
+#[napi(object)]
+pub struct PipeStreamInfo {
+	/// Stream number, from 1.
+	pub id:       u32,
+	/// Source text of the stage writing into the pipe, or of the command whose
+	/// redirection opened the file.
+	pub producer: String,
+	/// Source text of the stage reading from the pipe, or the file's absolute
+	/// path.
+	pub consumer: String,
+	/// Bytes written so far, including those no longer retained; a file's
+	/// size now.
+	pub total:    f64,
+	/// Whether bytes may still arrive; for a file, whether the run goes on.
+	pub open:     bool,
+	/// The stream is a file a command redirected its output into.
+	pub file:     bool,
+	/// Run-trace node key (`unit:0:node`) of the stage writing into the pipe,
+	/// or of the command whose redirection opened the file. Absent when the
+	/// run has no trace or the writer's unit is not in it.
+	pub node:     Option<String>,
+	/// When it was last written, in ms since the UNIX epoch: a pipe's last
+	/// write (its opening before any), a file's modification time (0 when
+	/// unreadable).
+	pub modified: f64,
+}
+
+/// Retained bytes of a stream, as stream offsets `start..end`.
+#[napi(object)]
+pub struct PipeStreamChunk {
+	/// Stream offset of `data`'s first byte; past 0 once older bytes were
+	/// dropped.
+	pub start: f64,
+	/// Stream offset just past `data`: the next read's `from`.
+	pub end:   f64,
+	/// The bytes `start..end`.
+	pub data:  Buffer,
+	/// Whether bytes may still arrive.
+	pub open:  bool,
+}
+
+#[napi]
+impl PipeStreams {
+	#[napi(constructor)]
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// The run's retained streams, oldest first.
+	#[napi]
+	pub fn list(&self) -> Vec<PipeStreamInfo> {
+		self
+			.taps
+			.list()
+			.into_iter()
+			.map(|stream| PipeStreamInfo {
+				id:       stream.id,
+				producer: stream.producer,
+				consumer: stream.consumer,
+				total:    stream.total as f64,
+				open:     stream.open,
+				file:     stream.file,
+				node:     stream.node.map(|node| node.to_string()),
+				modified: stream
+					.modified
+					.duration_since(UNIX_EPOCH)
+					.map_or(0.0, |since| since.as_millis() as f64),
+			})
+			.collect()
+	}
+
+	/// Retained bytes of stream `id` from stream offset `from` on (all of them
+	/// without it), or `null` for a stream the run never opened or no longer
+	/// keeps.
+	#[napi]
+	pub fn read(&self, id: u32, from: Option<f64>) -> Option<PipeStreamChunk> {
+		let from = from.map(|from| from.max(0.0) as u64);
+		self.taps.read(id, from).map(|read| PipeStreamChunk {
+			start: read.start as f64,
+			end:   read.end as f64,
+			data:  read.data.into(),
+			open:  read.open,
+		})
+	}
+}
+
+/// Options for executing a shell command via the embedded bash engine
+///.
 #[napi(object, object_to_js = false)]
 pub struct ShellExecuteOptions<'env> {
 	/// Command string to execute in the shell.
@@ -175,9 +475,9 @@ pub struct ShellExecuteOptions<'env> {
 /// Telemetry for a single minimization.
 ///
 /// Surfaced when the minimizer actually rewrote the command's output. The
-/// session layer is expected to persist `original_text` via its
-/// `ArtifactManager`, splice the resulting `artifact://<id>` reference
-/// into `text`, and replace any previously streamed raw output with the
+/// session layer is expected to persist `original_text` as a session
+/// spill, splice the spill's URL (formatted only on the JS side) into
+/// `text`, and replace any previously streamed raw output with the
 /// minimized text.
 #[napi(object)]
 pub struct MinimizerResult {
@@ -220,8 +520,8 @@ pub struct ShellRunResult {
 
 	/// When the minimizer rewrote the captured output, this carries the
 	/// original buffer + telemetry so the session layer can persist it as
-	/// an artifact and splice an `artifact://<id>` reference into the
-	/// minimized text shown to the agent. `None` when nothing was rewritten.
+	/// a spill and splice the spill's URL into the minimized text shown to
+	/// the agent. `None` when nothing was rewritten.
 	pub minimized:   Option<MinimizerResult>,
 	/// Shell working directory after command completion.
 	pub working_dir: Option<String>,
@@ -239,7 +539,7 @@ impl From<CoreShellRunResult> for ShellRunResult {
 	}
 }
 
-/// Persistent brush-core shell session.
+/// Persistent embedded bash engine shell session.
 #[napi]
 pub struct Shell {
 	inner: Arc<CoreShell>,
@@ -252,7 +552,36 @@ impl Shell {
 	/// The options set session-scoped environment variables and a snapshot path.
 	#[napi(constructor)]
 	pub fn new(options: Option<ShellOptions>) -> Self {
-		Self { inner: Arc::new(CoreShell::new(options.map(Into::into))) }
+		let inner = match options {
+			Some(options) if options.process == Some(true) => CoreShell::for_process(options.into()),
+			options => CoreShell::new(options.map(Into::into)),
+		};
+		Self { inner: Arc::new(inner) }
+	}
+
+	/// A new shell with this one's options whose session starts from this
+	/// session's state (variables, functions, aliases, options, working
+	/// directory) as of its last command boundary: while a command runs, the
+	/// state that command started from. What the fork sets stays in the
+	/// fork until `adopt()` carries it back. Never waits for the running
+	/// command.
+	#[napi]
+	pub fn fork(&self) -> Self {
+		Self { inner: Arc::new(self.inner.fork()) }
+	}
+
+	/// Carry what `fork` (a `fork()` of this shell whose `run` settled)
+	/// changed, its variables, functions, aliases, options and traps, into
+	/// this shell's session: at the end of the command it runs now, or at
+	/// once between commands, and into every fork taken from here on. A name
+	/// both changed keeps the value of the command that ended last. Returns
+	/// `false` when there is nothing to carry from or into: the fork did not
+	/// start from a session's state or lost its session, or this shell has
+	/// none.
+	#[napi]
+	#[allow(clippy::use_self, reason = "napi argument types must name the exported class")]
+	pub fn adopt(&self, fork: &Shell) -> bool {
+		self.inner.adopt(&fork.inner)
 	}
 
 	/// Run a shell command using the provided options.
@@ -276,6 +605,10 @@ impl Shell {
 			env:        options.env,
 			timeout_ms: options.timeout_ms,
 			filesystem: options.filesystem.map(ShellFilesystem::into_fs),
+			pipe_taps:  options.streams.map(|streams| Arc::clone(&streams.taps)),
+			trace:      options.trace.map(|trace| Arc::clone(&trace.inner)),
+			speech:     options.speech.map(ShellSpeech::into_host),
+			commands:   options.commands.map(ShellCommands::into_commands),
 		};
 		task::future(env, "shell.run", async move {
 			let (chunk_tx, drain_handle) = bridge_chunks(on_chunk);
@@ -319,7 +652,25 @@ impl Shell {
 	}
 }
 
-/// Execute a brush shell command.
+/// Run the shell engine as a process shell in this process (`omp zsh`,
+/// `omp bash`, `omp sh`).
+///
+/// `argv` is the shell's whole command line,
+/// `argv[0]` naming it (`zsh`, `bash` or `sh` pick the dialect), as a real
+/// shell gets it. Synchronous: blocks the calling thread until the shell
+/// exits and returns the status the process should exit with (0–255; 101
+/// after a panic). The shell uses the process's own stdin, stdout, stderr,
+/// terminal and inherited descriptors (duplicated, never taken over); the
+/// job-control and termination signals the runtime handles are reset to
+/// their defaults for the run and restored after it.
+#[napi]
+pub fn run_shell_main(argv: Vec<String>) -> i32 {
+	let opts = pi_shell::process::ProcessOptions { embedded: true };
+	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pi_shell::process::main(argv, opts)))
+		.unwrap_or(101)
+}
+
+/// Execute a command in the embedded bash engine.
 ///
 /// Creates a fresh session for each call. The `on_chunk` callback receives
 /// streamed stdout/stderr output. Returns the exit code when the command
@@ -777,11 +1128,15 @@ mod tests {
 			shell
 				.run(
 					CoreShellRunOptions {
-						command:    "sh -c 'printf \"%d\\n\" \"$$\"; sleep 0.5'".to_string(),
+						command:    "/bin/sh -c 'printf \"%d\\n\" \"$$\"; sleep 0.5'".to_string(),
 						cwd:        None,
 						env:        None,
 						timeout_ms: None,
 						filesystem: None,
+						pipe_taps:  None,
+						trace:      None,
+						speech:     None,
+						commands:   None,
 					},
 					Some(tx),
 					CancelToken::default(),
@@ -825,11 +1180,15 @@ mod tests {
 			shell
 				.run(
 					CoreShellRunOptions {
-						command:    "sh -c 'sleep 30 & wait'".to_string(),
+						command:    "/bin/sh -c 'sleep 30 & wait'".to_string(),
 						cwd:        None,
 						env:        None,
 						timeout_ms: None,
 						filesystem: None,
+						pipe_taps:  None,
+						trace:      None,
+						speech:     None,
+						commands:   None,
 					},
 					None,
 					cancel,
@@ -869,6 +1228,10 @@ mod tests {
 						env:        None,
 						timeout_ms: None,
 						filesystem: None,
+						pipe_taps:  None,
+						trace:      None,
+						speech:     None,
+						commands:   None,
 					},
 					Some(tx),
 					cancel,

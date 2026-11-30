@@ -13,7 +13,6 @@ export * from "./config/model-registry";
 // Prompt templates
 export type * from "./config/prompt-templates";
 export * from "./config/prompt-templates";
-export type { SkillsSettings } from "./extensibility/settings";
 export type { RetrySettings } from "./session/settings";
 export { Settings, settings } from "./config/settings";
 // Custom commands
@@ -73,6 +72,7 @@ export type {
 } from "@marsai-org/tui/tools/task";
 // Tools (detail types and utilities)
 export * from "./tools";
+export * from "./tools/hashline-header-path";
 export * from "./utils/github";
 // UI components for extensions
 export {
@@ -80,3 +80,7 @@ export {
 	HookInputComponent as ExtensionInputComponent,
 	HookSelectorComponent as ExtensionSelectorComponent,
 };
+// Helpers and setting handles for extensions, so they need not import internal paths
+export * from "@marsai-org/tui/chrome/form-theme";
+export * from "@marsai-org/tui/native/spans";
+export { cfgExtensionTranscriptPresenters, type SkillsSettings } from "./extensibility/settings";

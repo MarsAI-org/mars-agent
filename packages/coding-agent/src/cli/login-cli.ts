@@ -1,5 +1,5 @@
 /**
- * `mars login [provider]` — the terminal counterpart of the in-session `/login`.
+ * `omp login [provider]` — the terminal counterpart of the in-session `/login`.
  *
  * Authenticates against the same credential store sessions read (local
  * `agent.db`, or the configured auth broker), including OAuth providers
@@ -8,14 +8,13 @@
  */
 import * as readline from "node:readline";
 import { getOAuthProviders } from "@marsai-org/ai";
-import { APP_NAME, getAgentDbPath, getProjectDir } from "@marsai-org/utils";
+import { APP_NAME, getProjectDir } from "@marsai-org/utils";
 import chalk from "@marsai-org/utils/chalk";
 import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
-import { resolveAuthBrokerConfig } from "../session/auth-broker-config";
+import { credentialStoreLabel } from "../session/auth-broker-config";
 import { formatLoginIdentity, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
-import { runAddProviderCommand } from "./models-provider-cli";
 
 /**
  * Log in to `provider`, or to one picked interactively when omitted.
@@ -35,11 +34,6 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 
 		const providers = getOAuthProviders().filter(p => p.available);
 		const providerId = provider ?? (await pickOAuthProvider(rl, providers));
-		if (providerId === "custom" || providerId === "endpoint" || providerId === "custom-provider") {
-			rl.close();
-			await runAddProviderCommand({ flags: {} });
-			return;
-		}
 		const info = providers.find(p => p.id === providerId);
 		if (!info) {
 			throw new Error(`Unknown OAuth provider '${providerId}'. Run \`${APP_NAME} login\` to pick one.`);
@@ -57,12 +51,8 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 
 		const who = formatLoginIdentity(identity);
 		process.stdout.write(chalk.green(`\nLogged in to ${info.name}${who ? ` as ${who}` : ""}\n`));
-		const broker = await resolveAuthBrokerConfig();
-		process.stdout.write(
-			chalk.dim(
-				broker ? `Credentials saved to auth broker ${broker.url}\n` : `Credentials saved to ${getAgentDbPath()}\n`,
-			),
-		);
+		const destination = await credentialStoreLabel(info.storeCredentialsAs ?? info.id);
+		process.stdout.write(chalk.dim(`Credentials saved to ${destination}\n`));
 	} catch (error) {
 		process.stderr.write(chalk.red(`Login failed: ${error instanceof Error ? error.message : String(error)}\n`));
 		process.exitCode = 1;

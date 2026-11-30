@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { scaledTimeout } from "../test-timeout";
 import type { ImageContent, Message } from "@marsai-org/ai";
 import { getBundledModels } from "@marsai-org/catalog/models";
 import { Settings } from "@marsai-org/coding-agent/config/settings";
@@ -36,9 +35,13 @@ function definition(
 fixture = _FixturePrelude()
 del _FixturePrelude`,
 		exports: ["fixture"],
-		codeModeDeclarations: `declare const fixture: { version: ${JSON.stringify(version)} };`,
 		async invoke(parameters, context) {
-			calls.push({ parameters, session: context.session, toolCallId: context.toolCallId });
+			calls.push({
+				parameters,
+				session: context.session,
+				toolCallId: context.toolCallId,
+				cellTimeoutMs: context.cellTimeoutMs,
+			});
 			return {
 				content: [{ type: "text", text: `host-${version}` }, ...images],
 				details: { version },
@@ -64,76 +67,74 @@ describe("eval prelude runtime", () => {
 	});
 
 	for (const language of ["js", "py"] satisfies ("js" | "py")[]) {
-		it(
-			`preserves native frame pixels through ${language} bridge, display, Eval and provider normalization`,
-			async () => {
-				const seed = Buffer.from(
-					"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
-					"base64",
-				);
-				const pixels = await new Bun.Image(seed).resize(3840, 2160, { filter: "nearest" }).png().bytes();
-				const original: ImageContent = {
-					type: "image",
-					mimeType: "image/png",
-					data: Buffer.from(pixels).toBase64(),
-					detail: "original",
-					url: "https://images.example/frame.png",
-					providerFile: { provider: "google", uri: "gs://frames/native.png" },
-				};
-				const ordinary: ImageContent = { ...original, detail: "high" };
-				const calls: unknown[] = [];
-				const prelude = definition("frames", calls, [original, ordinary]);
-				const toolSession = session(() => [prelude]);
-				toolSession.getEvalSessionId = () => `frame-fidelity-${language}`;
-				const tool = new EvalTool(toolSession);
-				const displayImages = [original, ordinary].map(image =>
-					language === "js"
-						? `display(${JSON.stringify(image)});`
-						: `display(json.loads(${JSON.stringify(JSON.stringify(image))}))`,
-				);
-				const code =
-					language === "js"
-						? `await fixture.invoke({});\n${displayImages.join("\n")}`
-						: `import json\nawait fixture.invoke()\n${displayImages.join("\n")}`;
-				const result = await tool.execute(`frame-fidelity-${language}`, { language, code, timeout: 30 });
-				expect(result.details?.cells?.[0]?.status).toBe("complete");
-				expect(calls).toHaveLength(1);
-				const model = getBundledModels("openai")[0];
-				if (!model) throw new Error("Missing bundled OpenAI model");
-				const messages: Message[] = [
-					{
-						role: "toolResult",
-						toolCallId: `frame-fidelity-${language}`,
-						toolName: "eval",
-						content: result.content,
-						isError: false,
-						timestamp: 1,
-					},
-				];
-				const normalized = await normalizeModelContextMessages(messages, model);
-				const message = normalized[0];
-				if (!message || message.role !== "toolResult") throw new Error("Missing provider-bound Eval result");
-				const images = message.content.filter((part): part is ImageContent => part.type === "image");
-				expect(images).toHaveLength(4);
-				for (const [index, image] of images.entries()) {
-					const metadata = await new Bun.Image(Buffer.from(image.data, "base64")).metadata();
-					if (index % 2 === 0) {
-						expect([metadata.width, metadata.height]).toEqual([3840, 2160]);
-						expect(image.detail).toBe("original");
-						expect(image.url).toBe(original.url);
-						expect(image.providerFile).toEqual(original.providerFile);
-						expect(Buffer.from(image.data, "base64")).toEqual(Buffer.from(pixels));
-					} else {
-						expect([metadata.width, metadata.height]).toEqual([1568, 882]);
-						expect(image.detail).toBe("high");
-						expect(image.data).not.toBe(original.data);
-						expect(image.url).toBeUndefined();
-						expect(image.providerFile).toBeUndefined();
-					}
+		it(`preserves native frame pixels through ${language} bridge, print, Eval and provider normalization`, async () => {
+			const seed = Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+				"base64",
+			);
+			const pixels = await new Bun.Image(seed).resize(3840, 2160, { filter: "nearest" }).png().bytes();
+			const original: ImageContent = {
+				type: "image",
+				mimeType: "image/png",
+				data: Buffer.from(pixels).toBase64(),
+				detail: "original",
+				url: "https://images.example/frame.png",
+				providerFile: { provider: "google", uri: "gs://frames/native.png" },
+			};
+			const ordinary: ImageContent = { ...original, detail: "high" };
+			const calls: unknown[] = [];
+			const prelude = definition("frames", calls, [original, ordinary]);
+			const toolSession = session(() => [prelude]);
+			toolSession.getEvalSessionId = () => `frame-fidelity-${language}`;
+			const tool = new EvalTool(toolSession);
+			const printImages = [original, ordinary].map(image =>
+				language === "js"
+					? `print(${JSON.stringify(image)});`
+					: `print(json.loads(${JSON.stringify(JSON.stringify(image))}))`,
+			);
+			const code =
+				language === "js"
+					? `await fixture.invoke({});\n${printImages.join("\n")}`
+					: `import json\nawait fixture.invoke()\n${printImages.join("\n")}`;
+			const result = await tool.execute(`frame-fidelity-${language}`, { language, code, timeout: 45 });
+			expect(result.details?.cells?.[0]?.status).toBe("complete");
+			expect(calls).toHaveLength(1);
+			// The cell's timeout reaches the prelude, which sizes calls that set no timeout from it.
+			expect(calls[0]).toMatchObject({ cellTimeoutMs: 45_000 });
+			const model = getBundledModels("openai")[0];
+			if (!model) throw new Error("Missing bundled OpenAI model");
+			const messages: Message[] = [
+				{
+					role: "toolResult",
+					toolCallId: `frame-fidelity-${language}`,
+					toolName: "eval",
+					content: result.content,
+					isError: false,
+					timestamp: 1,
+				},
+			];
+			const normalized = await normalizeModelContextMessages(messages, model);
+			const message = normalized[0];
+			if (!message || message.role !== "toolResult") throw new Error("Missing provider-bound Eval result");
+			const images = message.content.filter((part): part is ImageContent => part.type === "image");
+			expect(images).toHaveLength(4);
+			for (const [index, image] of images.entries()) {
+				const metadata = await new Bun.Image(Buffer.from(image.data, "base64")).metadata();
+				if (index % 2 === 0) {
+					expect([metadata.width, metadata.height]).toEqual([3840, 2160]);
+					expect(image.detail).toBe("original");
+					expect(image.url).toBe(original.url);
+					expect(image.providerFile).toEqual(original.providerFile);
+					expect(Buffer.from(image.data, "base64")).toEqual(Buffer.from(pixels));
+				} else {
+					expect([metadata.width, metadata.height]).toEqual([1568, 882]);
+					expect(image.detail).toBe("high");
+					expect(image.data).not.toBe(original.data);
+					expect(image.url).toBeUndefined();
+					expect(image.providerFile).toBeUndefined();
 				}
-			},
-			scaledTimeout(60000),
-		);
+			}
+		}, 60_000);
 	}
 
 	it("synchronizes JavaScript definitions, preserves cell state, and gates captured handles", async () => {
@@ -148,11 +149,12 @@ describe("eval prelude runtime", () => {
 		);
 		expect(first.exitCode).toBe(0);
 		expect(first.displayOutputs).toContainEqual({ type: "image", mimeType: "image/png", data: IMAGE_DATA });
-		expect(first.displayOutputs).toContainEqual({
-			type: "json",
-			data: { text: "host-v1", details: { version: "v1" }, images: "(1 image displayed)" },
-		});
+		expect(first.output.trim()).toBe(
+			"{ text: 'host-v1', details: { version: 'v1' }, images: '(1 image displayed)' }",
+		);
 		expect(calls).toHaveLength(1);
+		// A cell without a timeout says so with 0.
+		expect(calls[0]).toMatchObject({ cellTimeoutMs: 0 });
 
 		const retained = await executeJs("fixture.invoke === globalThis.savedFixtureInvoke", options);
 		expect(retained.output.trim()).toBe("true");
@@ -161,10 +163,9 @@ describe("eval prelude runtime", () => {
 		const replacedVersion = await executeJs("fixture.version", options);
 		expect(replacedVersion.output.trim()).toBe("v2");
 		const replaced = await executeJs("await fixture.invoke({ value: 3 })", options);
-		expect(replaced.displayOutputs).toContainEqual({
-			type: "json",
-			data: { text: "host-v2", details: { version: "v2" }, images: "(1 image displayed)" },
-		});
+		expect(replaced.output.trim()).toBe(
+			"{ text: 'host-v2', details: { version: 'v2' }, images: '(1 image displayed)' }",
+		);
 		expect(calls).toHaveLength(2);
 
 		current = [];
@@ -198,6 +199,7 @@ describe("eval prelude runtime", () => {
 		expect(first.output.trim()).toBe("v1");
 		expect(first.displayOutputs).toContainEqual({ type: "image", mimeType: "image/png", data: IMAGE_DATA });
 		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({ cellTimeoutMs: 0 });
 		const retained = await executePython("print(fixture is saved_fixture)", options);
 		expect(retained.output.trim()).toBe("True");
 

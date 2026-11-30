@@ -10,7 +10,7 @@ describe("/move directory completion", () => {
 	const move = BUILTIN_SLASH_COMMANDS.find(c => c.name === "move");
 
 	beforeEach(async () => {
-		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-move-completion-"));
+		tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-move-completion-"));
 		vi.spyOn(piUtils, "getProjectDir").mockReturnValue(tempDir);
 	});
 
@@ -64,20 +64,6 @@ describe("/move directory completion", () => {
 		const result = await move!.getArgumentCompletions!("./sr");
 		expect(result).not.toBeNull();
 		expect(result!.map(i => i.value)).toContain("./src/");
-	});
-
-	it("completes parent directory paths", async () => {
-		const parentDir = path.dirname(tempDir);
-		const siblingName = `mars-move-sibling-${path.basename(tempDir)}`;
-		const siblingDir = path.join(parentDir, siblingName);
-		await fs.mkdir(siblingDir);
-		try {
-			const result = await move!.getArgumentCompletions!("..");
-			expect(result).not.toBeNull();
-			expect(result!.map(i => i.value)).toContain(`../${siblingName}/`);
-		} finally {
-			await fs.rm(siblingDir, { recursive: true, force: true });
-		}
 	});
 
 	it("filters inside a space-containing directory", async () => {

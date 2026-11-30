@@ -4,7 +4,7 @@ import { type } from "@marsai-org/omptype";
 import { Agent, type AgentMessage, type AgentTool } from "@marsai-org/agent-core";
 import * as compactionModule from "@marsai-org/agent-core/compaction";
 import type { Model, TextContent } from "@marsai-org/ai";
-import * as codexResponses from "@marsai-org/ai/providers/openai-codex-responses";
+import * as codexResponses from "@marsai-org/ai/providers/openai-codex-state";
 import { AssistantMessageEventStream } from "@marsai-org/ai/utils/event-stream";
 import { getBundledModel } from "@marsai-org/catalog/models";
 import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";

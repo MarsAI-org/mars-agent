@@ -67,7 +67,7 @@ export interface CompletionSpec {
 /** Single-value flags resolved against the live model catalog. */
 const MODEL_FLAGS: Record<string, true> = { model: true, smol: true, slow: true, plan: true };
 /** Single-value flags resolved against on-disk sessions. */
-const SESSION_FLAGS: Record<string, true> = { resume: true, fork: true, session: true };
+const SESSION_FLAGS: Record<string, true> = { resume: true, restore: true, fork: true, session: true };
 /** Flags whose value is a directory path. */
 const DIR_FLAGS: Record<string, true> = { "session-dir": true, "plugin-dir": true };
 
@@ -286,13 +286,13 @@ ${bashFlagCase(bin, c.flags)}
 	}
 	parts.push(`_mars() {
 	local cur prev cmd i
-	cur="\${COMP_WORDS[COMP_CWORD]}"
-	prev="\${COMP_WORDS[COMP_CWORD-1]}"
+	cur="\${CMARS_WORDS[CMARS_CWORD]}"
+	prev="\${CMARS_WORDS[CMARS_CWORD-1]}"
 	cmd=""
-	for (( i=1; i < COMP_CWORD; i++ )); do
-		case "\${COMP_WORDS[i]}" in
+	for (( i=1; i < CMARS_CWORD; i++ )); do
+		case "\${CMARS_WORDS[i]}" in
 			-*) ;;
-			*) cmd="\${COMP_WORDS[i]}"; break ;;
+			*) cmd="\${CMARS_WORDS[i]}"; break ;;
 		esac
 	done
 	case "$cmd" in

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import { scaledTimeout } from "../../test-timeout";
 import { handleArxiv } from "@marsai-org/coding-agent/web/scrapers/arxiv";
 import { handleIacr } from "@marsai-org/coding-agent/web/scrapers/iacr";
 import { handlePubMed } from "@marsai-org/coding-agent/web/scrapers/pubmed";
@@ -29,12 +28,14 @@ describe.skipIf(SKIP)("handleSemanticScholar", () => {
 		expect(result?.truncated).toBe(false);
 	});
 
-	it("handles invalid paper ID format", async () => {
-		const result = await handleSemanticScholar("https://www.semanticscholar.org/paper/invalid", 20);
-		expect(result).not.toBeNull();
-		expect(result?.method).toBe("semantic-scholar");
-		expect(result?.content).toContain("Failed to extract paper ID");
-		expect(result?.notes).toContain("Invalid URL format");
+	it("leaves URLs without a paper id, and the Graph API, to the generic reader", async () => {
+		expect(await handleSemanticScholar("https://www.semanticscholar.org/paper/invalid", 20)).toBeNull();
+		expect(
+			await handleSemanticScholar(
+				"https://api.semanticscholar.org/graph/v1/paper/204e3073870fae3d05bcbc2f6a8e263d9b72e776?fields=title",
+				20,
+			),
+		).toBeNull();
 	});
 
 	it("extracts paper ID from various URL formats", async () => {
@@ -88,28 +89,20 @@ describe.skipIf(SKIP)("handlePubMed", () => {
 		return cachedKnownPubMed;
 	};
 
-	it(
-		"fetches a known article from pubmed.ncbi.nlm.nih.gov",
-		async () => {
-			// PMID 33782455 - COVID-19 vaccine paper
-			const result = await fetchKnownPubMed();
-			expect(result).not.toBeNull();
-			expect(result?.method).toBe("pubmed");
-			expect(result?.contentType).toBe("text/markdown");
-			expect(result?.truncated).toBe(false);
-		},
-		scaledTimeout(60000),
-	);
+	it("fetches a known article from pubmed.ncbi.nlm.nih.gov", async () => {
+		// PMID 33782455 - COVID-19 vaccine paper
+		const result = await fetchKnownPubMed();
+		expect(result).not.toBeNull();
+		expect(result?.method).toBe("pubmed");
+		expect(result?.contentType).toBe("text/markdown");
+		expect(result?.truncated).toBe(false);
+	}, 60000);
 
-	it(
-		"fetches from ncbi.nlm.nih.gov/pubmed format",
-		async () => {
-			const result = await handlePubMed("https://ncbi.nlm.nih.gov/pubmed/33782455", 20);
-			expect(result).not.toBeNull();
-			expect(result?.method).toBe("pubmed");
-		},
-		scaledTimeout(20000),
-	);
+	it("fetches from ncbi.nlm.nih.gov/pubmed format", async () => {
+		const result = await handlePubMed("https://ncbi.nlm.nih.gov/pubmed/33782455", 20);
+		expect(result).not.toBeNull();
+		expect(result?.method).toBe("pubmed");
+	}, 20000);
 
 	it("includes PMID in output", async () => {
 		const result = await fetchKnownPubMed();

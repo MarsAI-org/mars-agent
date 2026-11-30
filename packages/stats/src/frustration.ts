@@ -13,12 +13,13 @@
  * The SQL implementing both lives in `db.ts` (`FRUSTRATION_COUNTS_SQL`).
  *
  * Verdicts come from a single process-wide judge run over the unjudged prose,
- * using the judge the mars host registered through `startServer`. Standalone
- * `mars-stats` has none and only shows the regex fallback.
+ * using the judge the omp host registered through `startServer`. Standalone
+ * `omp-stats` has none and only shows the regex fallback.
  */
-import type { ChoiceQuestion, Judge, Model, ScoreQuestion } from "@marsai-org/ai";
+import { type Judge, judgeQuestions, type Model } from "@marsai-org/ai";
 import { compareRevision, parseRevision } from "@marsai-org/catalog/compat/revision";
 import { classifyModel } from "@marsai-org/catalog/compat/taxonomy";
+import { getEffectiveTokenCost } from "@marsai-org/catalog/models";
 import { logger } from "@marsai-org/utils";
 import { getTimeRangeConfig } from "./aggregator";
 import {
@@ -32,6 +33,7 @@ import {
 	type PendingProse,
 	upsertFrustrationVerdicts,
 } from "./db";
+import questionFile from "./prompts/judge/frustration.json" with { type: "json" };
 import type {
 	FrustrationDashboardStats,
 	FrustrationEstimate,
@@ -39,45 +41,21 @@ import type {
 	FrustrationModelStats,
 } from "./shared-types";
 
-/** Judge supplied by the mars host process; `primaryModel` prices the pre-run estimate. */
+/** Judge supplied by the omp host process; `primaryModel` prices the pre-run estimate. */
 export interface StatsJudge extends Judge {
 	primaryModel(): Model | undefined;
 }
 
-/** Lazily resolves the host judge on first estimate/run so `mars stats` startup stays fast. */
+/** Lazily resolves the host judge on first estimate/run so `omp stats` startup stays fast. */
 export type StatsJudgeProvider = () => Promise<StatsJudge>;
 
-/** Where the user's annoyance is aimed. */
-export type FrustrationTarget = "assistant" | "other" | "none";
-
 /**
- * The two questions asked about every prose text, in ONE judge request.
+ * The two questions asked about every prose text, in ONE judge request:
+ * `annoyed` (four levels) and `target` (`assistant`, `other`, or `none`).
  * The cost constants below were measured with exactly these strings; changing
  * them invalidates both the estimate and every cached verdict's meaning.
  */
-export const FRUSTRATION_QUESTIONS: { annoyed: ScoreQuestion; target: ChoiceQuestion<FrustrationTarget> } = {
-	annoyed: {
-		type: "score",
-		instructions:
-			"A user typed this message to an AI coding assistant (code blocks and markup were removed). Rate how frustrated or annoyed the user sounds. Judge tone and wording only (caps, swearing, 'again', 'why did you', 'stop', 'wtf', exasperation), not task difficulty. Plain instructions or questions are neutral.",
-		criteria: [
-			"neutral / no frustration",
-			"mild irritation or impatience",
-			"clearly annoyed or exasperated",
-			"angry, hostile, or swearing",
-		],
-	},
-	target: {
-		type: "choice",
-		instructions: "If the user sounds annoyed, what is the annoyance aimed at?",
-		criteria: {
-			assistant:
-				"the AI's own behavior in this session: what it did, wrote, ignored, repeated, took too long on, or misunderstood (incl. reacting to its output with 'wtf', 'no', 'stop', 'again', 'why did you')",
-			other: "build tools, third-party libraries/services, pre-existing code or tests, the user's own past design, other people, or general product/UX feedback about the thing being built",
-			none: "not annoyed: a plain question, instruction, design musing, or casual chat",
-		},
-	},
-};
+export const FRUSTRATION_QUESTIONS = judgeQuestions(questionFile);
 
 /** Per-request input-token overhead of {@link FRUSTRATION_QUESTIONS}, measured on jev-1.13. */
 const REQUEST_OVERHEAD_TOKENS = 561;
@@ -101,7 +79,7 @@ const ATTEMPTS_PER_TEXT = 3;
 const CIRCUIT_BREAKER_FAILURES = 25;
 
 const NO_PROVIDER_REASON =
-	"This dashboard was started without a judge (standalone mars-stats). Run `mars stats` to classify.";
+	"This dashboard was started without a judge (standalone omp-stats). Run `omp stats` to classify.";
 const NO_MODEL_REASON = "No judge model is available. Configure the `judge` model role.";
 
 let judgeProvider: StatsJudgeProvider | undefined;
@@ -237,8 +215,8 @@ export async function estimateFrustrationRun(range?: string | null): Promise<Fru
 	const { cutoff } = getTimeRangeConfig(range);
 	const { messages, chars } = getPendingFrustrationTotals(cutoff);
 	const inputTokens = messages * REQUEST_OVERHEAD_TOKENS + Math.ceil(chars / CHARS_PER_TOKEN);
-	const cost =
-		(inputTokens * model.cost.input) / 1e6 + (messages * OUTPUT_TOKENS_PER_REQUEST * model.cost.output) / 1e6;
+	const rates = getEffectiveTokenCost(model.cost);
+	const cost = (inputTokens * rates.input) / 1e6 + (messages * OUTPUT_TOKENS_PER_REQUEST * rates.output) / 1e6;
 	return { available: true, messages, chars, inputTokens, cost, judge: `${model.provider}/${model.id}` };
 }
 

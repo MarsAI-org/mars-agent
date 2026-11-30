@@ -1,47 +1,19 @@
 import { APP_NAME } from "@marsai-org/utils/dirs";
 import type { TspSpan } from "@marsai-org/wire";
 import { formatDoubleTap, formatKeyHint, formatKeyHints, type KeyName } from "../app-keybindings";
-import { chatTranscriptDisplayPreferences, type LayoutDensity } from "../chat/display-preferences";
 import { editorKey } from "../chrome/keybinding-hints";
 import { getKeybindings, type Keybinding } from "../keybindings";
 import { card, col, keyed, node, row, span, text } from "../native/describe";
 import type { DescribeContext, NativeChild, NativeNode } from "../native/node";
 import { compactText, plainText } from "../native/spans";
 import { isNativeRendering } from "../native/state";
+import { renderProgressBar } from "../components/progress-bar";
 import { isHyperlinkEnabled, urlHyperlink, urlLinkSpan } from "../render/hyperlink";
-import { shortenPath } from "../render/render-utils";
 import { TERMINAL } from "../terminal-capabilities";
 import { theme } from "../theme/theme";
 import type { Component } from "../tui";
-import { padding, replaceTabs, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils";
+import { padding, replaceTabs, visibleWidth, wrapTextWithAnsi } from "../utils";
 import tipsText from "./tips.txt" with { type: "text" };
-
-/** Quick-start command entry displayed in the Mars hardware telemetry block. */
-export interface WelcomeQuickCommand {
-	readonly command: string;
-	readonly label?: string;
-}
-
-/** Optional Mars Editorial Instrument telemetry readout for {@link WelcomeComponent}. */
-export interface WelcomeTelemetryOptions {
-	readonly model?: string;
-	readonly provider?: string;
-	readonly workspace?: string;
-	readonly lspCount?: number;
-	readonly mcpCount?: number;
-	readonly toolCount?: number;
-	readonly quickCommands?: boolean | readonly WelcomeQuickCommand[];
-	readonly showSpecRule?: boolean;
-	readonly density?: LayoutDensity;
-}
-
-/** Default quick-start commands surfaced in the Mars welcome specification sheet. */
-export const DEFAULT_WELCOME_QUICK_COMMANDS: readonly WelcomeQuickCommand[] = [
-	{ command: "/plan", label: "architect" },
-	{ command: "/review", label: "audit" },
-	{ command: "/fast", label: "speed" },
-	{ command: "?", label: "shortcuts" },
-];
 
 /** Leading marker for a tip that pitches Tern: shown only while no TSP surface
  *  is live, since a live one means the user is already in Tern. */
@@ -92,9 +64,9 @@ export function pickWeightedTip(tips: readonly string[], r: number): string {
 
 type ColorEncoding = "ansi-16m" | "ansi-256";
 
-/** Paint each glyph of {@link NEW_TAG_TEXT} on a moving Mars ember ramp. `phase`
- *  shifts the highlight cyclically along terracotta → ember → solar gold so
- *  successive renders shimmer while staying anchored to the brand palette. */
+/** Paint each glyph of {@link NEW_TAG_TEXT} on a moving HSL rainbow. `phase`
+ *  rotates the hue offset cyclically; successive renders with increasing phase
+ *  shimmer, while a fixed phase yields a still rainbow. */
 function renderNewTag(phase: number, encoding: ColorEncoding): string {
 	const bold = "\x1b[1m";
 	const reset = "\x1b[0m";
@@ -219,13 +191,25 @@ export function renderWelcomeTip(tip: string, width: number, phase = 0): string[
 }
 
 /**
+ * Background self-update activity shown after the welcome banner's version
+ * label: `updating` while a newer `version` downloads (`fraction` once bytes
+ * are counted) or installs, `ready` once the next launch starts it, `failed`
+ * when the attempt stopped.
+ */
+export type VersionUpdate =
+	| { phase: "updating"; version: string; fraction?: number }
+	| { phase: "ready"; version: string }
+	| { phase: "failed"; version: string };
+
+/**
  * The session's welcome banner. In a terminal: the gradient logo beside the
- * `Mars` wordmark with the version under it (the logo alone when the lockup does
- * not fit) and the tip of the session (dropped below {@link TIP_MIN_COLUMNS}
- * columns). Natively: a card with the same logo, wordmark, version and tip
- * ({@link WelcomeComponent.describe}).
+ * `omp` wordmark with the version under it (the logo alone when the lockup does
+ * not fit), any {@link VersionUpdate} after the version, and the tip of the
+ * session (dropped below {@link TIP_MIN_COLUMNS} columns). Natively: a card
+ * with the same logo, wordmark, version and tip ({@link WelcomeComponent.describe}).
  */
 export class WelcomeComponent implements Component {
+	#versionUpdate: VersionUpdate | null = null;
 	#animStart: number | null = null;
 	#animTimer: Timer | null = null;
 	#requestRender: (() => void) | null = null;
@@ -240,40 +224,10 @@ export class WelcomeComponent implements Component {
 	// returning a stable array reference keeps the whole frame prefix stable.
 	// Bypassed while the intro animation runs (every frame differs).
 	#cachedWidth = -1;
-	#cachedDensity: LayoutDensity | undefined;
 	#cachedLines: string[] | undefined;
-	#native: { tip: string | undefined; telemetryKey: string; node: NativeNode } | undefined;
-	#telemetry: WelcomeTelemetryOptions | undefined;
-	#density: LayoutDensity | undefined;
+	#native: { tip: string | undefined; node: NativeNode } | undefined;
 
-	constructor(
-		private version: string,
-		telemetry?: WelcomeTelemetryOptions,
-	) {
-		this.#telemetry = telemetry;
-		this.#density = telemetry?.density;
-	}
-
-	get telemetry(): WelcomeTelemetryOptions | undefined {
-		return this.#telemetry;
-	}
-
-	setTelemetry(telemetry: WelcomeTelemetryOptions | undefined): void {
-		this.#telemetry = telemetry;
-		if (telemetry?.density !== undefined) this.#density = telemetry.density;
-		this.invalidate();
-	}
-
-	setDensity(density: LayoutDensity | undefined): void {
-		if (this.#density === density) return;
-		this.#density = density;
-		this.invalidate();
-	}
-
-	#effectiveDensity(): LayoutDensity {
-		return this.#density ?? this.#telemetry?.density ?? chatTranscriptDisplayPreferences.density;
-	}
-
+	constructor(private version: string) {}
 	get tip(): string | undefined {
 		this.#nagRoll ??= Math.random();
 		this.#tipRoll ??= Math.random();
@@ -291,64 +245,15 @@ export class WelcomeComponent implements Component {
 
 	/**
 	 * A `card` (`omp.welcome`) mirroring the terminal banner: the lockup
-	 * (`omp.welcome.lockup`: the terminal's builtin Mars mark, which it animates,
+	 * (`omp.welcome.lockup`: the terminal's builtin `omp` mark, which it animates,
 	 * beside the wordmark with the version under it) and the tip of the session.
 	 * Roles carry the look (gradient logo, type scale); a "[NEW]" tip
 	 * carries a terminal-clocked shimmering tag.
 	 */
 	describe(_cx: DescribeContext): NativeNode {
 		const tip = this.tip;
-		const telemetryKey = JSON.stringify(this.#telemetry ?? null);
-		if (this.#native && this.#native.tip === tip && this.#native.telemetryKey === telemetryKey) {
-			return this.#native.node;
-		}
-		// Brand lines are short and fixed; never wrap or truncate them.
-		const art = (spans: readonly TspSpan[], role: string): NativeNode =>
-			keyed(text(spans, { wrap: "none", role }), role);
-		const lockupRow = keyed(
-			row(
-				[
-					node(
-						"image",
-						{
-							builtin: "mars",
-							alt: APP_NAME,
-							w: 128,
-							role: "omp.welcome.logo",
-						},
-						undefined,
-						"logo",
-					),
-					keyed(
-						col(
-							[
-								art([span(APP_NAME, "strong")], "omp.welcome.wordmark"),
-								art([span(`v${this.version}`, "dim mono")], "omp.welcome.version"),
-							],
-							{ role: "omp.welcome.mark" },
-						),
-						"mark",
-					),
-				],
-				{ align: "center", gap: "md", role: "omp.welcome.lockup" },
-			),
-			"lockup",
-		);
-		const body: NativeChild[] = [lockupRow];
-		if (this.#telemetry) {
-			const telemetrySpans = describeWelcomeTelemetrySpans(this.#telemetry);
-			if (telemetrySpans.length > 0) {
-				body.push(
-					keyed(text(compactText(telemetrySpans), { wrap: "word", role: "omp.welcome.telemetry" }), "telemetry"),
-				);
-			}
-			const commandSpans = describeWelcomeCommandSpans(this.#telemetry);
-			if (commandSpans.length > 0) {
-				body.push(
-					keyed(text(compactText(commandSpans), { wrap: "word", role: "omp.welcome.commands" }), "commands"),
-				);
-			}
-		}
+		if (this.#native && this.#native.tip === tip) return this.#native.node;
+		const body: NativeChild[] = [lockupNode(this.version, this.#versionUpdate)];
 		if (tip) {
 			const isNew = NEW_TIP_MARKER.test(tip);
 			const tipText = compactText(tipSpans(expandTipKeys(isNew ? tip.replace(NEW_TIP_MARKER, "") : tip)));
@@ -361,7 +266,7 @@ export class WelcomeComponent implements Component {
 		}
 		// No head row or chevron: the card is the hero; the version sits under the wordmark.
 		const described = card({ role: "omp.welcome" }, body);
-		this.#native = { tip, telemetryKey, node: described };
+		this.#native = { tip, node: described };
 		return described;
 	}
 
@@ -431,48 +336,43 @@ export class WelcomeComponent implements Component {
 		this.invalidate();
 	}
 
+	/** Show (or with `null`, clear) background self-update activity after the version label. */
+	setVersionUpdate(update: VersionUpdate | null): void {
+		this.#versionUpdate = update;
+		this.invalidate();
+	}
+
 	render(termWidth: number): readonly string[] {
 		const animating = this.#animStart != null;
-		const density = this.#effectiveDensity();
-		if (!animating && this.#cachedLines && this.#cachedWidth === termWidth && this.#cachedDensity === density) {
+		if (!animating && this.#cachedLines && this.#cachedWidth === termWidth) {
 			return this.#cachedLines;
 		}
-		const lines = this.#renderLines(termWidth, density);
+		const lines = this.#renderLines(termWidth);
 		if (animating) {
 			this.#cachedLines = undefined;
 			this.#cachedWidth = -1;
-			this.#cachedDensity = undefined;
 		} else {
 			this.#cachedLines = lines;
 			this.#cachedWidth = termWidth;
-			this.#cachedDensity = density;
 		}
 		return lines;
 	}
 
-	#renderLines(termWidth: number, density: LayoutDensity): string[] {
+	#renderLines(termWidth: number): string[] {
 		// Content keeps a column clear on each side; everything centers in the full width.
 		const room = termWidth - 2;
 		if (room < 4) return [];
-		const compact = density === "compact";
-		const logo = this.#currentLogoFrame(compact);
-		const logoWidth = compact ? COMPACT_LOGO_WIDTH : LOGO_WIDTH;
+		const logo = this.#currentLogoFrame();
 		const version = theme.fg("dim", `v${this.version}`);
-		const lockupWidth = logoWidth + LOCKUP_GAP + Math.max(WORDMARK_WIDTH, visibleWidth(version));
-		const art = room >= lockupWidth ? lockup(logo, version) : room >= logoWidth ? logo : [];
+		const lockupWidth = LOGO_WIDTH + LOCKUP_GAP + Math.max(WORDMARK_WIDTH, visibleWidth(version));
+		const hasLockup = room >= lockupWidth;
+		const art = hasLockup ? lockup(logo, version) : room >= LOGO_WIDTH ? logo : [];
+		// Centered without the update indicator, which then trails the version: the
+		// lockup stays put as the indicator appears, grows, and changes form.
 		const lines = centerBlock(art, termWidth);
-		if (this.#telemetry) {
-			const telemetryLines = renderWelcomeTelemetry(this.#telemetry, room);
-			if (telemetryLines.length > 0) {
-				if (!compact) lines.push("");
-				lines.push(...telemetryLines.flatMap(line => centerBlock([line], termWidth)));
-			}
-		}
+		if (hasLockup && this.#versionUpdate) appendVersionUpdate(lines, this.#versionUpdate, termWidth);
 		const tip = termWidth >= TIP_MIN_COLUMNS ? this.#renderTip(room) : [];
-		if (tip.length > 0) {
-			if (!compact) lines.push("");
-			lines.push(...tip.flatMap(line => centerBlock([line], termWidth)));
-		}
+		if (tip.length > 0) lines.push("", ...tip.flatMap(line => centerBlock([line], termWidth)));
 		return lines;
 	}
 
@@ -492,19 +392,51 @@ export class WelcomeComponent implements Component {
 	}
 
 	/** Pick the logo frame for the current intro phase, or the resting frame. */
-	#currentLogoFrame(compact = false): readonly string[] {
-		const restFrame = compact ? REST_FRAME_COMPACT : REST_FRAME;
-		if (this.#animStart == null) return restFrame;
+	#currentLogoFrame(): readonly string[] {
+		if (this.#animStart == null) return REST_FRAME;
 		const elapsed = performance.now() - this.#animStart;
-		if (elapsed >= INTRO_MS) return restFrame;
-		return introLogoFrame(elapsed / INTRO_MS, compact ? MARS_LOGO_COMPACT : MARS_LOGO);
+		if (elapsed >= INTRO_MS) return REST_FRAME;
+		return introLogoFrame(elapsed / INTRO_MS);
 	}
 }
 
 /**
+ * omp's native lockup (`omp.welcome.lockup`, keyed `lockup`): the terminal's
+ * builtin `omp` mark, which it draws on, beside the `omp` wordmark with
+ * `v<version>` under it. The welcome card and the setup splash show it.
+ */
+export function lockupNode(version: string, update: VersionUpdate | null = null): NativeNode {
+	// Brand lines are short and fixed; never wrap or truncate them.
+	const art = (spans: readonly TspSpan[], role: string): NativeNode =>
+		keyed(text(spans, { wrap: "none", role }), role);
+	return keyed(
+		row(
+			[
+				node("image", { builtin: "mars", alt: APP_NAME, w: 128, role: "omp.welcome.logo" }, undefined, "logo"),
+				keyed(
+					col(
+						[
+							art([span(APP_NAME, "strong")], "omp.welcome.wordmark"),
+							art(
+								[span(`v${version}`, "dim mono"), ...(update ? versionUpdateSpans(update) : [])],
+								"omp.welcome.version",
+							),
+						],
+						{ role: "omp.welcome.mark" },
+					),
+					"mark",
+				),
+			],
+			{ align: "center", gap: "md", role: "omp.welcome.lockup" },
+		),
+		"lockup",
+	);
+}
+
+/**
  * Block-grid Mars mark shared by the welcome and setup surfaces: the pixel-art
- * mark from `assets/mars-logo.svg` — the round body, two symmetric eyes, and
- * the two feet — reduced to a 12×12 half-block grid.
+ * mark from `assets/mars-logo.svg` — the round body, two eyes, and the legs —
+ * reduced to a 12×12 half-block grid.
  */
 export const MARS_LOGO = [
 	"  ▄██████▄  ",
@@ -522,9 +454,8 @@ export const MARS_LOGO = [
  */
 export const MARS_LOGO_COMPACT = ["  ▄████▄  ", "▄████████▄", "██▀████▀██", " ▀██████▀ ", "  ▄█▀▀█▄  "];
 
-/** Columns of {@link MARS_LOGO} and {@link MARS_LOGO_COMPACT}. */
+/** Columns of {@link MARS_LOGO}. */
 const LOGO_WIDTH = Math.max(...MARS_LOGO.map(row => row.length));
-const COMPACT_LOGO_WIDTH = Math.max(...MARS_LOGO_COMPACT.map(row => row.length));
 
 /**
  * The `MARS` wordmark in half-blocks, set beside {@link MARS_LOGO} from its
@@ -539,186 +470,89 @@ const WORDMARK_WIDTH = Math.max(...WORDMARK.map(row => row.length));
 /** Columns between the logo and the wordmark. */
 const LOCKUP_GAP = 4;
 
+/** Lockup row holding the version: below the wordmark, which starts on the logo's second row. */
+const VERSION_ROW = WORDMARK.length + 1;
+
+/** Cells of the download bar in a {@link VersionUpdate} indicator. */
+const UPDATE_BAR_WIDTH = 10;
+
 /** Widest a welcome tip wraps, so a long one stays a centered paragraph. */
 const TIP_MEASURE = 72;
 
 /** Narrowest terminal that still shows the tip; below it the banner is the logo alone. */
 const TIP_MIN_COLUMNS = 50;
 
-/** Logo frame `logo` with the wordmark beside it and `version` (styled) under the wordmark. */
-function lockup(logo: readonly string[], version: string): string[] {
-	const beside = ["", ...WORDMARK.map(row => theme.bold(theme.fg("text", row))), version];
-	return logo.map((row, index) => {
-		const right = beside[index];
-		return right ? `${row}${padding(LOCKUP_GAP)}${right}` : row;
-	});
+/** Download percent, floored so 100% means every byte arrived. */
+function updatePercent(fraction: number): string {
+	return `${Math.floor(Math.min(1, Math.max(0, fraction)) * 100)}%`;
 }
 
-function sanitizeTelemetryToken(value: string): string {
-	return replaceTabs(value.replace(/[\r\n]+/g, " ")).trim();
-}
-
-function resolveQuickCommands(quickCommands: WelcomeTelemetryOptions["quickCommands"]): readonly WelcomeQuickCommand[] {
-	if (quickCommands === false) return [];
-	if (Array.isArray(quickCommands)) return quickCommands;
-	if (quickCommands === true) return DEFAULT_WELCOME_QUICK_COMMANDS;
-	return [];
-}
-
-function describeWelcomeTelemetrySpans(telemetry: WelcomeTelemetryOptions): TspSpan[] {
-	const parts: TspSpan[][] = [];
-	if (telemetry.model) {
-		const modelText = sanitizeTelemetryToken(telemetry.model);
-		if (modelText) {
-			const group: TspSpan[] = [span(modelText, "accent")];
-			if (telemetry.provider) {
-				const providerText = sanitizeTelemetryToken(telemetry.provider);
-				if (providerText) group.push(span(` (${providerText})`, "dim"));
-			}
-			parts.push(group);
-		}
-	}
-	if (telemetry.workspace) {
-		const wsText = sanitizeTelemetryToken(shortenPath(telemetry.workspace));
-		if (wsText) parts.push([span(wsText, "muted")]);
-	}
-	if (telemetry.lspCount !== undefined) {
-		parts.push([span(`${telemetry.lspCount}`, "strong"), span(" LSP", "dim")]);
-	}
-	if (telemetry.mcpCount !== undefined) {
-		parts.push([span(`${telemetry.mcpCount}`, "strong"), span(" MCP", "dim")]);
-	}
-	if (telemetry.toolCount !== undefined) {
-		const noun = telemetry.toolCount === 1 ? " tool" : " tools";
-		parts.push([span(`${telemetry.toolCount}`, "strong"), span(noun, "dim")]);
-	}
-	const out: TspSpan[] = [];
-	for (const part of parts) {
-		if (out.length > 0) out.push(span(theme.sep.dot, "dim"));
-		out.push(...part);
-	}
-	return out;
-}
-
-function describeWelcomeCommandSpans(telemetry: WelcomeTelemetryOptions): TspSpan[] {
-	const commands = resolveQuickCommands(telemetry.quickCommands);
-	const out: TspSpan[] = [];
-	for (const entry of commands) {
-		const cmd = sanitizeTelemetryToken(entry.command);
-		if (!cmd) continue;
-		if (out.length > 0) out.push(span(theme.sep.dot, "dim"));
-		out.push(span(cmd, "accent mono"));
-		if (entry.label) {
-			const label = sanitizeTelemetryToken(entry.label);
-			if (label) out.push(span(` ${label}`, "dim"));
-		}
-	}
-	return out;
+/** Theme tone of a {@link VersionUpdate}: accent while running, success when ready, warning when failed. */
+function updateTone(update: VersionUpdate): "accent" | "success" | "warning" {
+	return update.phase === "ready" ? "success" : update.phase === "failed" ? "warning" : "accent";
 }
 
 /**
- * Render the Mars "Editorial Instrument" specification rule, telemetry readout
- * (model, workspace, LSP/MCP/tools counts), and quick-start command hints within
- * `width` columns. Adapts responsively from wide single-row bars to stacked
- * narrow-terminal rows.
+ * Terminal forms of a {@link VersionUpdate} indicator, widest first: `→ v<new>`
+ * with a progress bar and percent while downloading (`updating…` before bytes
+ * are counted), `✔ next launch` once ready, `⚠ update failed` when stopped;
+ * then the arrow and version with the bare percent.
  */
-export function renderWelcomeTelemetry(telemetry: WelcomeTelemetryOptions, width: number): string[] {
-	if (width < 12) return [];
-
-	const dot = theme.fg("dim", theme.sep.dot);
-	const primaryParts: string[] = [];
-	if (telemetry.model) {
-		const modelName = sanitizeTelemetryToken(telemetry.model);
-		if (modelName) {
-			const providerSuffix = telemetry.provider
-				? (() => {
-						const prov = sanitizeTelemetryToken(telemetry.provider);
-						return prov ? theme.fg("dim", ` (${prov})`) : "";
-					})()
-				: "";
-			primaryParts.push(`${theme.fg("accent", modelName)}${providerSuffix}`);
-		}
-	}
-	if (telemetry.workspace) {
-		const ws = sanitizeTelemetryToken(shortenPath(telemetry.workspace));
-		if (ws) primaryParts.push(theme.fg("muted", ws));
-	}
-
-	const countParts: string[] = [];
-	if (telemetry.lspCount !== undefined) {
-		countParts.push(`${theme.fg("text", String(telemetry.lspCount))} ${theme.fg("dim", "LSP")}`);
-	}
-	if (telemetry.mcpCount !== undefined) {
-		countParts.push(`${theme.fg("text", String(telemetry.mcpCount))} ${theme.fg("dim", "MCP")}`);
-	}
-	if (telemetry.toolCount !== undefined) {
-		const unit = telemetry.toolCount === 1 ? "tool" : "tools";
-		countParts.push(`${theme.fg("text", String(telemetry.toolCount))} ${theme.fg("dim", unit)}`);
-	}
-
-	const commands = resolveQuickCommands(telemetry.quickCommands);
-	const hasContent = primaryParts.length > 0 || countParts.length > 0 || commands.length > 0;
-	if (!hasContent && !telemetry.showSpecRule) return [];
-
-	const lines: string[] = [];
-
-	// Editorial specification rule: hairline with a centered Mars glyph.
-	if (telemetry.showSpecRule !== false && width >= 20) {
-		const ruleSpan = Math.min(width, TIP_MEASURE, 48);
-		const glyph = theme.icon.mars || "◆";
-		const glyphWidth = visibleWidth(glyph);
-		const wing = Math.max(2, Math.floor((ruleSpan - glyphWidth - 2) / 2));
-		const bar = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(wing));
-		lines.push(truncateToWidth(`${bar} ${theme.fg("accent", glyph)} ${bar}`, width));
-	}
-
-	const allTelemetry = [...primaryParts, ...countParts];
-	if (allTelemetry.length > 0) {
-		const combined = allTelemetry.join(dot);
-		if (visibleWidth(combined) <= width) {
-			lines.push(combined);
+function versionUpdateLabels(update: VersionUpdate): string[] {
+	const head = theme.fg(updateTone(update), `→ v${update.version}`);
+	let detail: string;
+	let compact = head;
+	if (update.phase === "updating") {
+		if (update.fraction === undefined) {
+			detail = theme.fg("muted", "updating…");
 		} else {
-			if (primaryParts.length > 0) {
-				const primaryLine = primaryParts.join(dot);
-				if (visibleWidth(primaryLine) <= width) {
-					lines.push(primaryLine);
-				} else {
-					for (const part of primaryParts) {
-						lines.push(truncateToWidth(part, width));
-					}
-				}
-			}
-			if (countParts.length > 0) {
-				lines.push(truncateToWidth(countParts.join(dot), width));
-			}
+			const percent = theme.fg("accent", updatePercent(update.fraction));
+			const bar = renderProgressBar(update.fraction, UPDATE_BAR_WIDTH, {
+				style: {
+					filled: theme.progress.filled,
+					empty: theme.progress.empty,
+					styleFilled: cells => theme.fg("accent", cells),
+					styleEmpty: cells => theme.fg("dim", cells),
+				},
+			});
+			detail = `${bar} ${percent}`;
+			compact = `${head} ${percent}`;
 		}
+	} else if (update.phase === "ready") {
+		detail = theme.fg("success", `${theme.status.success} next launch`);
+	} else {
+		detail = theme.fg("warning", `${theme.status.warning} update failed`);
 	}
+	return [`${head} ${detail}`, compact];
+}
 
-	if (commands.length > 0 && width >= 16) {
-		const fullCommands: string[] = [];
-		const compactCommands: string[] = [];
-		for (const item of commands) {
-			const cmd = sanitizeTelemetryToken(item.command);
-			if (!cmd) continue;
-			const styledCmd = theme.fg("accent", cmd);
-			compactCommands.push(styledCmd);
-			const label = item.label ? sanitizeTelemetryToken(item.label) : "";
-			fullCommands.push(label ? `${styledCmd} ${theme.fg("dim", label)}` : styledCmd);
-		}
-		if (fullCommands.length > 0) {
-			const fullLine = fullCommands.join(dot);
-			const compactLine = compactCommands.join(dot);
-			if (visibleWidth(fullLine) <= width) {
-				lines.push(fullLine);
-			} else if (visibleWidth(compactLine) <= width) {
-				lines.push(compactLine);
-			} else {
-				lines.push(truncateToWidth(compactLine, width));
-			}
-		}
-	}
+/**
+ * Append the widest {@link versionUpdateLabels} form that fits after the
+ * lockup's version label in `lines`, keeping the right margin column clear;
+ * nothing when none fits.
+ */
+function appendVersionUpdate(lines: string[], update: VersionUpdate, termWidth: number): void {
+	const base = lines[VERSION_ROW];
+	if (base === undefined) return;
+	const room = termWidth - 2 - visibleWidth(base);
+	const label = versionUpdateLabels(update).find(form => visibleWidth(form) <= room);
+	if (label) lines[VERSION_ROW] = `${base} ${label}`;
+}
 
-	return lines;
+/** Native spans of a {@link VersionUpdate} indicator, following the version label. */
+function versionUpdateSpans(update: VersionUpdate): TspSpan[] {
+	const tone = updateTone(update);
+	const head = span(` → v${update.version}`, `${tone} mono`);
+	if (update.phase === "ready") return [head, span(" next launch", tone)];
+	if (update.phase === "failed") return [head, span(" update failed", tone)];
+	if (update.fraction === undefined) return [head, span(" updating…", "muted")];
+	return [head, span(` ${updatePercent(update.fraction)}`, `${tone} mono`)];
+}
+
+/** Logo frame `logo` with the wordmark beside it and `version` (styled) under the wordmark. */
+function lockup(logo: readonly string[], version: string): string[] {
+	const beside = ["", ...WORDMARK.map(row => theme.bold(theme.fg("text", row))), version];
+	return logo.map((row, index) => `${row}${padding(LOCKUP_GAP)}${beside[index] ?? ""}`);
 }
 
 /**
@@ -731,33 +565,15 @@ function centerBlock(lines: readonly string[], width: number): string[] {
 	return lines.map(line => indent + line);
 }
 
-/** The block-grid brand mark as accent lines; `shimmer` declares the terminal-clocked shine sweep. */
-export function logoNode(lines: readonly string[], shimmer: boolean): NativeNode {
-	return col(
-		lines.map(line =>
-			text([span(line, "accent", shimmer ? { fx: "shimmer" } : undefined)], {
-				wrap: "none",
-			}),
-		),
-		{ align: "center", role: "omp.setup.logo" },
-	);
-}
-
-/**
- * Multi-stop palette for the diagonal gradient: the Mars brand ramp from
- * `mars-mark.svg`, moving from Mars Crater through Mars Deep and Mars Orange
- * to Ember Coral and Ember Hover.
- */
+/** Multi-stop palette for the diagonal gradient. */
 const GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-	[155, 50, 32], // marsCrater #9b3220
-	[180, 54, 24], // marsDeep   #b43618
-	[214, 74, 39], // marsOrange #d64a27
-	[255, 130, 92], // marsEmber  #ff825c
-	[255, 160, 130], // emberHover #ffa082
+	[248, 79, 204], // oklch(0.7 0.24 340)
+	[147, 98, 244], // oklch(0.62 0.21 295)
+	[0, 219, 228], // oklch(0.81 0.14 200)
 ];
 
-/** 256-color ramp fallback when truecolor isn't available: crater → terracotta → ember coral. */
-const GRADIENT_RAMP_256 = [88, 130, 166, 202, 209, 216];
+/** 256-color ramp fallback when truecolor isn't available. */
+const GRADIENT_RAMP_256 = [206, 170, 134, 99, 69, 74, 44];
 
 /** Half-width of the shine highlight band, expressed in gradient-t units. */
 const SHINE_HALF_WIDTH = 0.18;
@@ -862,17 +678,16 @@ const INTRO_SHINE_TRAVERSALS = 3;
  * fades with the same ease-out curve so the highlight is gone by the resting
  * frame.
  */
-function introLogoFrame(progress: number, logo: readonly string[] = MARS_LOGO): string[] {
+function introLogoFrame(progress: number): string[] {
 	const eased = 1 - (1 - progress) ** 3;
 	const phase = ((((1 - eased) * INTRO_SWEEPS) % 1) + 1) % 1;
 	const shinePos = (((progress * INTRO_SHINE_TRAVERSALS) % 1) + 1) % 1;
 	const shineStrength = (1 - eased) ** 1.5;
-	return gradientLogo(logo, phase, {
+	return gradientLogo(MARS_LOGO, phase, {
 		strength: shineStrength,
 		pos: shinePos,
 	});
 }
 
-/** Resting gradient frames, cached for re-renders outside of the intro. */
+/** Resting gradient frame, cached for re-renders outside of the intro. */
 const REST_FRAME = gradientLogo(MARS_LOGO, 0);
-const REST_FRAME_COMPACT = gradientLogo(MARS_LOGO_COMPACT, 0);

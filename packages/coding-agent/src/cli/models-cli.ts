@@ -13,7 +13,7 @@
  */
 import type { Api, Effort, Model } from "@marsai-org/ai";
 import { sendsImageInputOnWire } from "@marsai-org/ai/providers/vision-guard";
-import { getModelPricingStatus } from "@marsai-org/catalog/models";
+import { getEffectiveTokenCost, getModelPricingStatus } from "@marsai-org/catalog/models";
 import { getSupportedEfforts } from "@marsai-org/catalog/model-thinking";
 import { type ModelKind, type ModelPricingStatus, modelKind } from "@marsai-org/catalog/types";
 import { formatNumber, getProjectDir } from "@marsai-org/utils";
@@ -138,6 +138,8 @@ function byProviderThenId(left: Model<Api>, right: Model<Api>): number {
 }
 
 function toModelJson(model: Model<Api>): ModelJson {
+	// Scalar legs report the card in force now, not the one current when the row was built.
+	const { input, output, cacheRead, cacheWrite } = getEffectiveTokenCost(model.cost);
 	return {
 		provider: model.provider,
 		kind: modelKind(model),
@@ -149,7 +151,7 @@ function toModelJson(model: Model<Api>): ModelJson {
 		reasoning: model.reasoning,
 		thinking: model.thinking ? getSupportedEfforts(model) : null,
 		input: model.input,
-		cost: model.cost,
+		cost: { ...model.cost, input, output, cacheRead, cacheWrite },
 		pricingStatus: getModelPricingStatus(model),
 	};
 }
@@ -380,9 +382,7 @@ export async function runModelsListing(options: RunModelsListingOptions): Promis
 		// Mirror sdk.ts: drain pending provider registrations into the registry.
 		const activeSources = extensionsResult.extensions.map(extension => extension.path);
 		modelRegistry.syncExtensionSources(activeSources);
-		for (const sourceId of new Set(activeSources)) {
-			modelRegistry.clearSourceRegistrations(sourceId);
-		}
+		modelRegistry.clearSourceRegistrations(new Set(activeSources));
 		for (const { name, config, sourceId } of extensionsResult.runtime.pendingProviderRegistrations) {
 			modelRegistry.registerProvider(name, config, sourceId);
 		}
@@ -392,6 +392,13 @@ export async function runModelsListing(options: RunModelsListingOptions): Promis
 
 		for (const warning of modelRegistry.drainConfigWarnings()) {
 			process.stderr.write(`${chalk.yellow(`Warning: ${warning}`)}\n`);
+		}
+		// A failed fetch otherwise looks identical to a provider with no models.
+		for (const { provider, status, error } of modelRegistry.getRuntimeDiscoveryFailures()) {
+			const detail = error?.replace(/\s+/g, " ").trim();
+			process.stderr.write(
+				`${chalk.yellow(`Warning: ${provider} model discovery failed (${status}): ${detail}`)}\n`,
+			);
 		}
 		renderProviderModels(modelRegistry, action, pattern, json, kind);
 	} finally {
