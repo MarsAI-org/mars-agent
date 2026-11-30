@@ -7637,6 +7637,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			},
 			stopAll: () => {
 				void runtime.stopAllWorkers();
+				closeOverlay();
 			},
 			detach: () => {
 				closeOverlay();

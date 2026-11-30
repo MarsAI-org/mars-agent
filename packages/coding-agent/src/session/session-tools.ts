@@ -1157,6 +1157,7 @@ export class SessionTools {
 				throw new Error("Swarm tool names must be unique.");
 			}
 			for (const tool of tools) {
+				if (this.#toolRegistry.has(tool.name)) continue;
 				this.#toolRegistry.set(tool.name, this.#wrapRuntimeTool(tool));
 				this.#builtInToolNames.add(tool.name);
 				this.#installedSwarmToolNames.add(tool.name);

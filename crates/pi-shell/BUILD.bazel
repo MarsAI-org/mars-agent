@@ -43,9 +43,9 @@ rust_library(
     version = "18.15.0",
     deps = all_crate_deps(normal = True) + [
         ":build_script",
-        "//crates/builtins",
-        "//crates/vcs",
-        "//crates/vfs",
+        "//crates/pi-builtins",
+        "//crates/pi-vcs",
+        "//crates/pi-vfs",
     ],
 )
 
@@ -102,7 +102,7 @@ rust_test(
     proc_macro_deps = all_crate_deps(proc_macro = True) + all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal = True) + all_crate_deps(normal_dev = True) + [
         ":shell",
-        "//crates/vfs",
+        "//crates/pi-vfs",
     ],
 )
 

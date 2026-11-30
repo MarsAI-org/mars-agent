@@ -49,7 +49,6 @@ export class FooterComponent implements Component {
 	#autoCompactEnabled: boolean = true;
 	#extensionStatuses: Map<string, string> = new Map();
 	#nativeMemo: { node: NativeNode; fingerprint: string } | undefined;
-	#usagePrefixMemo: UsagePrefixMemo | undefined;
 	#density: LayoutDensity | undefined;
 
 	constructor(
@@ -272,65 +271,6 @@ export class FooterComponent implements Component {
 		if (this.#nativeMemo?.fingerprint === fingerprint) return this.#nativeMemo.node;
 		this.#nativeMemo = { node: built, fingerprint };
 		return built;
-	}
-
-	#computeUsageTotals(): UsageTotals {
-		const entries = this.session.sessionManager.getEntries();
-		const prefixLen = Math.max(0, entries.length - 1);
-		const firstEntry = entries[0];
-		const memo = this.#usagePrefixMemo;
-
-		let totals: UsageTotals;
-		let startIdx = 0;
-		if (
-			memo !== undefined &&
-			memo.firstEntry === firstEntry &&
-			memo.prefixLength <= prefixLen &&
-			(memo.entriesRef === entries || memo.prefixLength > 0)
-		) {
-			totals = { ...memo.totals };
-			startIdx = memo.prefixLength;
-		} else {
-			totals = {
-				totalInput: 0,
-				totalOutput: 0,
-				totalCacheRead: 0,
-				totalCacheWrite: 0,
-				totalCost: 0,
-				totalPremiumRequests: 0,
-			};
-		}
-
-		for (let i = startIdx; i < prefixLen; i++) {
-			const entry = entries[i];
-			if (entry?.type === "message" && entry.message?.role === "assistant") {
-				totals.totalInput += entry.message.usage.input;
-				totals.totalOutput += entry.message.usage.output;
-				totals.totalCacheRead += entry.message.usage.cacheRead;
-				totals.totalCacheWrite += entry.message.usage.cacheWrite;
-				totals.totalCost += entry.message.usage.cost.total;
-				totals.totalPremiumRequests += entry.message.usage.premiumRequests ?? 0;
-			}
-		}
-
-		this.#usagePrefixMemo = {
-			entriesRef: entries,
-			prefixLength: prefixLen,
-			firstEntry,
-			totals: { ...totals },
-		};
-
-		const lastEntry = entries[prefixLen];
-		if (lastEntry?.type === "message" && lastEntry.message?.role === "assistant") {
-			totals.totalInput += lastEntry.message.usage.input;
-			totals.totalOutput += lastEntry.message.usage.output;
-			totals.totalCacheRead += lastEntry.message.usage.cacheRead;
-			totals.totalCacheWrite += lastEntry.message.usage.cacheWrite;
-			totals.totalCost += lastEntry.message.usage.cost.total;
-			totals.totalPremiumRequests += lastEntry.message.usage.premiumRequests ?? 0;
-		}
-
-		return totals;
 	}
 
 	render(width: number): readonly string[] {

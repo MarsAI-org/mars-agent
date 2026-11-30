@@ -39,7 +39,6 @@ import { modelKind } from "@marsai-org/catalog/types";
 import { DEFAULT_MODEL_PER_PROVIDER } from "@marsai-org/catalog/provider-models";
 import { fuzzyMatch } from "@marsai-org/tui";
 import { logger } from "@marsai-org/utils";
-import chalk from "@marsai-org/utils/chalk";
 import {
 	AUTO_THINKING,
 	type ConfiguredThinkingLevel,

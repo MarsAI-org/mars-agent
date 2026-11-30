@@ -10035,13 +10035,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 			// Seed the just-validated key so `agent.prompt()`'s `effectiveGetApiKey`
 			// skips a duplicate credential resolution cascade on the initial request.
-			this.#seededApiKey = {
-				provider: this.model.provider,
-				modelId: this.model.id,
-				baseUrl: this.model.baseUrl,
-				sessionId: this.sessionId,
-				apiKey,
-			};
+			if (apiKey) {
+				this.#seededApiKey = {
+					provider: this.model.provider,
+					modelId: this.model.id,
+					baseUrl: this.model.baseUrl,
+					sessionId: this.sessionId,
+					apiKey,
+				};
+			}
 
 			// Recover a previously failed/incomplete assistant turn before sending.
 			// Successful historical turns take the cheaper pre-prompt threshold path

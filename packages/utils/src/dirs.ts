@@ -17,7 +17,7 @@ import * as path from "node:path";
 import { expandWindowsLongPath } from "@marsai-org/natives/path";
 import { engines, version } from "../package.json" with { type: "json" };
 import { isEnoent, isEnotdir } from "./fs-error";
-import { readCompatEnv } from "./env-compat";
+import { readCompatEnv, resolveEnvAlias } from "./env-compat";
 import { isBunTestRuntime } from "./test-runtime";
 
 /** App name (e.g. "mars"). Also names the XDG subdirectory under $XDG_*_HOME. */
@@ -336,9 +336,9 @@ export function getSafeProjectCwd(): string {
 	return os.homedir();
 }
 
-/** Get the config directory name relative to home (e.g. ".mars" or PI_CONFIG_DIR override). */
+/** Get the config directory name relative to home (e.g. ".mars" or MARS_CONFIG_DIR override). */
 export function getConfigDirName(): string {
-	return process.env.PI_CONFIG_DIR || CONFIG_DIR_NAME;
+	return resolveEnvAlias("MARS_CONFIG_DIR", ["OMP_CONFIG_DIR", "PI_CONFIG_DIR"]) || CONFIG_DIR_NAME;
 }
 
 // =============================================================================

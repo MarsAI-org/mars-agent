@@ -95,9 +95,15 @@ upstream/main --`) and re-ran the codemod on them.
   assert an empty stderr. `bun run build:native` is required before trusting any
   native-backed result, and it is why the 83 `packages/tui` failures exist on the
   pre-merge head as well.
-- Two local tests stay dropped because the feature they cover was replaced by a
-  different upstream design: `packages/tui/test/issue-80-resume-bottom-anchored.test.ts`
-  (our resume batch) and the composer/transcript accessors it exercised.
+- Two local tests were dropped when upstream replaced the underlying design:
+  `packages/tui/test/issue-80-resume-bottom-anchored.test.ts`
+  (our resume batch) and the composer/transcript accessors it exercised; additional
+  discarded/overwritten test files from the initial merge are tracked for triage.
+- Package versions are aligned to `0.3.4` (`main` is at `0.3.4`).
+- `crates/` has been unified onto `pi-*` (removing the duplicate upstream `crates/{ast..xfs}`
+  directories), with `BUILD.bazel`, `bazel/*.bzl`, and `Cargo.lock` aligned.
+- `check:types` scripts use `bun check --no-script`, which requires `bun >= 1.4.4`
+  (the CI workflow and Dockerfiles are pinned to `1.4.4`; local `1.4.3` will reject `--no-script`).
 - One upstream test genuinely fails on the merged tree:
   `frames that change nothing > skips the write when the body rewrites no row and the
 cursor is already parked`. Our TUI writes one frame more than upstream's no-op
@@ -112,8 +118,6 @@ cursor is already parked`. Our TUI writes one frame more than upstream's no-op
   merge introduced so the coverage test keeps its promise.
 - 35 source comments still link upstream issue numbers (`can1357/oh-my-pi#…`); this
   repository's `main` keeps 30 of the same links, so the counts are at parity.
-- Package versions come from upstream (`19.1.0`); `main` stays at `0.3.1` until the
-  branch is merged deliberately.
 
 ## Recipe for the full migration
 

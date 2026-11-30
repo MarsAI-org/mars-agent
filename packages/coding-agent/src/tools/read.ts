@@ -459,7 +459,7 @@ function collectLineWindowFromBuffer(
 					window.byteLimitLine = { index, byteLength: lineByteLength };
 					doneCollecting = true;
 				} else {
-					window.lines.push(lineText);
+					window.lines.push(displayColumns === 0 || !lineText.endsWith("\r") ? lineText : lineText.slice(0, -1));
 					window.collectedBytes += separatorBytes + lineCost;
 					window.firstLineByteLength ??= lineByteLength;
 					if (window.collectedBytes > maxBytes) {
@@ -633,7 +633,7 @@ async function streamLinesFromFile(
 					byteLimitLine = { index: lineIndex, byteLength: currentLineLength };
 					doneCollecting = true;
 				} else {
-					collectedLines.push(lineText);
+					collectedLines.push(displayColumns === 0 || !lineText.endsWith("\r") ? lineText : lineText.slice(0, -1));
 					collectedBytes += separatorBytes + lineCost;
 					if (capturedPrefix) (prefixLines ??= new Map()).set(collectedLines.length - 1, currentLineLength);
 					if (firstLineByteLength === undefined) {

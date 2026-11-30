@@ -168,7 +168,8 @@ describe("PluginManager.install with git sources", () => {
 			// Verify the manager forwards the spec verbatim to bun install.
 			expect(cmd[0]).toBe(process.execPath);
 			expect(cmd[1]).toBe("install");
-			expect(cmd[2]).toBe("github:foo/bar");
+			expect(cmd[2]).toBe("--");
+			expect(cmd[3]).toBe("github:foo/bar");
 
 			// Simulate the on-disk side effects bun install produces for a git
 			// source: a new dep keyed by the package's own `name` field, plus
@@ -607,7 +608,7 @@ describe("PluginManager.install with git sources", () => {
 			// The follow-up call: simulate bun resolving the upstream HEAD to a
 			// newer commit and bumping the on-disk version. The manager should
 			// read the new version from package.json after this step returns.
-			expect(cmd).toEqual([process.execPath, "update", "stale-plugin"]);
+			expect(cmd).toEqual([process.execPath, "update", "--", "stale-plugin"]);
 			const prepare = (async () => {
 				await Bun.write(
 					path.join(seedDir, "package.json"),
@@ -627,9 +628,9 @@ describe("PluginManager.install with git sources", () => {
 
 		expect(result.version).toBe("0.1.6");
 		expect(spawnedCommands).toEqual([
-			[process.execPath, "install", "github:foo/bar"],
+			[process.execPath, "install", "--", "github:foo/bar"],
 			[process.execPath, "pm", "cache"],
-			[process.execPath, "update", "stale-plugin"],
+			[process.execPath, "update", "--", "stale-plugin"],
 		]);
 	});
 
@@ -657,7 +658,7 @@ describe("PluginManager.install with git sources", () => {
 		vi.spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
 			spawnedCommands.push([...cmd]);
 			if (cmd[1] === "install") {
-				expect(cmd).toEqual([process.execPath, "install", "github:foo/bar"]);
+				expect(cmd).toEqual([process.execPath, "install", "--", "github:foo/bar"]);
 				const prepare = (async () => {
 					const packageJson = await Bun.file(pluginsPkgJson).json();
 					expect(packageJson.dependencies?.["replaced-plugin"]).toBeUndefined();
@@ -697,7 +698,7 @@ describe("PluginManager.install with git sources", () => {
 				} as Subprocess;
 			}
 
-			expect(cmd).toEqual([process.execPath, "update", "replaced-plugin"]);
+			expect(cmd).toEqual([process.execPath, "update", "--", "replaced-plugin"]);
 			return {
 				pid: 2,
 				stdout: emptyStream(),
@@ -711,7 +712,7 @@ describe("PluginManager.install with git sources", () => {
 
 		expect(result.name).toBe("replaced-plugin");
 		expect(result.version).toBe("1.1.0");
-		expect(spawnedCommands[0]).toEqual([process.execPath, "install", "github:foo/bar"]);
+		expect(spawnedCommands[0]).toEqual([process.execPath, "install", "--", "github:foo/bar"]);
 		const packageJson = await Bun.file(pluginsPkgJson).json();
 		expect(packageJson.dependencies).toEqual({ "replaced-plugin": "github:foo/bar" });
 	});
@@ -757,7 +758,7 @@ describe("PluginManager.install with git sources", () => {
 		const mgr = new PluginManager(tmpRoot);
 		await mgr.install("github:foo/bar");
 
-		expect(spawnedCommands).toEqual([[process.execPath, "install", "github:foo/bar"]]);
+		expect(spawnedCommands).toEqual([[process.execPath, "install", "--", "github:foo/bar"]]);
 	});
 
 	test("drains stdout/stderr concurrently with proc.exited (pipe-buffer deadlock, #4230)", async () => {
@@ -782,7 +783,7 @@ describe("PluginManager.install with git sources", () => {
 		};
 
 		vi.spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
-			expect(cmd).toEqual([process.execPath, "install", "github:foo/bar"]);
+			expect(cmd).toEqual([process.execPath, "install", "--", "github:foo/bar"]);
 			const { stream: stdout, drained: stdoutDrained } = makeGatedStream("progress\n");
 			const { stream: stderr, drained: stderrDrained } = makeGatedStream("");
 			const exited = Promise.all([stdoutDrained, stderrDrained]).then(async () => {
@@ -940,9 +941,9 @@ describe("PluginManager.install with git sources", () => {
 		expect(plugin.version).toBe("2.0.0");
 		expect(changed).toBe(true);
 		expect(spawnedCommands).toEqual([
-			[process.execPath, "install", "github:HexRaysSA/ida-mcp#latest"],
+			[process.execPath, "install", "--", "github:HexRaysSA/ida-mcp#latest"],
 			[process.execPath, "pm", "cache"],
-			[process.execPath, "update", "ida-mcp"],
+			[process.execPath, "update", "--", "ida-mcp"],
 		]);
 		const lock = await Bun.file(path.join(tmpRoot, "mars-plugins.lock.json")).json();
 		expect(lock.plugins["ida-mcp"]).toEqual({ version: "2.0.0", enabledFeatures: null, enabled: false });

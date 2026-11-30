@@ -1,7 +1,7 @@
 /**
  * Config CLI command handlers.
  *
- * Handles `omp config <command>` subcommands for managing settings.
+ * Handles `mars config <command>` subcommands for managing settings.
  * The settings registry (`config/registry.ts`) is the source of truth for available settings.
  */
 
@@ -10,6 +10,7 @@ import chalk from "@marsai-org/utils/chalk";
 import { orderedSettings } from "../config/all-settings";
 import { type AnySetting, lookup } from "../config/registry";
 import { Settings, settings } from "../config/settings";
+import { isKnownTheme } from "../config/theme-names";
 import { theme } from "@marsai-org/tui/theme";
 import { initXdg } from "./commands/init-xdg";
 
@@ -42,10 +43,48 @@ type CliSettingDef = {
 	type: string;
 	description: string;
 	tab: string;
+	subKey?: string;
 };
 
 /** Printed instead of a credential value in human output only. */
 const REDACTED = "********";
+
+/** Settings whose value names a theme, checked against the registry on write. */
+const THEME_SETTING_KEYS: ReadonlySet<string> = new Set(["theme.dark", "theme.light"]);
+
+/** Decimal literal `config set` stores as a number rather than as text. */
+const NUMBER_LITERAL = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+/**
+ * Value one `config set <record>.<key>` argument denotes.
+ *
+ * A record entry is untyped at the CLI boundary, so the argument is stored as
+ * the JSON-like value it spells: an object or array literal becomes that
+ * structure (a malformed one fails instead of being stored as text), and a
+ * numeric or boolean literal becomes a number or boolean. Everything else
+ * stays a string, so `providers.endpoints.openai https://gw/v1` writes the URL.
+ *
+ * @throws Error when the text starts an object/array literal that is not valid JSON.
+ */
+function recordEntryValue(text: string): unknown {
+	const trimmed = text.trim();
+	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(trimmed);
+		} catch {
+			throw new Error(`Invalid JSON object or array: ${text}`);
+		}
+		if (typeof parsed !== "object" || parsed === null) {
+			throw new Error(`Invalid JSON object or array: ${text}`);
+		}
+		return parsed;
+	}
+	if (trimmed === "true") return true;
+	if (trimmed === "false") return false;
+	if (NUMBER_LITERAL.test(trimmed) && Number.isFinite(Number(trimmed))) return Number(trimmed);
+	return text;
+}
 
 function toSettingDef(setting: AnySetting): CliSettingDef {
 	const ui = setting.ui;
@@ -58,10 +97,26 @@ function toSettingDef(setting: AnySetting): CliSettingDef {
 	};
 }
 
-/** Find setting definition by path */
+/** Find setting definition by path, including nested record subkeys (e.g. providers.endpoints.openai). */
 function findSettingDef(path: string): CliSettingDef | undefined {
 	const setting = lookup(path);
-	return setting ? toSettingDef(setting) : undefined;
+	if (setting) return toSettingDef(setting);
+	const dotIndex = path.lastIndexOf(".");
+	if (dotIndex > 0) {
+		const parentPath = path.slice(0, dotIndex);
+		const subKey = path.slice(dotIndex + 1);
+		const parentSetting = lookup(parentPath);
+		if (parentSetting && parentSetting.type === "record" && subKey.length > 0) {
+			const def = toSettingDef(parentSetting);
+			return {
+				...def,
+				path,
+				subKey,
+				type: "string",
+			};
+		}
+	}
+	return undefined;
 }
 
 // =============================================================================
@@ -222,7 +277,8 @@ async function handleList(flags: { json?: boolean }): Promise<void> {
 		// are all strings).
 		const result: Record<string, { value?: unknown; redacted?: true; type: string; description: string }> = {};
 		for (const def of defs) {
-			const value = def.setting.get(settings);
+			const rawValue = def.setting.get(settings);
+			const value = def.subKey ? (isRecord(rawValue) ? rawValue[def.subKey] : undefined) : rawValue;
 			result[def.path] =
 				def.setting.isCredential && value
 					? { redacted: true, type: def.type, description: def.description }
@@ -256,7 +312,8 @@ async function handleList(flags: { json?: boolean }): Promise<void> {
 			// single-value request and is left alone. An unset or cleared ("")
 			// credential keeps its ordinary rendering: masking it would imply one
 			// is configured.
-			const value = def.setting.get(settings);
+			const rawValue = def.setting.get(settings);
+			const value = def.subKey ? (isRecord(rawValue) ? rawValue[def.subKey] : undefined) : rawValue;
 			const valueStr = def.setting.isCredential && value ? REDACTED : formatValue(value);
 			const typeStr = getTypeDisplay(def);
 			console.log(`  ${chalk.white(def.path)} = ${valueStr} ${chalk.dim(typeStr)}`);
@@ -313,7 +370,8 @@ function handleGet(key: string | undefined, flags: { json?: boolean }): void {
 		process.exit(1);
 	}
 
-	const value = def.setting.get(settings);
+	const rawValue = def.setting.get(settings);
+	const value = def.subKey ? (isRecord(rawValue) ? rawValue[def.subKey] : undefined) : rawValue;
 
 	if (flags.json) {
 		console.log(JSON.stringify({ key: def.path, value, type: def.type, description: def.description }, null, 2));
@@ -337,8 +395,27 @@ async function handleSet(key: string | undefined, value: string | undefined, fla
 		process.exit(1);
 	}
 
+	// A theme name is a free-form string, so the registry accepts any text. A
+	// typo would then be written, and `initTheme` falls back to the dark theme
+	// while logging only at debug level — a success message for a value that
+	// silently does nothing.
+	if (THEME_SETTING_KEYS.has(def.path) && !isKnownTheme(value)) {
+		console.error(chalk.red(`Unknown theme: ${value}`));
+		console.error(chalk.dim(`\nRun '${APP_NAME} config list' for the setting, or '/theme list' in a session.`));
+		process.exit(1);
+	}
+
 	try {
-		def.setting.set(settings, def.setting.parse(value));
+		if (def.subKey) {
+			// Read the global layer, not the effective value: a project layer or
+			// overlay entry must not be copied into the user's global config.
+			const raw = globalValue(def.setting);
+			const current = isRecord(raw) ? { ...raw } : {};
+			current[def.subKey] = recordEntryValue(value);
+			def.setting.set(settings, current);
+		} else {
+			def.setting.set(settings, def.setting.parse(value));
+		}
 		await settings.flush();
 	} catch (err) {
 		console.error(chalk.red(String(err)));
@@ -347,7 +424,8 @@ async function handleSet(key: string | undefined, value: string | undefined, fla
 
 	// Report the value written to config.yml. When another layer or an environment variable still
 	// supplies the effective value, say which instead of echoing its value as if it had been set.
-	const saved = globalValue(def.setting);
+	const rawSaved = globalValue(def.setting);
+	const saved = def.subKey ? (isRecord(rawSaved) ? rawSaved[def.subKey] : undefined) : rawSaved;
 	const shadow = shadowingSource(def.setting);
 
 	if (flags.json) {
@@ -418,8 +496,15 @@ async function handleReset(key: string | undefined, flags: { json?: boolean }): 
 	}
 
 	try {
-		// Remove the key rather than writing the default, so later default changes still apply.
-		def.setting.unset(settings);
+		if (def.subKey) {
+			const raw = globalValue(def.setting);
+			const current = isRecord(raw) ? { ...raw } : {};
+			delete current[def.subKey];
+			def.setting.set(settings, current);
+		} else {
+			// Remove the key rather than writing the default, so later default changes still apply.
+			def.setting.unset(settings);
+		}
 		await settings.flush();
 	} catch (err) {
 		console.error(chalk.red(String(err)));
@@ -427,7 +512,8 @@ async function handleReset(key: string | undefined, flags: { json?: boolean }): 
 	}
 
 	// The effective value may now come from another layer or the environment: never echo a credential.
-	const value = def.setting.get(settings);
+	const rawValue = def.setting.get(settings);
+	const value = def.subKey ? (isRecord(rawValue) ? rawValue[def.subKey] : undefined) : rawValue;
 	const redacted = def.setting.isCredential && !!value;
 	if (flags.json) {
 		console.log(JSON.stringify(redacted ? { key: def.path, redacted: true } : { key: def.path, value }));
@@ -467,6 +553,9 @@ ${chalk.bold("Examples:")}
   ${APP_NAME} config set theme.dark dark-catppuccin
   ${APP_NAME} config set compaction.enabled false
   ${APP_NAME} config set defaultThinkingLevel medium
+  ${APP_NAME} config set providers.endpoints.openai https://my-proxy/v1
+  ${APP_NAME} config set providers.contextWindows.openai 200000
+  ${APP_NAME} config set modelPresets.mine '{"modelRoles":{"default":"anthropic/claude-sonnet-4-5"}}'
   ${APP_NAME} config reset steeringMode
   ${APP_NAME} config list --json
   ${APP_NAME} config list --scope global --json
@@ -474,5 +563,9 @@ ${chalk.bold("Examples:")}
 
 ${chalk.bold("Boolean Values:")}
   true, false, yes, no, on, off, 1, 0
+
+${chalk.bold("Record Entries:")}
+  ${APP_NAME} config set <record>.<key> stores the argument as the value it
+  spells: a JSON object or array, a number, a boolean, or else plain text.
 `);
 }

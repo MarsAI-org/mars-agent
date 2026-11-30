@@ -74,7 +74,7 @@ function renderMockEditor(width: number): string[] {
 function renderMockSurfaceRow(width: number): string {
 	const userPill = theme.bg(
 		"userMessageBg",
-		` ${theme.fg("accent", theme.symbol("user.prompt"))} ${theme.fgOnBg("userMessageText", "userMessageBg", "user prompt")} `,
+		` ${theme.fg("accent", ">")} ${theme.fgOnBg("userMessageText", "userMessageBg", "user prompt")} `,
 	);
 	const toolPill = theme.bg(
 		"toolSuccessBg",

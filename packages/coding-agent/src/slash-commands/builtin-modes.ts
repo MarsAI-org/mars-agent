@@ -30,7 +30,7 @@ import { CLI_THINKING_LEVELS, getConfiguredThinkingLevelMetadata } from "@marsai
 import { noThinkingMessage, resolveThinkingArgument } from "./helpers/effort";
 import { commandConsumed, errorMessage, usage } from "./helpers/parse";
 import { handleSecurityCommand } from "./helpers/security";
-import type { SlashCommandSpec } from "./types";
+import type { ParsedSlashCommand, SlashCommandSpec, TuiSlashCommandRuntime } from "./types";
 
 import {
 	cfgComputerBackgroundFallback,
@@ -414,6 +414,7 @@ async function handleSwarmTuiCommand(
 				},
 				stopAll: () => {
 					void liveSwarm.stopAllWorkers();
+					closeOverlay();
 				},
 				detach: () => {
 					closeOverlay();

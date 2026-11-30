@@ -485,7 +485,6 @@ import {
 	cfgTaskCrossInstance,
 	cfgTaskDisabledAgents,
 	cfgTaskEager,
-	cfgTaskMaxConcurrency,
 	cfgTaskMaxRecursionDepth,
 	ovnfsCommand,
 } from "./task/settings";

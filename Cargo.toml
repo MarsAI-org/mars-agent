@@ -362,7 +362,7 @@ windows-sys = { version = "0.61", features = [
    "Win32_System_SystemInformation",
    "Win32_System_Threading",
 ] }
-# Transitive-only pin (wired through crates/natives' `cfg(false)` target
+# Transitive-only pin (wired through crates/pi-natives' `cfg(false)` target
 # deps so the constraint participates in resolution without tripping the
 # unused-dependency lint): cc 1.2.x passes
 # FILE_ATTRIBUTE_TEMPORARY to OpenOptionsExt::custom_flags as u32, but

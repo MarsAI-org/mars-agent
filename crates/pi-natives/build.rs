@@ -203,7 +203,7 @@ fn build_oauth_callback_relay(target_os: &str) {
 		&["src/oauth_callback/publication.rs"],
 		"omp_oauth_callback_relay",
 		&name,
-		"OMP_OAUTH_RELAY_BINARY",
+		"MARS_OAUTH_RELAY_BINARY",
 	);
 }
 

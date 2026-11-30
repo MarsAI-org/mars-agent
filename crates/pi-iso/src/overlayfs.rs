@@ -361,7 +361,11 @@ mod imp {
 
 	#[cfg(test)]
 	mod tests {
-		use std::{ffi::OsStr, os::unix::ffi::OsStrExt, os::unix::fs::PermissionsExt as _, path::Path};
+		use std::{
+			ffi::OsStr,
+			os::unix::{ffi::OsStrExt, fs::PermissionsExt as _},
+			path::Path,
+		};
 
 		use super::*;
 

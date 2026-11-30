@@ -53,7 +53,7 @@ import {
 import { cfgUpdateChannel } from "../modes/settings";
 
 const PACKAGE = "@marsai-org/coding-agent";
-const HOMEBREW_FORMULA = "can1357/tap/omp";
+const HOMEBREW_FORMULA = "MarsAI-org/tap/mars";
 const MISE_TOOL = "github:MarsAI-org/mars-agent";
 const NIX_STORE_DIR = "/nix/store";
 const RELEASE_METADATA_TIMEOUT_MS = 30_000;

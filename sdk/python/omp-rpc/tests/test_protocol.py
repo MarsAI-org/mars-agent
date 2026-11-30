@@ -137,6 +137,7 @@ class ProtocolParsingTests(unittest.TestCase):
                 {
                     "type": "cache_warming_end",
                     "phase": "idle",
+                    "method": "prewarm",
                     "provider": "anthropic",
                     "model": "claude-sonnet-4-5",
                     "outcome": "miss",

@@ -18,9 +18,9 @@ rust_library(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     version = "18.1.5",
     deps = all_crate_deps(normal = True) + [
-        "//crates/ast",
-        "//crates/diff",
-        "//crates/xfs",
+        "//crates/pi-ast",
+        "//crates/pi-diff",
+        "//crates/pi-walker",
     ],
 )
 

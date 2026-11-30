@@ -150,6 +150,8 @@ import {
 	validateProviderConfiguration,
 } from "./models-config";
 import type { ModelOverride, ModelsConfig, ProviderAuthMode } from "./models-config-schema";
+import { cfgProvidersContextWindows, normalizeProviderContextWindows } from "./provider-context-window-settings";
+import { cfgProvidersEndpoints, normalizeProviderEndpoints } from "./provider-endpoint-settings";
 import { type Settings, settings } from "./settings";
 
 import { cfgDisabledProviders } from "./model-settings";
@@ -362,6 +364,34 @@ function yieldMacrotask(): Promise<void> {
  * the fully composed catalog and returns the list the host should serve.
  */
 type ModifyModelsHook = (models: Model<Api>[], credentials: OAuthCredentials) => Model<Api>[];
+
+/** Kinds a provider-wide context window applies to: only these send a prompt. */
+const PROMPT_CONTEXT_KIND_LOOKUP: Readonly<Record<string, true>> = { chat: true, tiny: true, judge: true };
+
+/**
+ * `providers.endpoints` as a provider → base URL map. A settings source that is
+ * unavailable (SDK embedding without settings, early boot) yields no overrides,
+ * matching every other settings-driven provider policy here.
+ */
+function getProviderEndpointOverridesFromSettings(settingsInstance?: Settings): Record<string, string> {
+	try {
+		return normalizeProviderEndpoints(cfgProvidersEndpoints.get(settingsInstance ?? settings));
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * `providers.contextWindows` as a provider → window map, with the same
+ * tolerance for a missing settings source as the endpoint reader.
+ */
+function getProviderContextWindowsFromSettings(settingsInstance?: Settings): Record<string, number> {
+	try {
+		return normalizeProviderContextWindows(cfgProvidersContextWindows.get(settingsInstance ?? settings));
+	} catch {
+		return {};
+	}
+}
 
 function getDisabledProviderIdsFromSettings(settingsInstance?: Settings): Set<string> {
 	try {
@@ -1546,10 +1576,13 @@ export class ModelRegistry {
 		this.#keylessProviders = keylessProviders;
 		this.#discoverableProviders = discoverableProviders;
 		this.#customModelOverlays = customModels;
-		this.#providerOverrides = this.#internProviderOverrides(overrides);
+		this.#providerOverrides = this.#internProviderOverrides(this.#applyEndpointSettingOverrides(overrides));
 		this.#modelOverrides = modelOverrides;
 
 		this.#addImplicitDiscoverableProviders(configuredProviders);
+		// After the implicit local providers exist: an endpoint override for ollama,
+		// llama.cpp, or lm-studio has to retarget their discovery probe too.
+		this.#discoverableProviders = this.#applyEndpointSettingDiscovery(this.#discoverableProviders);
 		const configuredDiscoveryProviders = new Set(this.#discoverableProviders.map(provider => provider.provider));
 		this.#pendingStandardCacheProviders = new Set(
 			STARTUP_MODEL_CACHE_PROVIDER_IDS.filter(
@@ -1783,9 +1816,79 @@ export class ModelRegistry {
 			withConfigModels,
 			selectProviderModels(this.#runtimeModelOverlays, providerFilter),
 		);
-		const withModelOverrides = this.#applyModelOverrides(collapseBuiltVariants(combined), this.#modelOverrides);
+		const withModelOverrides = this.#applyModelOverrides(
+			this.#applyProviderContextWindows(collapseBuiltVariants(combined)),
+			this.#modelOverrides,
+		);
 		const withProviderBedrock = this.#applyProviderBedrockOverrides(withModelOverrides);
 		return this.#applyDiscoveryPolicies(this.#applyRuntimeProviderOverrides(withProviderBedrock));
+	}
+
+	/**
+	 * Fold `providers.endpoints` settings into the `models.yml` provider
+	 * overrides.
+	 */
+	#applyEndpointSettingOverrides(overrides: Map<string, ProviderOverride>): Map<string, ProviderOverride> {
+		if (this.#ignoreLocalModelConfig) return overrides;
+		const endpoints = getProviderEndpointOverridesFromSettings(this.#settings);
+		const providerIds = Object.keys(endpoints);
+		if (providerIds.length === 0) return overrides;
+		const merged = new Map(overrides);
+		for (const providerId of providerIds) {
+			const existing = merged.get(providerId);
+			if (existing?.baseUrl !== undefined) continue;
+			const endpoint = endpoints[providerId];
+			merged.set(providerId, {
+				...existing,
+				baseUrl: endpoint,
+				baseUrlApis: undefined,
+			});
+		}
+		return merged;
+	}
+
+	/**
+	 * Point configured (`models.yml`) discovery at the `providers.endpoints`
+	 * override.
+	 */
+	#applyEndpointSettingDiscovery(providers: DiscoveryProviderConfig[]): DiscoveryProviderConfig[] {
+		if (this.#ignoreLocalModelConfig) return providers;
+		const endpoints = getProviderEndpointOverridesFromSettings(this.#settings);
+		if (Object.keys(endpoints).length === 0) return providers;
+		return providers.map(providerConfig => {
+			const endpoint = endpoints[providerConfig.provider];
+			if (endpoint === undefined) return providerConfig;
+			if (providerConfig.baseUrl !== undefined) return providerConfig;
+			return { ...providerConfig, baseUrl: endpoint };
+		});
+	}
+
+	/**
+	 * Apply `providers.contextWindows` provider-wide. Runs before
+	 * `modelOverrides`, so an explicit per-model `contextWindow` in config still
+	 * wins, and after custom overlays, so a `models` entry that declares its own
+	 * window is left alone. Only prompt-carrying kinds are touched: an image or
+	 * embedding row has no prompt window.
+	 */
+	#applyProviderContextWindows(models: Model<Api>[]): Model<Api>[] {
+		if (this.#ignoreLocalModelConfig) return models;
+		const windows = getProviderContextWindowsFromSettings(this.#settings);
+		if (Object.keys(windows).length === 0) return models;
+		const declared = new Set(
+			[...this.#customModelOverlays, ...this.#runtimeModelOverlays]
+				.filter(overlay => overlay.contextWindow !== undefined)
+				.map(overlay => `${overlay.provider}\u0000${overlay.id}`),
+		);
+		return models.map(model => {
+			const window = windows[model.provider];
+			if (window === undefined || model.contextWindow === window) return model;
+			if (model.kind !== undefined && !PROMPT_CONTEXT_KIND_LOOKUP[model.kind]) return model;
+			if (declared.has(`${model.provider}\u0000${model.id}`)) return model;
+			return applyModelOverride(model, {
+				contextWindow: window,
+				...(model.maxTokens !== null && model.maxTokens > window ? { maxTokens: window } : {}),
+			});
+		});
 	}
 
 	#composeStaticModels(providerFilter?: ReadonlySet<string>): Model<Api>[] {
@@ -2242,6 +2345,9 @@ export class ModelRegistry {
 
 	#addImplicitDiscoverableProviders(configuredProviders: Set<string>): void {
 		const disabledProviders = getDisabledProviderIdsFromSettings(this.#settings);
+		const endpoints = getProviderEndpointOverridesFromSettings(this.#settings);
+		const implicitBaseUrl = (provider: string, fallback: string): string => endpoints[provider] ?? fallback;
+		const hasEndpoint = (provider: string): boolean => endpoints[provider] !== undefined;
 		this.#implicitLocalProviders.clear();
 		this.#implicitProviderEndpointEnv.clear();
 		for (const provider of ["local", "web"]) {
@@ -2256,9 +2362,9 @@ export class ModelRegistry {
 			this.#discoverableProviders.push({
 				provider: "ollama",
 				api: "openai-responses",
-				baseUrl: getImplicitOllamaBaseUrl(),
+				baseUrl: implicitBaseUrl("ollama", getImplicitOllamaBaseUrl()),
 				discovery: { type: "ollama" },
-				optional: ollamaEndpointEnv === undefined,
+				optional: !hasEndpoint("ollama") && ollamaEndpointEnv === undefined,
 			});
 			this.#keylessProviders.add("ollama");
 			this.#implicitLocalProviders.add("ollama");
@@ -2268,10 +2374,13 @@ export class ModelRegistry {
 			this.#discoverableProviders.push({
 				provider: "llama.cpp",
 				api: "openai-responses",
-				baseUrl: Bun.env.LLAMA_CPP_BASE_URL || LLAMA_CPP_DEFAULT_BASE_URLS[0],
+				baseUrl: implicitBaseUrl("llama.cpp", Bun.env.LLAMA_CPP_BASE_URL || LLAMA_CPP_DEFAULT_BASE_URLS[0]),
 				discovery: { type: "llama.cpp" },
-				optional: !Bun.env.LLAMA_CPP_BASE_URL,
-				fallbackBaseUrls: Bun.env.LLAMA_CPP_BASE_URL ? undefined : LLAMA_CPP_DEFAULT_BASE_URLS.slice(1),
+				optional: !hasEndpoint("llama.cpp") && !Bun.env.LLAMA_CPP_BASE_URL,
+				fallbackBaseUrls:
+					hasEndpoint("llama.cpp") || Bun.env.LLAMA_CPP_BASE_URL
+						? undefined
+						: LLAMA_CPP_DEFAULT_BASE_URLS.slice(1),
 			});
 			// Only mark as keyless if no API key is configured
 			if (this.authStorage.keys.source("llama.cpp") === undefined) {
@@ -2289,7 +2398,7 @@ export class ModelRegistry {
 			this.#discoverableProviders.push({
 				provider: "apple",
 				api: "apple-foundation-models",
-				baseUrl: "local://apple-foundation-models",
+				baseUrl: implicitBaseUrl("apple", "local://apple-foundation-models"),
 				discovery: { type: "apple-foundation-models" },
 				optional: true,
 			});
@@ -2300,9 +2409,9 @@ export class ModelRegistry {
 			this.#discoverableProviders.push({
 				provider: "lm-studio",
 				api: "openai-completions",
-				baseUrl: Bun.env.LM_STUDIO_BASE_URL || "http://127.0.0.1:1234/v1",
+				baseUrl: implicitBaseUrl("lm-studio", Bun.env.LM_STUDIO_BASE_URL || "http://127.0.0.1:1234/v1"),
 				discovery: { type: "lm-studio" },
-				optional: !Bun.env.LM_STUDIO_BASE_URL,
+				optional: !hasEndpoint("lm-studio") && !Bun.env.LM_STUDIO_BASE_URL,
 			});
 			this.#keylessProviders.add("lm-studio");
 			this.#implicitLocalProviders.add("lm-studio");

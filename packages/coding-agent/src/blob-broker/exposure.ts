@@ -68,7 +68,7 @@ export interface ActiveExposure {
 }
 
 const READY_TIMEOUT_MS = 30_000;
-const HEALTH_PATH = "/.well-known/omp-blob-health";
+const HEALTH_PATH = "/.well-known/mars-blob-health";
 const DEFAULT_HEALTH_ATTEMPTS = 5;
 const MAX_HEALTH_ATTEMPTS = 10;
 const DEFAULT_HEALTH_BACKOFF_MS = 250;
@@ -243,20 +243,35 @@ function killTunnelProcess(proc: Bun.Subprocess): void {
  * eventually block — or SIGPIPE-kill — the Go tunnel binaries. A file sink
  * has neither failure mode, so `exited` remains a trustworthy death signal.
  */
+function removeLogFile(logPath: string): void {
+	try {
+		fs.unlinkSync(logPath);
+	} catch {
+		// Best-effort cleanup; file may already be gone or held briefly on Windows.
+	}
+}
+
 async function spawnUrlTunnel(
 	spawn: DestinationProcessContext,
 	argv: string[],
 	extract: (line: string) => string | null,
 	readyPattern?: RegExp,
 ): Promise<{ proc: Bun.Subprocess; baseUrl: string }> {
-	const logPath = path.join(os.tmpdir(), `omp-blob-tunnel-${Date.now().toString(36)}-${process.pid}.log`);
-	const fd = fs.openSync(logPath, "w");
+	const logPath = path.join(
+		os.tmpdir(),
+		`mars-blob-tunnel-${Date.now().toString(36)}-${process.pid}-${crypto.randomUUID()}.log`,
+	);
+	const fd = fs.openSync(logPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
 	let proc: Bun.Subprocess;
 	try {
 		proc = Bun.spawn(argv, { env: { ...spawn.env }, stdin: "ignore", stdout: fd, stderr: fd, cwd: spawn.cwd });
-	} finally {
+	} catch (error) {
 		fs.closeSync(fd);
+		removeLogFile(logPath);
+		throw error;
 	}
+	fs.closeSync(fd);
+	void proc.exited.then(() => removeLogFile(logPath));
 
 	const deadline = Date.now() + READY_TIMEOUT_MS;
 	let scanned = 0;
@@ -290,11 +305,13 @@ async function spawnUrlTunnel(
 			}
 		}
 		if (exitCode !== null) {
+			removeLogFile(logPath);
 			throw new Error(`${argv[0]} exited with code ${exitCode} before reporting a tunnel URL`);
 		}
 		await Bun.sleep(150);
 	}
 	killTunnelProcess(proc);
+	removeLogFile(logPath);
 	throw new Error(`${argv[0]} did not report a tunnel URL within ${READY_TIMEOUT_MS / 1000}s`);
 }
 

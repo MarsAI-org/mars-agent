@@ -21,7 +21,7 @@ import {
 	setProjectDir,
 	VERSION,
 } from "@marsai-org/utils/dirs";
-import { $env, isBunTestRuntime, isCompiledBinary, setInteractiveHost } from "@marsai-org/utils/env";
+import { $env, isBunTestRuntime, setInteractiveHost } from "@marsai-org/utils/env";
 import * as logger from "@marsai-org/utils/logger";
 import * as postmortem from "@marsai-org/utils/postmortem";
 import { fuzzyFilter } from "@marsai-org/tui/fuzzy";
@@ -42,7 +42,6 @@ import { processFileArguments } from "./cli/file-processor";
 import { buildInitialMessage } from "./cli/initial-message";
 import { formatKeyHint, KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import type { SessionPickerOptions } from "@marsai-org/tui/apps/session-picker";
-import { fetchBuild } from "./cli/build-service";
 import { applyStartupCwd } from "./cli/startup-cwd";
 import { runAutoUpdate } from "./cli/auto-update";
 import { managedInstallName } from "./cli/managed-install";
@@ -1259,7 +1258,7 @@ export function normalizeContinueSessionArgs(parsed: Args, rawArgs?: readonly st
 	parsed.messages.splice(messageIndex, 1);
 }
 const SESSION_NOT_FOUND_HINT =
-	"Run `omp --resume` without an argument to pick from recent sessions, or `omp` to start a new one.";
+	"Run `mars --resume` without an argument to pick from recent sessions, or `mars` to start a new one.";
 
 function validateSessionPersistenceArgs(parsed: Pick<Args, "continue" | "noSession" | "resume">): void {
 	if (!parsed.noSession) return;

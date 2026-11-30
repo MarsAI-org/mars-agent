@@ -1,114 +1,132 @@
 {
 	"alabaster": {
+		"$schema": "https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/packages/tui/src/theme/theme-schema.json",
 		"name": "alabaster",
 		"vars": {
-			"alabaster": "#fdfcfb",
-			"chiseledBlack": "#1a1c20",
-			"shadowGray": "#505860",
-			"carvedDepth": "#6a7080",
-			"subtleShadow": "#e8e8ec",
-			"lightShadow": "#f0f0f4",
-			"accent": "#404850",
-			"warmShadow": "#8a7060",
-			"selectedBg": "#f0eff0",
-			"userMsgBg": "#f5f4f5",
-			"toolPendingBg": "#f3f3f8",
-			"toolSuccessBg": "#f4f5f4",
-			"toolErrorBg": "#f8f3f3",
-			"customMsgBg": "#f6f4f7"
+			"marsDeep": "#b43618",
+			"marsOrange": "#d64a27",
+			"marsCrater": "#9b3220",
+			"marsOxide": "#7c2614",
+			"marsWash": "#fdf0eb",
+			"marsBorder": "#efc6b7",
+			"ground": "#faf8f5",
+			"plate": "#ffffff",
+			"surface": "#f2eee8",
+			"surfaceHi": "#eae4dc",
+			"green": "#1f7a4c",
+			"red": "#b83227",
+			"yellow": "#9a580e",
+			"teal": "#1d666e",
+			"slateBlue": "#2c5985",
+			"ink": "#161419",
+			"body": "#4a4440",
+			"stone": "#6b625c",
+			"frameBorder": "#d4cbc0",
+			"mutedBorder": "#e8e2d9",
+			"statusSep": "#c6bcb0",
+			"selectedBg": "#eae4dc",
+			"userMsgBg": "#fdf0eb",
+			"toolPendingBg": "#f2eee8",
+			"toolSuccessBg": "#eef5f0",
+			"toolErrorBg": "#faeeed",
+			"customMsgBg": "#f5ece8"
 		},
 		"colors": {
-			"accent": "shadowGray",
-			"border": "subtleShadow",
-			"borderAccent": "shadowGray",
-			"borderMuted": "lightShadow",
-			"success": "#405840",
-			"error": "#704040",
-			"warning": "#806850",
-			"muted": "carvedDepth",
-			"dim": "#909098",
+			"accent": "marsDeep",
+			"border": "frameBorder",
+			"borderAccent": "marsOrange",
+			"borderMuted": "mutedBorder",
+			"success": "green",
+			"error": "red",
+			"warning": "yellow",
+			"muted": "body",
+			"dim": "stone",
 			"text": "",
-			"thinkingText": "carvedDepth",
+			"thinkingText": "body",
 			"selectedBg": "selectedBg",
 			"userMessageBg": "userMsgBg",
 			"userMessageText": "",
 			"customMessageBg": "customMsgBg",
 			"customMessageText": "",
-			"customMessageLabel": "shadowGray",
+			"customMessageLabel": "marsDeep",
 			"toolPendingBg": "toolPendingBg",
 			"toolSuccessBg": "toolSuccessBg",
 			"toolErrorBg": "toolErrorBg",
 			"toolTitle": "",
-			"toolOutput": "carvedDepth",
-			"mdHeading": "chiseledBlack",
-			"mdLink": "shadowGray",
-			"mdLinkUrl": "carvedDepth",
-			"mdCode": "accent",
-			"mdCodeBlock": "shadowGray",
-			"mdCodeBlockBorder": "subtleShadow",
-			"mdQuote": "carvedDepth",
-			"mdQuoteBorder": "subtleShadow",
-			"mdHr": "subtleShadow",
-			"mdListBullet": "shadowGray",
-			"toolDiffAdded": "#405840",
-			"toolDiffRemoved": "#704040",
-			"toolDiffContext": "carvedDepth",
-			"syntaxComment": "#707880",
-			"syntaxKeyword": "#303840",
-			"syntaxFunction": "chiseledBlack",
-			"syntaxVariable": "chiseledBlack",
-			"syntaxString": "warmShadow",
-			"syntaxNumber": "shadowGray",
-			"syntaxType": "#303840",
-			"syntaxOperator": "#404850",
-			"syntaxPunctuation": "#505860",
-			"thinkingOff": "#c0c0c8",
-			"thinkingMinimal": "#a0a0a8",
-			"thinkingLow": "#808090",
-			"thinkingMedium": "#606870",
-			"thinkingHigh": "#505860",
-			"thinkingXhigh": "#303840",
-			"bashMode": "#405840",
-			"statusLineBg": "#ececf0",
-			"statusLineSep": "#a0a0a8",
-			"statusLineModel": "#505860",
-			"statusLinePath": "#404850",
-			"statusLineGitClean": "#305030",
-			"statusLineGitDirty": "#806030",
-			"statusLineContext": "#404860",
-			"statusLineSpend": "#405050",
-			"statusLineStaged": 28,
-			"statusLineDirty": 136,
-			"statusLineUntracked": 31,
-			"statusLineOutput": 133,
-			"statusLineCost": 133,
-			"statusLineSubagents": "shadowGray",
-			"pythonMode": "#f0c040",
-			"btwMode": "shadowGray"
+			"toolOutput": "body",
+			"mdHeading": "marsDeep",
+			"mdLink": "marsDeep",
+			"mdLinkUrl": "stone",
+			"mdCode": "marsDeep",
+			"mdCodeBlock": "marsCrater",
+			"mdCodeBlockBorder": "stone",
+			"mdQuote": "body",
+			"mdQuoteBorder": "marsBorder",
+			"mdHr": "frameBorder",
+			"mdListBullet": "marsOrange",
+			"toolDiffAdded": "green",
+			"toolDiffRemoved": "red",
+			"toolDiffContext": "stone",
+			"syntaxComment": "#6b625c",
+			"syntaxKeyword": "#b43618",
+			"syntaxFunction": "#7a3418",
+			"syntaxVariable": "#161419",
+			"syntaxString": "#1f7a4c",
+			"syntaxNumber": "#9a580e",
+			"syntaxType": "#9b3220",
+			"syntaxOperator": "#4a4440",
+			"syntaxPunctuation": "#6b625c",
+			"thinkingOff": "stone",
+			"thinkingMinimal": "body",
+			"thinkingLow": "marsOrange",
+			"thinkingMedium": "marsDeep",
+			"thinkingHigh": "marsCrater",
+			"thinkingXhigh": "marsOxide",
+			"bashMode": "marsDeep",
+			"statusLineBg": "surface",
+			"statusLineSep": "statusSep",
+			"statusLineModel": "marsDeep",
+			"statusLinePath": "body",
+			"statusLineGitClean": "green",
+			"statusLineGitDirty": "yellow",
+			"statusLineContext": "stone",
+			"statusLineSpend": "body",
+			"statusLineStaged": "green",
+			"statusLineDirty": "yellow",
+			"statusLineUntracked": "stone",
+			"statusLineOutput": "body",
+			"statusLineCost": "marsDeep",
+			"statusLineSubagents": "marsDeep",
+			"pythonMode": "yellow",
+			"btwMode": "marsDeep"
 		},
-		"export": { "pageBg": "#fdfcfb", "cardBg": "#ffffff", "infoBg": "#faf9f8" },
+		"export": {
+			"pageBg": "#faf8f5",
+			"cardBg": "#ffffff",
+			"infoBg": "#f2eee8"
+		},
 		"terminal": {
-			"background": "alabaster",
-			"foreground": "chiseledBlack",
-			"chrome": "lightShadow",
+			"background": "#faf8f5",
+			"foreground": "#161419",
+			"chrome": "#eae4dc",
 			"widget": "#ffffff",
 			"ansi": [
-				"chiseledBlack",
-				"#8a3c3c",
-				"#405840",
-				"#7a6620",
-				"#3a5878",
-				"#6a4a70",
-				"#2f6670",
-				"#909098",
-				"shadowGray",
-				"#a85050",
-				"#587a58",
-				"#957d30",
-				"#50709a",
-				"#86608c",
-				"#4a8088",
-				"#c8c8ce"
+				"#161419",
+				"#b83227",
+				"#1f7a4c",
+				"#9a580e",
+				"#2c5985",
+				"#9b3220",
+				"#1d666e",
+				"#6b625c",
+				"#4a4440",
+				"#d64a27",
+				"#28915b",
+				"#b46b14",
+				"#396ea3",
+				"#b43618",
+				"#257e87",
+				"#faf8f5"
 			]
 		}
 	},
@@ -202,7 +220,11 @@
 			"pythonMode": "gold",
 			"btwMode": "amethyst"
 		},
-		"export": { "pageBg": "caveDark", "cardBg": "#1b1520", "infoBg": "#251d2b" },
+		"export": {
+			"pageBg": "caveDark",
+			"cardBg": "#1b1520",
+			"infoBg": "#251d2b"
+		},
 		"terminal": {
 			"background": "caveDark",
 			"foreground": "quartz",
@@ -315,7 +337,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "ember"
 		},
-		"export": { "pageBg": "#121419", "cardBg": "#1a1e25", "infoBg": "#2a2317" },
+		"export": {
+			"pageBg": "#121419",
+			"cardBg": "#1a1e25",
+			"infoBg": "#2a2317"
+		},
 		"terminal": {
 			"background": "coal",
 			"foreground": "ash",
@@ -426,7 +452,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "#c45a3a"
 		},
-		"export": { "pageBg": "#171613", "cardBg": "#1f1c19", "infoBg": "#2a2520" },
+		"export": {
+			"pageBg": "#171613",
+			"cardBg": "#1f1c19",
+			"infoBg": "#2a2520"
+		},
 		"terminal": {
 			"background": "charcoal",
 			"foreground": "dustyWhite",
@@ -541,7 +571,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "mossSage"
 		},
-		"export": { "pageBg": "#f9f7f1", "cardBg": "#fefdfb", "infoBg": "#f5f8f3" },
+		"export": {
+			"pageBg": "#f9f7f1",
+			"cardBg": "#fefdfb",
+			"infoBg": "#f5f8f3"
+		},
 		"terminal": {
 			"background": "barkCream",
 			"foreground": "deepBark",
@@ -652,7 +686,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "abyssCyan"
 		},
-		"export": { "pageBg": "#05070B", "cardBg": "#0B111A", "infoBg": "#142338" },
+		"export": {
+			"pageBg": "#05070B",
+			"cardBg": "#0B111A",
+			"infoBg": "#142338"
+		},
 		"terminal": {
 			"background": "abyssBlack",
 			"foreground": "#c8d6e5",
@@ -776,7 +814,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "iceBlue"
 		},
-		"export": { "pageBg": "#1a1f2b", "cardBg": "#242933", "infoBg": "#353a48" },
+		"export": {
+			"pageBg": "#1a1f2b",
+			"cardBg": "#242933",
+			"infoBg": "#353a48"
+		},
 		"terminal": {
 			"background": "#1a1f2b",
 			"foreground": "snowStorm0",
@@ -891,7 +933,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#0f0f1a", "cardBg": "#131320", "infoBg": "#0b161a" },
+		"export": {
+			"pageBg": "#0f0f1a",
+			"cardBg": "#131320",
+			"infoBg": "#0b161a"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#d8d8e8",
@@ -1018,7 +1064,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "peach"
 		},
-		"export": { "pageBg": "base", "cardBg": "mantle", "infoBg": "surface0" },
+		"export": {
+			"pageBg": "base",
+			"cardBg": "mantle",
+			"infoBg": "surface0"
+		},
 		"terminal": {
 			"background": "base",
 			"foreground": "text",
@@ -1129,7 +1179,11 @@
 			"pythonMode": "amber",
 			"btwMode": "crystalBlue"
 		},
-		"export": { "pageBg": "#0B0D10", "cardBg": "#14181D", "infoBg": "#1D2229" },
+		"export": {
+			"pageBg": "#0B0D10",
+			"cardBg": "#14181D",
+			"infoBg": "#1D2229"
+		},
 		"terminal": {
 			"background": "#0b0d10",
 			"foreground": "#c9d1db",
@@ -1255,7 +1309,11 @@
 			"statusLineCost": "coral",
 			"statusLineSubagents": "primary"
 		},
-		"export": { "pageBg": "base", "cardBg": "mantle", "infoBg": "surface" },
+		"export": {
+			"pageBg": "base",
+			"cardBg": "mantle",
+			"infoBg": "surface"
+		},
 		"terminal": {
 			"background": "base",
 			"foreground": "text",
@@ -1370,7 +1428,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#242933", "cardBg": "#323846", "infoBg": "#2d333b" },
+		"export": {
+			"pageBg": "#242933",
+			"cardBg": "#323846",
+			"infoBg": "#2d333b"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#d8dee9",
@@ -1480,7 +1542,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "nebula"
 		},
-		"export": { "pageBg": "#07070d", "cardBg": "#0f1018", "infoBg": "#17152a" },
+		"export": {
+			"pageBg": "#07070d",
+			"cardBg": "#0f1018",
+			"infoBg": "#17152a"
+		},
 		"terminal": {
 			"background": "#07070d",
 			"foreground": "#dcd8f0",
@@ -1602,7 +1668,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#091833", "cardBg": "#0D0D15", "infoBg": "#1B0D2A" },
+		"export": {
+			"pageBg": "#091833",
+			"cardBg": "#0D0D15",
+			"infoBg": "#1B0D2A"
+		},
 		"terminal": {
 			"background": "deepNavy",
 			"foreground": "electricCyan",
@@ -1720,7 +1790,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "purple"
 		},
-		"export": { "pageBg": "#1e1f29", "cardBg": "#282A36", "infoBg": "#343746" },
+		"export": {
+			"pageBg": "#1e1f29",
+			"cardBg": "#282A36",
+			"infoBg": "#343746"
+		},
 		"terminal": {
 			"background": "background",
 			"foreground": "foreground",
@@ -1831,7 +1905,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "corona"
 		},
-		"export": { "pageBg": "#08070d", "cardBg": "#101018", "infoBg": "#1a1523" },
+		"export": {
+			"pageBg": "#08070d",
+			"cardBg": "#101018",
+			"infoBg": "#1a1523"
+		},
 		"terminal": {
 			"background": "#08070d",
 			"foreground": "silver",
@@ -1946,7 +2024,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#21252b", "cardBg": "#282c34", "infoBg": "#23272e" },
+		"export": {
+			"pageBg": "#21252b",
+			"cardBg": "#282c34",
+			"infoBg": "#23272e"
+		},
 		"terminal": {
 			"background": "toolPendingBg",
 			"foreground": "gray",
@@ -2056,7 +2138,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "warm"
 		},
-		"export": { "pageBg": "#0f1115", "cardBg": "#161a20", "infoBg": "#1b1f26" },
+		"export": {
+			"pageBg": "#0f1115",
+			"cardBg": "#161a20",
+			"infoBg": "#1b1f26"
+		},
 		"terminal": {
 			"background": "#0f1115",
 			"foreground": "light",
@@ -2172,7 +2258,11 @@
 			"pythonMode": "amber",
 			"btwMode": "moss"
 		},
-		"export": { "pageBg": "#0A120E", "cardBg": "#141F1A", "infoBg": "#2A3526" },
+		"export": {
+			"pageBg": "#0A120E",
+			"cardBg": "#141F1A",
+			"infoBg": "#2A3526"
+		},
 		"terminal": {
 			"background": "#0a120e",
 			"foreground": "lichen",
@@ -2297,7 +2387,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#010409", "cardBg": "bg", "infoBg": "bgSubtle" },
+		"export": {
+			"pageBg": "#010409",
+			"cardBg": "bg",
+			"infoBg": "bgSubtle"
+		},
 		"terminal": {
 			"background": "bg",
 			"foreground": "text",
@@ -2429,7 +2523,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "orange"
 		},
-		"export": { "pageBg": "#1d2021", "cardBg": "#282828", "infoBg": "#3c3836" },
+		"export": {
+			"pageBg": "#1d2021",
+			"cardBg": "#282828",
+			"infoBg": "#3c3836"
+		},
 		"terminal": {
 			"background": "bg0",
 			"foreground": "fg1",
@@ -2544,7 +2642,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#1e1f29", "cardBg": "#252630", "infoBg": "#202b28" },
+		"export": {
+			"pageBg": "#1e1f29",
+			"cardBg": "#252630",
+			"infoBg": "#202b28"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
@@ -2653,7 +2755,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "moonlight"
 		},
-		"export": { "pageBg": "#0a0c11", "cardBg": "#11151c", "infoBg": "#161a24" },
+		"export": {
+			"pageBg": "#0a0c11",
+			"cardBg": "#11151c",
+			"infoBg": "#161a24"
+		},
 		"terminal": {
 			"background": "#0a0c11",
 			"foreground": "moonlight",
@@ -2768,7 +2874,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#000000", "cardBg": "#050f16", "infoBg": "#001008" },
+		"export": {
+			"pageBg": "#000000",
+			"cardBg": "#050f16",
+			"infoBg": "#001008"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#cfd8dc",
@@ -2882,7 +2992,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#0d0d0d", "cardBg": "gray1", "infoBg": "gray3" },
+		"export": {
+			"pageBg": "#0d0d0d",
+			"cardBg": "gray1",
+			"infoBg": "gray3"
+		},
 		"terminal": {
 			"background": "#0d0d0d",
 			"foreground": "gray8",
@@ -3000,7 +3114,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "monokaiOrange"
 		},
-		"export": { "pageBg": "#1a1b17", "cardBg": "#1e1f1c", "infoBg": "#3e3d32" },
+		"export": {
+			"pageBg": "#1a1b17",
+			"cardBg": "#1e1f1c",
+			"infoBg": "#3e3d32"
+		},
 		"terminal": {
 			"background": "monokaiBg",
 			"foreground": "monokaiText",
@@ -3110,7 +3228,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "magenta"
 		},
-		"export": { "pageBg": "#0a0912", "cardBg": "#12101c", "infoBg": "#1b1530" },
+		"export": {
+			"pageBg": "#0a0912",
+			"cardBg": "#12101c",
+			"infoBg": "#1b1530"
+		},
 		"terminal": {
 			"background": "#0a0912",
 			"foreground": "#e0d4ec",
@@ -3230,7 +3352,11 @@
 			"pythonMode": "amber",
 			"btwMode": "magenta"
 		},
-		"export": { "pageBg": "#050507", "cardBg": "#0d0d12", "infoBg": "#1c0b1c" },
+		"export": {
+			"pageBg": "#050507",
+			"cardBg": "#0d0d12",
+			"infoBg": "#1c0b1c"
+		},
 		"terminal": {
 			"background": "black",
 			"foreground": "ash",
@@ -3348,7 +3474,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "nord8"
 		},
-		"export": { "pageBg": "nord0", "cardBg": "nord1", "infoBg": "nord2" },
+		"export": {
+			"pageBg": "nord0",
+			"cardBg": "nord1",
+			"infoBg": "nord2"
+		},
 		"terminal": {
 			"background": "nord0",
 			"foreground": "nord4",
@@ -3469,7 +3599,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "coral"
 		},
-		"export": { "pageBg": "abyssBlack", "cardBg": "deepWater", "infoBg": "midWater" },
+		"export": {
+			"pageBg": "abyssBlack",
+			"cardBg": "deepWater",
+			"infoBg": "midWater"
+		},
 		"terminal": {
 			"background": "abyssBlack",
 			"foreground": "#e0e1dd",
@@ -3589,7 +3723,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "hue62"
 		},
-		"export": { "pageBg": "#1e2227", "cardBg": "#282c34", "infoBg": "#3e3428" },
+		"export": {
+			"pageBg": "#1e2227",
+			"cardBg": "#282c34",
+			"infoBg": "#3e3428"
+		},
 		"terminal": {
 			"background": "syntaxBg",
 			"foreground": "mono1",
@@ -3634,7 +3772,7 @@
 			"poimandresPink": "#f087bd",
 			"poimandresBrightYellow": "#fffac2",
 			"poimandresBluishGrayBrighter": "#7390AA",
-			"poimandresSelection": "#717cb425",
+			"poimandresSelection": "#282c3d",
 			"poimandresWhite": "#ffffff",
 			"poimandresBlack": "#000000",
 			"poimandresBg256": 235,
@@ -3709,7 +3847,6 @@
 			"thinkingXhigh": "poimandresHotRed",
 			"bashMode": "poimandresDesaturatedGreen",
 			"pythonMode": "poimandresStrongTurquoise",
-			"btwMode": "poimandresStrongTurquoise",
 			"statusLineBg": "poimandresFocus",
 			"statusLineSep": 66,
 			"statusLineModel": "poimandresBrightMint",
@@ -3723,9 +3860,14 @@
 			"statusLineUntracked": 229,
 			"statusLineOutput": "poimandresLowerBlue",
 			"statusLineCost": "poimandresPink",
-			"statusLineSubagents": "poimandresDesaturatedGreen"
+			"statusLineSubagents": "poimandresDesaturatedGreen",
+			"btwMode": "poimandresStrongTurquoise"
 		},
-		"export": { "pageBg": "poimandresBg", "cardBg": "poimandresFocus", "infoBg": "poimandresFocus" },
+		"export": {
+			"pageBg": "poimandresBg",
+			"cardBg": "poimandresFocus",
+			"infoBg": "poimandresFocus"
+		},
 		"terminal": {
 			"background": "poimandresBg",
 			"foreground": "poimandresGray",
@@ -3836,7 +3978,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "orchidPurple"
 		},
-		"export": { "pageBg": "#080C0A", "cardBg": "#101613", "infoBg": "#172018" },
+		"export": {
+			"pageBg": "#080C0A",
+			"cardBg": "#101613",
+			"infoBg": "#172018"
+		},
 		"terminal": {
 			"background": "#080c0a",
 			"foreground": "#d4ddd5",
@@ -3947,7 +4093,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "coralPink"
 		},
-		"export": { "pageBg": "#070B10", "cardBg": "#101A22", "infoBg": "#16242E" },
+		"export": {
+			"pageBg": "#070B10",
+			"cardBg": "#101A22",
+			"infoBg": "#16242E"
+		},
 		"terminal": {
 			"background": "#070b10",
 			"foreground": "#d3dde6",
@@ -4059,7 +4209,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "phosphorBright"
 		},
-		"export": { "pageBg": "crtBlack", "cardBg": "crtDarkBg", "infoBg": "crtBg" },
+		"export": {
+			"pageBg": "crtBlack",
+			"cardBg": "crtDarkBg",
+			"infoBg": "crtBg"
+		},
 		"terminal": {
 			"background": "crtBlack",
 			"foreground": "phosphor",
@@ -4175,7 +4329,11 @@
 			"pythonMode": "gold",
 			"btwMode": "iris"
 		},
-		"export": { "pageBg": "base", "cardBg": "surface", "infoBg": "overlay" },
+		"export": {
+			"pageBg": "base",
+			"cardBg": "surface",
+			"infoBg": "overlay"
+		},
 		"terminal": {
 			"background": "base",
 			"foreground": "text",
@@ -4290,7 +4448,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#1e181a", "cardBg": "#262022", "infoBg": "#222622" },
+		"export": {
+			"pageBg": "#1e181a",
+			"cardBg": "#262022",
+			"infoBg": "#222622"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#f2e4e8",
@@ -4405,7 +4567,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#2e3440", "cardBg": "#434c5e", "infoBg": "#374050" },
+		"export": {
+			"pageBg": "#2e3440",
+			"cardBg": "#434c5e",
+			"infoBg": "#374050"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
@@ -4522,7 +4688,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "blue"
 		},
-		"export": { "pageBg": "base03", "cardBg": "base02", "infoBg": "base02" },
+		"export": {
+			"pageBg": "base03",
+			"cardBg": "base02",
+			"infoBg": "base02"
+		},
 		"terminal": {
 			"background": "base03",
 			"foreground": "base0",
@@ -4632,7 +4802,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "aurora"
 		},
-		"export": { "pageBg": "#0a0f1c", "cardBg": "#111827", "infoBg": "#141d2f" },
+		"export": {
+			"pageBg": "#0a0f1c",
+			"cardBg": "#111827",
+			"infoBg": "#141d2f"
+		},
 		"terminal": {
 			"background": "#0a0f1c",
 			"foreground": "ice",
@@ -4743,7 +4917,11 @@
 			"pythonMode": "gold",
 			"btwMode": "gold"
 		},
-		"export": { "pageBg": "#0a0c10", "cardBg": "#11141c", "infoBg": "#171b25" },
+		"export": {
+			"pageBg": "#0a0c10",
+			"cardBg": "#11141c",
+			"infoBg": "#171b25"
+		},
 		"terminal": {
 			"background": "#0a0c10",
 			"foreground": "#d6d9e0",
@@ -4862,7 +5040,11 @@
 			"pythonMode": "amber",
 			"btwMode": "accentGlow"
 		},
-		"export": { "pageBg": "#120d18", "cardBg": "#1c1424", "infoBg": "#2d1f28" },
+		"export": {
+			"pageBg": "#120d18",
+			"cardBg": "#1c1424",
+			"infoBg": "#2d1f28"
+		},
 		"terminal": {
 			"background": "#120d18",
 			"foreground": "#eadcd8",
@@ -4972,7 +5154,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "fireflyGold"
 		},
-		"export": { "pageBg": "#080D0C", "cardBg": "#111A18", "infoBg": "#182522" },
+		"export": {
+			"pageBg": "#080D0C",
+			"cardBg": "#111A18",
+			"infoBg": "#182522"
+		},
 		"terminal": {
 			"background": "#080d0c",
 			"foreground": "#d0dcd6",
@@ -5095,7 +5281,11 @@
 			"pythonMode": "gold",
 			"btwMode": "hotPink"
 		},
-		"export": { "pageBg": "#0c0c0c", "cardBg": "#1a0e2e", "infoBg": "#2a1342" },
+		"export": {
+			"pageBg": "#0c0c0c",
+			"cardBg": "#1a0e2e",
+			"infoBg": "#2a1342"
+		},
 		"terminal": {
 			"background": "darkBg",
 			"foreground": "chrome",
@@ -5206,7 +5396,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "frostBlue"
 		},
-		"export": { "pageBg": "#080C0A", "cardBg": "#121A16", "infoBg": "#1B2620" },
+		"export": {
+			"pageBg": "#080C0A",
+			"cardBg": "#121A16",
+			"infoBg": "#1B2620"
+		},
 		"terminal": {
 			"background": "nightPine",
 			"foreground": "snowWhite",
@@ -5233,28 +5427,30 @@
 		}
 	},
 	"dark-terminal": {
+		"$schema": "https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/packages/tui/src/theme/theme-schema.json",
 		"name": "dark-terminal",
 		"vars": {
-			"cyan": "#00ffcc",
-			"blue": "#00aaff",
-			"green": "#00ff00",
-			"red": "#ff0000",
-			"yellow": "#ffff00",
-			"gray": "#cccccc",
-			"dimGray": "#666666",
-			"darkGray": "#333333",
-			"accent": "#00ff00",
-			"selectedBg": "#111111",
-			"userMsgBg": "#050505",
-			"toolPendingBg": "#0a0a0a",
-			"toolSuccessBg": "#001100",
-			"toolErrorBg": "#110000",
-			"customMsgBg": "#080808"
+			"ember": "#ff825c",
+			"terracotta": "#d64a27",
+			"glow": "#ffa082",
+			"green": "#4cc38a",
+			"red": "#f26b6b",
+			"yellow": "#e5b567",
+			"gray": "#d8cfc6",
+			"dimGray": "#8e857e",
+			"darkGray": "#48414d",
+			"accent": "#ff825c",
+			"selectedBg": "#1e1b23",
+			"userMsgBg": "#161419",
+			"toolPendingBg": "#161419",
+			"toolSuccessBg": "#121a16",
+			"toolErrorBg": "#1f1214",
+			"customMsgBg": "#1a161f"
 		},
 		"colors": {
 			"accent": "accent",
-			"border": "blue",
-			"borderAccent": "accent",
+			"border": "darkGray",
+			"borderAccent": "terracotta",
 			"borderMuted": "darkGray",
 			"success": "green",
 			"error": "red",
@@ -5268,81 +5464,84 @@
 			"userMessageText": "",
 			"customMessageBg": "customMsgBg",
 			"customMessageText": "",
-			"customMessageLabel": "accent",
+			"customMessageLabel": "glow",
 			"toolPendingBg": "toolPendingBg",
 			"toolSuccessBg": "toolSuccessBg",
 			"toolErrorBg": "toolErrorBg",
 			"toolTitle": "",
 			"toolOutput": "gray",
-			"mdHeading": "#00ff00",
-			"mdLink": "#00aaff",
+			"mdHeading": "ember",
+			"mdLink": "glow",
 			"mdLinkUrl": "dimGray",
-			"mdCode": "#00cc00",
-			"mdCodeBlock": "#00aa00",
-			"mdCodeBlockBorder": "darkGray",
+			"mdCode": "glow",
+			"mdCodeBlock": "glow",
+			"mdCodeBlockBorder": "dimGray",
 			"mdQuote": "gray",
-			"mdQuoteBorder": "darkGray",
+			"mdQuoteBorder": "terracotta",
 			"mdHr": "darkGray",
 			"mdListBullet": "accent",
 			"toolDiffAdded": "green",
 			"toolDiffRemoved": "red",
-			"toolDiffContext": "gray",
-			"link": "#00aaff",
-			"syntaxComment": "#cccccc",
-			"syntaxKeyword": "#00aaff",
-			"syntaxFunction": "#ffff00",
-			"syntaxVariable": "#00ffcc",
-			"syntaxString": "#ff0000",
-			"syntaxNumber": "#00ff00",
-			"syntaxType": "#00ff00",
-			"syntaxOperator": "#666666",
-			"syntaxPunctuation": "#666666",
+			"toolDiffContext": "dimGray",
+			"syntaxComment": "#857c76",
+			"syntaxKeyword": "#ff825c",
+			"syntaxFunction": "#f4d092",
+			"syntaxVariable": "#f5f2ee",
+			"syntaxString": "#8fd1a6",
+			"syntaxNumber": "#ffa082",
+			"syntaxType": "#e5b567",
+			"syntaxOperator": "#d8cfc6",
+			"syntaxPunctuation": "#8e857e",
 			"thinkingOff": "darkGray",
 			"thinkingMinimal": "dimGray",
-			"thinkingLow": "blue",
-			"thinkingMedium": "cyan",
-			"thinkingHigh": "accent",
-			"thinkingXhigh": "red",
-			"bashMode": "accent",
-			"statusLineBg": "#111111",
-			"statusLineSep": "#666666",
-			"statusLineModel": "accent",
-			"statusLinePath": "blue",
+			"thinkingLow": "terracotta",
+			"thinkingMedium": "ember",
+			"thinkingHigh": "glow",
+			"thinkingXhigh": "#ffd2be",
+			"bashMode": "terracotta",
+			"statusLineBg": "#161419",
+			"statusLineSep": "darkGray",
+			"statusLineModel": "glow",
+			"statusLinePath": "gray",
 			"statusLineGitClean": "green",
 			"statusLineGitDirty": "yellow",
 			"statusLineContext": "gray",
-			"statusLineSpend": "cyan",
-			"statusLineStaged": 28,
-			"statusLineDirty": 178,
-			"statusLineUntracked": 39,
-			"statusLineOutput": 205,
-			"statusLineCost": 205,
+			"statusLineSpend": "gray",
+			"statusLineStaged": "green",
+			"statusLineDirty": "yellow",
+			"statusLineUntracked": "dimGray",
+			"statusLineOutput": "gray",
+			"statusLineCost": "ember",
 			"statusLineSubagents": "accent",
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#050505", "cardBg": "#0a0a0a", "infoBg": "#001100" },
+		"export": {
+			"pageBg": "#0f0d12",
+			"cardBg": "#161419",
+			"infoBg": "#1e1b23"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
-			"chrome": "#000000",
+			"chrome": "#0a090c",
 			"widget": "selectedBg",
 			"ansi": [
 				"darkGray",
-				"#cd0000",
-				"#00cd00",
-				"#cdcd00",
-				"#3b6cff",
-				"#cd00cd",
-				"#00cdcd",
-				"#e5e5e5",
-				"#7f7f7f",
 				"red",
 				"green",
 				"yellow",
-				"#5c8cff",
-				"#ff00ff",
-				"#00ffff",
+				"#9cb7d4",
+				"glow",
+				"#7ec4b6",
+				"#f5f2ee",
+				"dimGray",
+				"ember",
+				"#6fd8a5",
+				"#f4d092",
+				"#b5cce6",
+				"#ffd2be",
+				"#9bd6ca",
 				"#ffffff"
 			]
 		}
@@ -5442,7 +5641,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "purple"
 		},
-		"export": { "pageBg": "#16161e", "cardBg": "#1a1b26", "infoBg": "#2a2639" },
+		"export": {
+			"pageBg": "#16161e",
+			"cardBg": "#1a1b26",
+			"infoBg": "#2a2639"
+		},
 		"terminal": {
 			"background": "bg",
 			"foreground": "lightBlue",
@@ -5553,7 +5756,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "auroraGreen"
 		},
-		"export": { "pageBg": "#080B0E", "cardBg": "#11171C", "infoBg": "#172028" },
+		"export": {
+			"pageBg": "#080B0E",
+			"cardBg": "#11171C",
+			"infoBg": "#172028"
+		},
 		"terminal": {
 			"background": "frostBlack",
 			"foreground": "iceWhite",
@@ -5664,7 +5871,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "sunset"
 		},
-		"export": { "pageBg": "#0f0e21", "cardBg": "#17142c", "infoBg": "#241a36" },
+		"export": {
+			"pageBg": "#0f0e21",
+			"cardBg": "#17142c",
+			"infoBg": "#241a36"
+		},
 		"terminal": {
 			"background": "indigo",
 			"foreground": "#e2dcea",
@@ -5775,7 +5986,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "magmaOrange"
 		},
-		"export": { "pageBg": "#0B0706", "cardBg": "#1A100E", "infoBg": "#261513" },
+		"export": {
+			"pageBg": "#0B0706",
+			"cardBg": "#1A100E",
+			"infoBg": "#261513"
+		},
 		"terminal": {
 			"background": "basaltBlack",
 			"foreground": "#ebdfd8",
@@ -5887,7 +6102,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "pencilYellow"
 		},
-		"export": { "pageBg": "#1c1e22", "cardBg": "#22242a", "infoBg": "#2a2d32" },
+		"export": {
+			"pageBg": "#1c1e22",
+			"cardBg": "#22242a",
+			"infoBg": "#2a2d32"
+		},
 		"terminal": {
 			"background": "graphiteBase",
 			"foreground": "sharpContrast",
@@ -6014,7 +6233,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "frost0"
 		},
-		"export": { "pageBg": "#FAFBFC", "cardBg": "#FFFFFF", "infoBg": "#F0F4F8" },
+		"export": {
+			"pageBg": "#FAFBFC",
+			"cardBg": "#FFFFFF",
+			"infoBg": "#F0F4F8"
+		},
 		"terminal": {
 			"background": "#fafbfc",
 			"foreground": "polar1",
@@ -6125,7 +6348,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "mint"
 		},
-		"export": { "pageBg": "#fbfcfd", "cardBg": "#ffffff", "infoBg": "#eef4f4" },
+		"export": {
+			"pageBg": "#fbfcfd",
+			"cardBg": "#ffffff",
+			"infoBg": "#eef4f4"
+		},
 		"terminal": {
 			"background": "arctic",
 			"foreground": "ink",
@@ -6236,7 +6463,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "ironRed"
 		},
-		"export": { "pageBg": "#F8F1EA", "cardBg": "#FFF8F1", "infoBg": "#EEDCCB" },
+		"export": {
+			"pageBg": "#F8F1EA",
+			"cardBg": "#FFF8F1",
+			"infoBg": "#EEDCCB"
+		},
 		"terminal": {
 			"background": "canyonBg",
 			"foreground": "#4a3b33",
@@ -6362,7 +6593,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "mauve"
 		},
-		"export": { "pageBg": "base", "cardBg": "mantle", "infoBg": "surface0" },
+		"export": {
+			"pageBg": "base",
+			"cardBg": "mantle",
+			"infoBg": "surface0"
+		},
 		"terminal": {
 			"background": "base",
 			"foreground": "text",
@@ -6472,7 +6707,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "sky"
 		},
-		"export": { "pageBg": "#fafbfd", "cardBg": "#ffffff", "infoBg": "#eef2f7" },
+		"export": {
+			"pageBg": "#fafbfd",
+			"cardBg": "#ffffff",
+			"infoBg": "#eef2f7"
+		},
 		"terminal": {
 			"background": "#fafbfd",
 			"foreground": "charcoal",
@@ -6587,7 +6826,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#fff8e1", "cardBg": "#fff5ec", "infoBg": "#f1f8e9" },
+		"export": {
+			"pageBg": "#fff8e1",
+			"cardBg": "#fff5ec",
+			"infoBg": "#f1f8e9"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#37474f",
@@ -6703,7 +6946,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "neonMagenta"
 		},
-		"export": { "pageBg": "offWhite", "cardBg": "#FFFFFF", "infoBg": "purpleTint" },
+		"export": {
+			"pageBg": "offWhite",
+			"cardBg": "#FFFFFF",
+			"infoBg": "purpleTint"
+		},
 		"terminal": {
 			"background": "offWhite",
 			"foreground": "darkNavy",
@@ -6813,7 +7060,11 @@
 			"pythonMode": "gold",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#faf7f2", "cardBg": "#ffffff", "infoBg": "#f3ece2" },
+		"export": {
+			"pageBg": "#faf7f2",
+			"cardBg": "#ffffff",
+			"infoBg": "#f3ece2"
+		},
 		"terminal": {
 			"background": "#faf7f2",
 			"foreground": "ink",
@@ -6924,7 +7175,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "seaFoam"
 		},
-		"export": { "pageBg": "#FBF3E6", "cardBg": "#FFF8ED", "infoBg": "#F2E3CC" },
+		"export": {
+			"pageBg": "#FBF3E6",
+			"cardBg": "#FFF8ED",
+			"infoBg": "#F2E3CC"
+		},
 		"terminal": {
 			"background": "dunesBg",
 			"foreground": "#3b2f25",
@@ -7039,7 +7294,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#e0f7fa", "cardBg": "#e6f5f3", "infoBg": "#e8f5e9" },
+		"export": {
+			"pageBg": "#e0f7fa",
+			"cardBg": "#e6f5f3",
+			"infoBg": "#e8f5e9"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
@@ -7159,7 +7418,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "fernGreen"
 		},
-		"export": { "pageBg": "#f5f3ed", "cardBg": "#ffffff", "infoBg": "cream" },
+		"export": {
+			"pageBg": "#f5f3ed",
+			"cardBg": "#ffffff",
+			"infoBg": "cream"
+		},
 		"terminal": {
 			"background": "#f5f3ed",
 			"foreground": "twilightGreen",
@@ -7274,7 +7537,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#f1faff", "cardBg": "#e6f7ff", "infoBg": "#e8f5e9" },
+		"export": {
+			"pageBg": "#f1faff",
+			"cardBg": "#e6f7ff",
+			"infoBg": "#e8f5e9"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#37474f",
@@ -7409,7 +7676,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#f6f8fa", "cardBg": "#ffffff", "infoBg": "#fff8c5" },
+		"export": {
+			"pageBg": "#f6f8fa",
+			"cardBg": "#ffffff",
+			"infoBg": "#fff8c5"
+		},
 		"terminal": {
 			"background": "bgDefault",
 			"foreground": "fgDefault",
@@ -7520,7 +7791,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "crevasseBlue"
 		},
-		"export": { "pageBg": "#F2F7FA", "cardBg": "#FAFDFF", "infoBg": "#E6EFF4" },
+		"export": {
+			"pageBg": "#F2F7FA",
+			"cardBg": "#FAFDFF",
+			"infoBg": "#E6EFF4"
+		},
 		"terminal": {
 			"background": "glacierBg",
 			"foreground": "#1f303b",
@@ -7648,7 +7923,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "aqua"
 		},
-		"export": { "pageBg": "bg0Hard", "cardBg": "bg0", "infoBg": "bg1" },
+		"export": {
+			"pageBg": "bg0Hard",
+			"cardBg": "bg0",
+			"infoBg": "bg1"
+		},
 		"terminal": {
 			"background": "bg0",
 			"foreground": "fg1",
@@ -7758,7 +8037,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "sun"
 		},
-		"export": { "pageBg": "#fbf6ee", "cardBg": "#ffffff", "infoBg": "#f3e9dc" },
+		"export": {
+			"pageBg": "#fbf6ee",
+			"cardBg": "#ffffff",
+			"infoBg": "#f3e9dc"
+		},
 		"terminal": {
 			"background": "#fbf6ee",
 			"foreground": "ink",
@@ -7873,7 +8156,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#fffde7", "cardBg": "#fff3e0", "infoBg": "#f9fbe7" },
+		"export": {
+			"pageBg": "#fffde7",
+			"cardBg": "#fff3e0",
+			"infoBg": "#f9fbe7"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
@@ -7984,7 +8271,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "turquoise"
 		},
-		"export": { "pageBg": "#EEF6F8", "cardBg": "#F7FBFD", "infoBg": "#DDEBF0" },
+		"export": {
+			"pageBg": "#EEF6F8",
+			"cardBg": "#F7FBFD",
+			"infoBg": "#DDEBF0"
+		},
 		"terminal": {
 			"background": "lagoonBg",
 			"foreground": "#24434f",
@@ -8099,7 +8390,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#f3e5f5", "cardBg": "#f2eff9", "infoBg": "#e8f5e9" },
+		"export": {
+			"pageBg": "#f3e5f5",
+			"cardBg": "#f2eff9",
+			"infoBg": "#e8f5e9"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#311b92",
@@ -8210,7 +8505,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "wildflowerPurple"
 		},
-		"export": { "pageBg": "#F3F7F1", "cardBg": "#FAFDF8", "infoBg": "#E8EFE4" },
+		"export": {
+			"pageBg": "#F3F7F1",
+			"cardBg": "#FAFDF8",
+			"infoBg": "#E8EFE4"
+		},
 		"terminal": {
 			"background": "meadowBg",
 			"foreground": "#2f3a30",
@@ -8325,7 +8624,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#f0fdfa", "cardBg": "#e6f7f5", "infoBg": "#e0f5e8" },
+		"export": {
+			"pageBg": "#f0fdfa",
+			"cardBg": "#e6f7f5",
+			"infoBg": "#e0f5e8"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#2f3d3b",
@@ -8446,7 +8749,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#fafafa", "cardBg": "white", "infoBg": "gray50" },
+		"export": {
+			"pageBg": "#fafafa",
+			"cardBg": "white",
+			"infoBg": "gray50"
+		},
 		"terminal": {
 			"background": "bgToolSuccess",
 			"foreground": "gray900",
@@ -8565,7 +8872,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "oceanTeal"
 		},
-		"export": { "pageBg": "lightSand", "cardBg": "#ffffff", "infoBg": "foam" },
+		"export": {
+			"pageBg": "lightSand",
+			"cardBg": "#ffffff",
+			"infoBg": "foam"
+		},
 		"terminal": {
 			"background": "lightSand",
 			"foreground": "#37474f",
@@ -8684,7 +8995,11 @@
 			"pythonMode": "orange",
 			"btwMode": "cyan"
 		},
-		"export": { "pageBg": "bg", "cardBg": "#FFFFFF", "infoBg": "#FFFAE6" },
+		"export": {
+			"pageBg": "bg",
+			"cardBg": "#FFFFFF",
+			"infoBg": "#FFFAE6"
+		},
 		"terminal": {
 			"background": "bg",
 			"foreground": "#383a42",
@@ -8795,7 +9110,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "violet"
 		},
-		"export": { "pageBg": "#fbfaf9", "cardBg": "#ffffff", "infoBg": "#f2eeed" },
+		"export": {
+			"pageBg": "#fbfaf9",
+			"cardBg": "#ffffff",
+			"infoBg": "#f2eeed"
+		},
 		"terminal": {
 			"background": "#fbfaf9",
 			"foreground": "ink",
@@ -8906,7 +9225,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "blossomPink"
 		},
-		"export": { "pageBg": "#F7F2E8", "cardBg": "#FFF9F0", "infoBg": "#F2E8D9" },
+		"export": {
+			"pageBg": "#F7F2E8",
+			"cardBg": "#FFF9F0",
+			"infoBg": "#F2E8D9"
+		},
 		"terminal": {
 			"background": "orchardBg",
 			"foreground": "#3f3326",
@@ -9021,7 +9344,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#f6f0e4", "cardBg": "#f2ecdf", "infoBg": "#e8f0e0" },
+		"export": {
+			"pageBg": "#f6f0e4",
+			"cardBg": "#f2ecdf",
+			"infoBg": "#e8f0e0"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "gray",
@@ -9066,7 +9393,7 @@
 			"poimandresPink": "#f087bd",
 			"poimandresBrightYellow": "#fffac2",
 			"poimandresBluishGrayBrighter": "#7390AA",
-			"poimandresSelection": "#717cb425",
+			"poimandresSelection": "#d2ddf0",
 			"poimandresWhite": "#ffffff",
 			"poimandresBlack": "#000000",
 			"poimandresBg256": 235,
@@ -9141,7 +9468,6 @@
 			"thinkingXhigh": "poimandresHotRed",
 			"bashMode": "poimandresDesaturatedGreen",
 			"pythonMode": "poimandresStrongTurquoise",
-			"btwMode": "poimandresStrongTurquoise",
 			"statusLineBg": "poimandresBluishGrayBrighter",
 			"statusLineSep": 103,
 			"statusLineModel": "poimandresBrightMint",
@@ -9155,7 +9481,8 @@
 			"statusLineUntracked": 229,
 			"statusLineOutput": "poimandresLowerBlue",
 			"statusLineCost": "poimandresPink",
-			"statusLineSubagents": "poimandresDesaturatedGreen"
+			"statusLineSubagents": "poimandresDesaturatedGreen",
+			"btwMode": "poimandresStrongTurquoise"
 		},
 		"export": {
 			"pageBg": "poimandresOffWhite",
@@ -9271,7 +9598,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "violet"
 		},
-		"export": { "pageBg": "#ffffff", "cardBg": "#fbfbff", "infoBg": "#f4f6fb" },
+		"export": {
+			"pageBg": "#ffffff",
+			"cardBg": "#fbfbff",
+			"infoBg": "#f4f6fb"
+		},
 		"terminal": {
 			"background": "white",
 			"foreground": "#1f2937",
@@ -9389,7 +9720,11 @@
 			"pythonMode": "amber",
 			"btwMode": "amber"
 		},
-		"export": { "pageBg": "paper", "cardBg": "#ffffff", "infoBg": "greenBar" },
+		"export": {
+			"pageBg": "paper",
+			"cardBg": "#ffffff",
+			"infoBg": "greenBar"
+		},
 		"terminal": {
 			"background": "paper",
 			"foreground": "printBlack",
@@ -9504,7 +9839,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "accent"
 		},
-		"export": { "pageBg": "#fffaf0", "cardBg": "#fbf7f0", "infoBg": "#f1f8e9" },
+		"export": {
+			"pageBg": "#fffaf0",
+			"cardBg": "#fbf7f0",
+			"infoBg": "#f1f8e9"
+		},
 		"terminal": {
 			"background": "userMsgBg",
 			"foreground": "#3e2723",
@@ -9615,7 +9954,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "sunsetOrange"
 		},
-		"export": { "pageBg": "#F8F1E6", "cardBg": "#FFF7EC", "infoBg": "#F1E6D2" },
+		"export": {
+			"pageBg": "#F8F1E6",
+			"cardBg": "#FFF7EC",
+			"infoBg": "#F1E6D2"
+		},
 		"terminal": {
 			"background": "savannaBg",
 			"foreground": "#3d3226",
@@ -9737,7 +10080,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "cyan"
 		},
-		"export": { "pageBg": "base3", "cardBg": "#ffffff", "infoBg": "base2" },
+		"export": {
+			"pageBg": "base3",
+			"cardBg": "#ffffff",
+			"infoBg": "base2"
+		},
 		"terminal": {
 			"background": "base3",
 			"foreground": "#5f747c",
@@ -9847,7 +10194,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "terracotta"
 		},
-		"export": { "pageBg": "#fbf7ef", "cardBg": "#ffffff", "infoBg": "#f2e8d9" },
+		"export": {
+			"pageBg": "#fbf7ef",
+			"cardBg": "#ffffff",
+			"infoBg": "#f2e8d9"
+		},
 		"terminal": {
 			"background": "#fbf7ef",
 			"foreground": "ink",
@@ -9966,7 +10317,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "golden"
 		},
-		"export": { "pageBg": "#fffcf5", "cardBg": "#ffffff", "infoBg": "#fff8ed" },
+		"export": {
+			"pageBg": "#fffcf5",
+			"cardBg": "#ffffff",
+			"infoBg": "#fff8ed"
+		},
 		"terminal": {
 			"background": "#fffcf5",
 			"foreground": "#4a3830",
@@ -10084,7 +10439,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "retroPink"
 		},
-		"export": { "pageBg": "#fef6ff", "cardBg": "#fff0fa", "infoBg": "#fffae6" },
+		"export": {
+			"pageBg": "#fef6ff",
+			"cardBg": "#fff0fa",
+			"infoBg": "#fffae6"
+		},
 		"terminal": {
 			"background": "paleBackground",
 			"foreground": "#3b2a55",
@@ -10215,7 +10574,11 @@
 			"pythonMode": "yellow",
 			"btwMode": "teal"
 		},
-		"export": { "pageBg": "bg", "cardBg": "bgDark", "infoBg": "bgHighlight" },
+		"export": {
+			"pageBg": "bg",
+			"cardBg": "bgDark",
+			"infoBg": "bgHighlight"
+		},
 		"terminal": {
 			"background": "bg",
 			"foreground": "fg",
@@ -10326,7 +10689,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "heronBlue"
 		},
-		"export": { "pageBg": "#F1F5F3", "cardBg": "#F8FBF9", "infoBg": "#E6EEEA" },
+		"export": {
+			"pageBg": "#F1F5F3",
+			"cardBg": "#F8FBF9",
+			"infoBg": "#E6EEEA"
+		},
 		"terminal": {
 			"background": "wetlandBg",
 			"foreground": "#2c3a34",
@@ -10435,7 +10802,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "blue"
 		},
-		"export": { "pageBg": "#ffffff", "cardBg": "#fbfcff", "infoBg": "#f1f4f9" },
+		"export": {
+			"pageBg": "#ffffff",
+			"cardBg": "#fbfcff",
+			"infoBg": "#f1f4f9"
+		},
 		"terminal": {
 			"background": "#ffffff",
 			"foreground": "ink",
@@ -10549,7 +10920,11 @@
 			"pythonMode": "amber",
 			"btwMode": "amber"
 		},
-		"export": { "pageBg": "#f5f1e8", "cardBg": "#fcfaf5", "infoBg": "#f0ece0" },
+		"export": {
+			"pageBg": "#f5f1e8",
+			"cardBg": "#fcfaf5",
+			"infoBg": "#f0ece0"
+		},
 		"terminal": {
 			"background": "#f5f1e8",
 			"foreground": "darkEarth",
@@ -10666,7 +11041,11 @@
 			"pythonMode": "amber",
 			"btwMode": "brass"
 		},
-		"export": { "pageBg": "#181210", "cardBg": "#1f1914", "infoBg": "#2a221d" },
+		"export": {
+			"pageBg": "#181210",
+			"cardBg": "#1f1914",
+			"infoBg": "#2a221d"
+		},
 		"terminal": {
 			"background": "woodBase",
 			"foreground": "cream",
@@ -10779,7 +11158,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "veinGray"
 		},
-		"export": { "pageBg": "#f9f7f5", "cardBg": "#ffffff", "infoBg": "#f2efec" },
+		"export": {
+			"pageBg": "#f9f7f5",
+			"cardBg": "#ffffff",
+			"infoBg": "#f2efec"
+		},
 		"terminal": {
 			"background": "carraraWhite",
 			"foreground": "carvedBlack",
@@ -10806,113 +11189,134 @@
 		}
 	},
 	"obsidian": {
+		"$schema": "https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/packages/tui/src/theme/theme-schema.json",
 		"name": "obsidian",
 		"vars": {
-			"black": "#0c0b0a",
-			"glass": "#1a1816",
-			"smoke": "#2b2825",
-			"violet": "#9d7aff",
-			"prism": "#b599ff",
-			"silver": "#e8e8ec",
-			"pearl": "#f5f5f7",
-			"crimson": "#ff5570",
-			"ember": "#ff8c42",
-			"jade": "#52e8a0",
-			"cyan": "#5cd9ff",
-			"gold": "#ffc942"
+			"black": "#161419",
+			"glass": "#1e1b23",
+			"smoke": "#211e26",
+			"marsEmber": "#ff825c",
+			"marsOrange": "#d64a27",
+			"marsDeep": "#b43618",
+			"marsCrater": "#9b3220",
+			"marsGlow": "#ffa082",
+			"marsFlare": "#ffd2be",
+			"silver": "#f5f2ee",
+			"mutedStone": "#c2bab2",
+			"dimStone": "#8e857e",
+			"subtleStone": "#68605c",
+			"sand": "#d8cfc6",
+			"frameBorder": "#534c58",
+			"mutedBorder": "#35303b",
+			"statusSep": "#48414d",
+			"selectedBg": "#2b2732",
+			"userMsgBg": "#241a18",
+			"toolPendingBg": "#1c1921",
+			"toolSuccessBg": "#171f1c",
+			"toolErrorBg": "#27181b",
+			"customMsgBg": "#221d28",
+			"crimson": "#f26b6b",
+			"jade": "#4cc38a",
+			"gold": "#e5b567",
+			"teal": "#7ec4b6",
+			"slateBlue": "#9cb7d4"
 		},
 		"colors": {
-			"accent": "violet",
-			"border": "glass",
-			"borderAccent": "violet",
-			"borderMuted": "glass",
+			"accent": "marsEmber",
+			"border": "frameBorder",
+			"borderAccent": "marsOrange",
+			"borderMuted": "mutedBorder",
 			"success": "jade",
 			"error": "crimson",
 			"warning": "gold",
-			"muted": "#8a857f",
-			"dim": "#4a4642",
+			"muted": "mutedStone",
+			"dim": "dimStone",
 			"text": "",
-			"thinkingText": "silver",
-			"selectedBg": "glass",
-			"userMessageBg": "glass",
+			"thinkingText": "mutedStone",
+			"selectedBg": "selectedBg",
+			"userMessageBg": "userMsgBg",
 			"userMessageText": "",
-			"customMessageBg": "smoke",
+			"customMessageBg": "customMsgBg",
 			"customMessageText": "",
-			"customMessageLabel": "violet",
-			"toolPendingBg": "glass",
-			"toolSuccessBg": "glass",
-			"toolErrorBg": "glass",
+			"customMessageLabel": "marsGlow",
+			"toolPendingBg": "toolPendingBg",
+			"toolSuccessBg": "toolSuccessBg",
+			"toolErrorBg": "toolErrorBg",
 			"toolTitle": "",
-			"toolOutput": "silver",
-			"mdHeading": "prism",
-			"mdLink": "cyan",
-			"mdLinkUrl": "#7ab8cc",
-			"mdCode": "violet",
-			"mdCodeBlock": "silver",
-			"mdCodeBlockBorder": "smoke",
-			"mdQuote": "#9e9a95",
-			"mdQuoteBorder": "smoke",
-			"mdHr": "smoke",
-			"mdListBullet": "violet",
+			"toolOutput": "mutedStone",
+			"mdHeading": "marsEmber",
+			"mdLink": "marsGlow",
+			"mdLinkUrl": "dimStone",
+			"mdCode": "marsGlow",
+			"mdCodeBlock": "marsGlow",
+			"mdCodeBlockBorder": "dimStone",
+			"mdQuote": "mutedStone",
+			"mdQuoteBorder": "marsOrange",
+			"mdHr": "mutedBorder",
+			"mdListBullet": "marsEmber",
 			"toolDiffAdded": "jade",
 			"toolDiffRemoved": "crimson",
-			"toolDiffContext": "#6e6960",
-			"syntaxComment": "#6e6960",
-			"syntaxKeyword": "violet",
-			"syntaxFunction": "cyan",
-			"syntaxVariable": "silver",
-			"syntaxString": "jade",
-			"syntaxNumber": "gold",
-			"syntaxType": "prism",
-			"syntaxOperator": "#b8b4af",
-			"syntaxPunctuation": "#8a857f",
-			"thinkingOff": "#6e6960",
-			"thinkingMinimal": "#7a7570",
-			"thinkingLow": "#8a857f",
-			"thinkingMedium": "#9e9a95",
-			"thinkingHigh": "#b8b4af",
-			"thinkingXhigh": "silver",
-			"bashMode": "violet",
+			"toolDiffContext": "dimStone",
+			"syntaxComment": "#857c76",
+			"syntaxKeyword": "#ff825c",
+			"syntaxFunction": "#f4d092",
+			"syntaxVariable": "#f5f2ee",
+			"syntaxString": "#8fd1a6",
+			"syntaxNumber": "#ffa082",
+			"syntaxType": "#e5b567",
+			"syntaxOperator": "#d8cfc6",
+			"syntaxPunctuation": "#9e958e",
+			"thinkingOff": "subtleStone",
+			"thinkingMinimal": "dimStone",
+			"thinkingLow": "marsOrange",
+			"thinkingMedium": "marsEmber",
+			"thinkingHigh": "marsGlow",
+			"thinkingXhigh": "marsFlare",
+			"bashMode": "marsOrange",
 			"statusLineBg": "glass",
-			"statusLineSep": "smoke",
-			"statusLineModel": "violet",
-			"statusLinePath": "cyan",
+			"statusLineSep": "statusSep",
+			"statusLineModel": "marsGlow",
+			"statusLinePath": "sand",
 			"statusLineGitClean": "jade",
-			"statusLineGitDirty": "ember",
-			"statusLineContext": "#9e9a95",
-			"statusLineSpend": "gold",
+			"statusLineGitDirty": "gold",
+			"statusLineContext": "mutedStone",
+			"statusLineSpend": "sand",
 			"statusLineStaged": "jade",
-			"statusLineDirty": "ember",
-			"statusLineUntracked": "#9e9a95",
-			"statusLineOutput": "cyan",
-			"statusLineCost": "gold",
-			"statusLineSubagents": "violet",
+			"statusLineDirty": "gold",
+			"statusLineUntracked": "dimStone",
+			"statusLineOutput": "sand",
+			"statusLineCost": "marsEmber",
+			"statusLineSubagents": "marsEmber",
 			"pythonMode": "gold",
-			"btwMode": "violet"
+			"btwMode": "marsEmber"
 		},
-		"export": { "pageBg": "black", "cardBg": "glass", "infoBg": "smoke" },
+		"export": {
+			"pageBg": "black",
+			"cardBg": "glass",
+			"infoBg": "smoke"
+		},
 		"terminal": {
 			"background": "black",
 			"foreground": "silver",
-			"chrome": "#070706",
-			"widget": "glass",
+			"chrome": "#110f14",
+			"widget": "smoke",
 			"ansi": [
-				"#4a4642",
-				"crimson",
-				"jade",
-				"gold",
-				"#68a5ff",
-				"violet",
-				"#43dbea",
-				"#b8b4af",
-				"#6e6960",
-				"#fe8e98",
-				"#93f7c3",
-				"#ffe294",
-				"#96c0fe",
-				"prism",
-				"#87f2fe",
-				"pearl"
+				"#161419",
+				"#f26b6b",
+				"#4cc38a",
+				"#e5b567",
+				"#9cb7d4",
+				"#ffa082",
+				"#7ec4b6",
+				"#f5f2ee",
+				"#68605c",
+				"#ff825c",
+				"#6fd8a5",
+				"#f4d092",
+				"#b5cce6",
+				"#ffd2be",
+				"#9bd6ca",
+				"#ffffff"
 			]
 		}
 	},
@@ -11001,7 +11405,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "vein"
 		},
-		"export": { "pageBg": "stone", "cardBg": "band1", "infoBg": "band2" },
+		"export": {
+			"pageBg": "stone",
+			"cardBg": "band1",
+			"infoBg": "band2"
+		},
 		"terminal": {
 			"background": "stone",
 			"foreground": "cream",
@@ -11114,7 +11522,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "nacrePink"
 		},
-		"export": { "pageBg": "#f9f9fc", "cardBg": "#ffffff", "infoBg": "#f8f4fc" },
+		"export": {
+			"pageBg": "#f9f9fc",
+			"cardBg": "#ffffff",
+			"infoBg": "#f8f4fc"
+		},
 		"terminal": {
 			"background": "#f9f9fc",
 			"foreground": "deepOyster",
@@ -11225,7 +11637,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "wedgwoodBlue"
 		},
-		"export": { "pageBg": "porcelainWhite", "cardBg": "#ffffff", "infoBg": "paleBlue" },
+		"export": {
+			"pageBg": "porcelainWhite",
+			"cardBg": "#ffffff",
+			"infoBg": "paleBlue"
+		},
 		"terminal": {
 			"background": "porcelainWhite",
 			"foreground": "cobaltBlack",
@@ -11341,7 +11757,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "rosePink"
 		},
-		"export": { "pageBg": "#fbf7f9", "cardBg": "#ffffff", "infoBg": "#faf5f7" },
+		"export": {
+			"pageBg": "#fbf7f9",
+			"cardBg": "#ffffff",
+			"infoBg": "#faf5f7"
+		},
 		"terminal": {
 			"background": "#fbf7f9",
 			"foreground": "deepRoseGray",
@@ -11456,7 +11876,11 @@
 			"pythonMode": "amber",
 			"btwMode": "rust"
 		},
-		"export": { "pageBg": "#f5ede3", "cardBg": "#faf6f0", "infoBg": "#f0e6d8" },
+		"export": {
+			"pageBg": "#f5ede3",
+			"cardBg": "#faf6f0",
+			"infoBg": "#f0e6d8"
+		},
 		"terminal": {
 			"background": "sand",
 			"foreground": "shadow",
@@ -11566,7 +11990,11 @@
 			"pythonMode": "#f0c040",
 			"btwMode": "electricBlue"
 		},
-		"export": { "pageBg": "brushedTitanium", "cardBg": "darkTitanium", "infoBg": "subtleGray" },
+		"export": {
+			"pageBg": "brushedTitanium",
+			"cardBg": "darkTitanium",
+			"infoBg": "subtleGray"
+		},
 		"terminal": {
 			"background": "brushedTitanium",
 			"foreground": "brightAluminum",
@@ -11589,6 +12017,269 @@
 				"#e69dfc",
 				"#75efea",
 				"#f7f9fc"
+			]
+		}
+	},
+	"mars-alabaster": {
+		"$schema": "https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/packages/tui/src/theme/theme-schema.json",
+		"name": "mars-alabaster",
+		"vars": {
+			"marsDeep": "#b43618",
+			"marsOrange": "#d64a27",
+			"marsCrater": "#9b3220",
+			"marsOxide": "#7c2614",
+			"marsWash": "#fdf0eb",
+			"marsBorder": "#efc6b7",
+			"ground": "#faf8f5",
+			"plate": "#ffffff",
+			"surface": "#f2eee8",
+			"surfaceHi": "#eae4dc",
+			"green": "#1f7a4c",
+			"red": "#b83227",
+			"yellow": "#9a580e",
+			"teal": "#1d666e",
+			"slateBlue": "#2c5985",
+			"ink": "#161419",
+			"body": "#4a4440",
+			"stone": "#6b625c",
+			"frameBorder": "#d4cbc0",
+			"mutedBorder": "#e8e2d9",
+			"statusSep": "#c6bcb0",
+			"selectedBg": "#eae4dc",
+			"userMsgBg": "#fdf0eb",
+			"toolPendingBg": "#f2eee8",
+			"toolSuccessBg": "#eef5f0",
+			"toolErrorBg": "#faeeed",
+			"customMsgBg": "#f5ece8"
+		},
+		"colors": {
+			"accent": "marsDeep",
+			"border": "frameBorder",
+			"borderAccent": "marsOrange",
+			"borderMuted": "mutedBorder",
+			"success": "green",
+			"error": "red",
+			"warning": "yellow",
+			"muted": "body",
+			"dim": "stone",
+			"text": "",
+			"thinkingText": "body",
+			"selectedBg": "selectedBg",
+			"userMessageBg": "userMsgBg",
+			"userMessageText": "",
+			"customMessageBg": "customMsgBg",
+			"customMessageText": "",
+			"customMessageLabel": "marsDeep",
+			"toolPendingBg": "toolPendingBg",
+			"toolSuccessBg": "toolSuccessBg",
+			"toolErrorBg": "toolErrorBg",
+			"toolTitle": "",
+			"toolOutput": "body",
+			"mdHeading": "marsDeep",
+			"mdLink": "marsDeep",
+			"mdLinkUrl": "stone",
+			"mdCode": "marsDeep",
+			"mdCodeBlock": "marsCrater",
+			"mdCodeBlockBorder": "stone",
+			"mdQuote": "body",
+			"mdQuoteBorder": "marsBorder",
+			"mdHr": "frameBorder",
+			"mdListBullet": "marsOrange",
+			"toolDiffAdded": "green",
+			"toolDiffRemoved": "red",
+			"toolDiffContext": "stone",
+			"syntaxComment": "#6b625c",
+			"syntaxKeyword": "#b43618",
+			"syntaxFunction": "#7a3418",
+			"syntaxVariable": "#161419",
+			"syntaxString": "#1f7a4c",
+			"syntaxNumber": "#9a580e",
+			"syntaxType": "#9b3220",
+			"syntaxOperator": "#4a4440",
+			"syntaxPunctuation": "#6b625c",
+			"thinkingOff": "stone",
+			"thinkingMinimal": "body",
+			"thinkingLow": "marsOrange",
+			"thinkingMedium": "marsDeep",
+			"thinkingHigh": "marsCrater",
+			"thinkingXhigh": "marsOxide",
+			"bashMode": "marsDeep",
+			"statusLineBg": "surface",
+			"statusLineSep": "statusSep",
+			"statusLineModel": "marsDeep",
+			"statusLinePath": "body",
+			"statusLineGitClean": "green",
+			"statusLineGitDirty": "yellow",
+			"statusLineContext": "stone",
+			"statusLineSpend": "body",
+			"statusLineStaged": "green",
+			"statusLineDirty": "yellow",
+			"statusLineUntracked": "stone",
+			"statusLineOutput": "body",
+			"statusLineCost": "marsDeep",
+			"statusLineSubagents": "marsDeep",
+			"pythonMode": "yellow",
+			"btwMode": "marsDeep"
+		},
+		"export": {
+			"pageBg": "#faf8f5",
+			"cardBg": "#ffffff",
+			"infoBg": "#f2eee8"
+		},
+		"terminal": {
+			"background": "#faf8f5",
+			"foreground": "#161419",
+			"chrome": "#eae4dc",
+			"widget": "#ffffff",
+			"ansi": [
+				"#161419",
+				"#b83227",
+				"#1f7a4c",
+				"#9a580e",
+				"#2c5985",
+				"#9b3220",
+				"#1d666e",
+				"#6b625c",
+				"#4a4440",
+				"#d64a27",
+				"#28915b",
+				"#b46b14",
+				"#396ea3",
+				"#b43618",
+				"#257e87",
+				"#faf8f5"
+			]
+		}
+	},
+	"mars-obsidian": {
+		"$schema": "https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/packages/tui/src/theme/theme-schema.json",
+		"name": "mars-obsidian",
+		"vars": {
+			"marsEmber": "#ff825c",
+			"marsOrange": "#d64a27",
+			"marsDeep": "#b43618",
+			"marsCrater": "#9b3220",
+			"marsGlow": "#ffa082",
+			"marsFlare": "#ffd2be",
+			"ground": "#161419",
+			"surface": "#1e1b23",
+			"surfaceHi": "#211e26",
+			"green": "#4cc38a",
+			"red": "#f26b6b",
+			"yellow": "#e5b567",
+			"teal": "#7ec4b6",
+			"slateBlue": "#9cb7d4",
+			"sand": "#d8cfc6",
+			"onDark": "#f5f2ee",
+			"mutedStone": "#c2bab2",
+			"dimStone": "#8e857e",
+			"subtleStone": "#68605c",
+			"frameBorder": "#534c58",
+			"mutedBorder": "#35303b",
+			"statusSep": "#48414d",
+			"selectedBg": "#2b2732",
+			"userMsgBg": "#241a18",
+			"toolPendingBg": "#1c1921",
+			"toolSuccessBg": "#171f1c",
+			"toolErrorBg": "#27181b",
+			"customMsgBg": "#221d28"
+		},
+		"colors": {
+			"accent": "marsEmber",
+			"border": "frameBorder",
+			"borderAccent": "marsOrange",
+			"borderMuted": "mutedBorder",
+			"success": "green",
+			"error": "red",
+			"warning": "yellow",
+			"muted": "mutedStone",
+			"dim": "dimStone",
+			"text": "",
+			"thinkingText": "mutedStone",
+			"selectedBg": "selectedBg",
+			"userMessageBg": "userMsgBg",
+			"userMessageText": "",
+			"customMessageBg": "customMsgBg",
+			"customMessageText": "",
+			"customMessageLabel": "marsGlow",
+			"toolPendingBg": "toolPendingBg",
+			"toolSuccessBg": "toolSuccessBg",
+			"toolErrorBg": "toolErrorBg",
+			"toolTitle": "",
+			"toolOutput": "mutedStone",
+			"mdHeading": "marsEmber",
+			"mdLink": "marsGlow",
+			"mdLinkUrl": "dimStone",
+			"mdCode": "marsGlow",
+			"mdCodeBlock": "marsGlow",
+			"mdCodeBlockBorder": "dimStone",
+			"mdQuote": "mutedStone",
+			"mdQuoteBorder": "marsOrange",
+			"mdHr": "mutedBorder",
+			"mdListBullet": "marsEmber",
+			"toolDiffAdded": "green",
+			"toolDiffRemoved": "red",
+			"toolDiffContext": "dimStone",
+			"syntaxComment": "#857c76",
+			"syntaxKeyword": "#ff825c",
+			"syntaxFunction": "#f4d092",
+			"syntaxVariable": "#f5f2ee",
+			"syntaxString": "#8fd1a6",
+			"syntaxNumber": "#ffa082",
+			"syntaxType": "#e5b567",
+			"syntaxOperator": "#d8cfc6",
+			"syntaxPunctuation": "#9e958e",
+			"thinkingOff": "subtleStone",
+			"thinkingMinimal": "dimStone",
+			"thinkingLow": "marsOrange",
+			"thinkingMedium": "marsEmber",
+			"thinkingHigh": "marsGlow",
+			"thinkingXhigh": "marsFlare",
+			"bashMode": "marsOrange",
+			"statusLineBg": "surface",
+			"statusLineSep": "statusSep",
+			"statusLineModel": "marsGlow",
+			"statusLinePath": "sand",
+			"statusLineGitClean": "green",
+			"statusLineGitDirty": "yellow",
+			"statusLineContext": "mutedStone",
+			"statusLineSpend": "sand",
+			"statusLineStaged": "green",
+			"statusLineDirty": "yellow",
+			"statusLineUntracked": "dimStone",
+			"statusLineOutput": "sand",
+			"statusLineCost": "marsEmber",
+			"statusLineSubagents": "marsEmber",
+			"pythonMode": "yellow",
+			"btwMode": "marsEmber"
+		},
+		"export": {
+			"pageBg": "#161419",
+			"cardBg": "#1e1b23",
+			"infoBg": "#211e26"
+		},
+		"terminal": {
+			"background": "#161419",
+			"foreground": "#f5f2ee",
+			"chrome": "#110f14",
+			"widget": "#211e26",
+			"ansi": [
+				"#161419",
+				"#f26b6b",
+				"#4cc38a",
+				"#e5b567",
+				"#9cb7d4",
+				"#ffa082",
+				"#7ec4b6",
+				"#f5f2ee",
+				"#68605c",
+				"#ff825c",
+				"#6fd8a5",
+				"#f4d092",
+				"#b5cce6",
+				"#ffd2be",
+				"#9bd6ca",
+				"#ffffff"
 			]
 		}
 	}

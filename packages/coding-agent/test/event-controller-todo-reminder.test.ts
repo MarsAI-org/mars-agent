@@ -92,12 +92,11 @@ describe("EventController todo reminder", () => {
 		expect(ctx.setTodos).not.toHaveBeenCalled();
 	});
 
-	it("distinguishes in_progress, blocked, and pending items and sanitizes tabs in TodoReminderComponent", () => {
+	it("distinguishes in_progress and pending items and sanitizes tabs in TodoReminderComponent", () => {
 		const component = new TodoReminderComponent(
 			[
 				{ content: "active\ttask", status: "in_progress" },
-				{ content: "blocked task", status: "blocked", blocker: "waiting\ton API" },
-				{ content: "queued task", status: "pending" },
+				{ content: "queued\ttask", status: "pending" },
 			],
 			1,
 			3,
@@ -105,7 +104,6 @@ describe("EventController todo reminder", () => {
 		const plain = Bun.stripANSI(component.render(100).join("\n"));
 		expect(plain).not.toContain("\t");
 		expect(plain).toContain(`${theme.status.running} active   task`);
-		expect(plain).toContain(`${theme.status.warning} blocked task (waiting   on API)`);
-		expect(plain).toContain(`${theme.checkbox.unchecked} queued task`);
+		expect(plain).toContain(`${theme.checkbox.unchecked} queued   task`);
 	});
 });
