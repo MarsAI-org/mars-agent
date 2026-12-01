@@ -179,6 +179,10 @@
 			"types": "./src/debug/*.ts",
 			"import": "./src/debug/*.ts"
 		},
+		"./diagnostics/*": {
+			"types": "./src/diagnostics/*.ts",
+			"import": "./src/diagnostics/*.ts"
+		},
 		"./discovery": {
 			"types": "./src/discovery/index.ts",
 			"import": "./src/discovery/index.ts"
@@ -482,6 +486,14 @@
 		"./stt/*": {
 			"types": "./src/stt/*.ts",
 			"import": "./src/stt/*.ts"
+		},
+		"./swarm": {
+			"types": "./src/swarm/index.ts",
+			"import": "./src/swarm/index.ts"
+		},
+		"./swarm/*": {
+			"types": "./src/swarm/*.ts",
+			"import": "./src/swarm/*.ts"
 		},
 		"./task": {
 			"types": "./src/task/index.ts",

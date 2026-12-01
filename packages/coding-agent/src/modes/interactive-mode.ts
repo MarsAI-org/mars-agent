@@ -1489,6 +1489,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	vibeModeEnabled = false;
 	#swarmSession: SwarmSessionRuntime | undefined;
 	#swarmPreviousTools: string[] | undefined;
+	#swarmUnsubscribe: (() => void) | undefined;
 	planModePlanFilePath: string | undefined = undefined;
 	loopModeEnabled = false;
 	loopModePaused = false;
@@ -7589,8 +7590,15 @@ export class InteractiveMode implements InteractiveModeContext {
 		await this.session.activateSwarmTools(swarmTools, readOnlyBaseTools);
 		this.#swarmPreviousTools = previousTools;
 		this.#swarmSession = runtime;
+		this.#swarmUnsubscribe?.();
+		this.#swarmUnsubscribe = runtime.subscribe(() => {
+			this.statusLine.setSwarmStatus(runtime.statusSummary());
+			this.statusLine.invalidate();
+			this.ui.requestRender();
+		});
 		setActiveSwarmSession(runtime);
 		this.session.setSwarmCoordinatorState({ enabled: true, swarmId: runtime.swarmId });
+		this.statusLine.setSwarmStatus(runtime.statusSummary());
 		this.lastAssistantUsage = undefined;
 		this.statusLine.invalidate();
 		this.ui.requestRender();
@@ -7600,6 +7608,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	async exitSwarmCoordinatorMode(): Promise<void> {
 		const runtime = this.#swarmSession ?? getActiveSwarmSession();
 		const previousTools = this.#swarmPreviousTools;
+		this.#swarmUnsubscribe?.();
+		this.#swarmUnsubscribe = undefined;
 		this.#swarmSession = undefined;
 		this.#swarmPreviousTools = undefined;
 		await this.session.runModeExitTeardown(async () => {
@@ -7612,6 +7622,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			await this.session.deactivateSwarmTools(previousTools ?? this.session.getEnabledToolNames());
 			this.session.setSwarmCoordinatorState(undefined);
 		});
+		this.statusLine.setSwarmStatus(null);
 		this.lastAssistantUsage = undefined;
 		this.statusLine.invalidate();
 		this.ui.requestRender();
@@ -7633,7 +7644,17 @@ export class InteractiveMode implements InteractiveModeContext {
 		const component = new SwarmBoardComponent(this.ui, {
 			snapshot: () => runtime.snapshot(),
 			killWorker: name => {
-				void runtime.killWorker(name);
+				void runtime.killWorker(name).catch(err => {
+					this.showError(err instanceof Error ? err.message : String(err));
+				});
+			},
+			landWorker: name => {
+				void runtime.landWorker(name).catch(err => {
+					this.showError(err instanceof Error ? err.message : String(err));
+				});
+			},
+			postMessage: text => {
+				runtime.board.post("coordinator", text);
 			},
 			stopAll: () => {
 				void runtime.stopAllWorkers();
@@ -9955,6 +9976,12 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	showHistorySearch(): void {
 		this.#selectorController.showHistorySearch();
+	}
+
+	showCommandPalette(): void {
+		this.#selectorController.showCommandPalette(commandText => {
+			this.editor.onSubmit?.(commandText);
+		});
 	}
 
 	showExtensionsDashboard(): void {

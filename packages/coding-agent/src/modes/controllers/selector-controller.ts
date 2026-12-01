@@ -95,6 +95,9 @@ import { getEditorCommand, openInEditor } from "../../utils/external-editor";
 import { collapseSharedUsageReports } from "@marsai-org/tui/overlays/usage-display";
 import { limitMatchesActiveAccount } from "../../slash-commands/helpers/active-oauth-account";
 import { AgentHubOverlayComponent } from "@marsai-org/tui/overlays/agent-hub";
+import { CommandPaletteComponent, type CommandPaletteItem } from "@marsai-org/tui/apps/command-palette";
+import { getSkillSlashCommandName } from "../../extensibility/skills";
+import { BUILTIN_SLASH_COMMAND_DEFS } from "../../slash-commands/builtin-registry";
 import { createAgentHubRuntime } from "../agent-hub-runtime";
 import { AgentsHubComponent } from "@marsai-org/tui/overlays/agents-hub";
 import { COPY_SELECTOR_OVERLAY_OPTIONS, CopySelectorComponent } from "@marsai-org/tui/overlays/copy-selector";
@@ -591,6 +594,76 @@ export class SelectorController {
 			);
 			component.setOnRequestRender(() => this.ctx.ui.requestRender());
 			return { component, focus: component };
+		});
+	}
+
+	/**
+	 * Show the unified fuzzy command palette over built-in slash commands,
+	 * loaded skills, and custom/MCP prompt commands.
+	 */
+	showCommandPalette(onRunCommand?: (commandText: string) => void): void {
+		const items: CommandPaletteItem[] = [];
+		const seen = new Set<string>();
+
+		for (const cmd of BUILTIN_SLASH_COMMAND_DEFS) {
+			if (seen.has(cmd.name)) continue;
+			seen.add(cmd.name);
+			items.push({
+				id: `slash:${cmd.name}`,
+				label: `/${cmd.name}`,
+				category: "Slash",
+				description: cmd.description,
+				keywords: [...(cmd.aliases ?? []), ...(cmd.subcommands?.map(sub => sub.name) ?? [])],
+			});
+		}
+
+		for (const skill of this.ctx.session.skills ?? []) {
+			const slashName = getSkillSlashCommandName(skill);
+			if (seen.has(slashName)) continue;
+			seen.add(slashName);
+			items.push({
+				id: `skill:${skill.name}`,
+				label: `/${slashName}`,
+				category: "Skill",
+				description: skill.description || `Run ${skill.name} skill`,
+				keywords: [skill.name],
+			});
+		}
+
+		for (const custom of this.ctx.session.customCommands ?? []) {
+			const name = custom.command.name;
+			if (seen.has(name)) continue;
+			seen.add(name);
+			items.push({
+				id: `custom:${name}`,
+				label: `/${name}`,
+				category: custom.path?.startsWith("mcp:") ? "MCP" : "Custom",
+				description: custom.command.description,
+			});
+		}
+
+		const allowArgsMap = new Map(
+			BUILTIN_SLASH_COMMAND_DEFS.map(cmd => [`/${cmd.name}`, cmd.allowArgs === true && !cmd.subcommandOptional]),
+		);
+
+		this.showSelector(done => {
+			const palette = new CommandPaletteComponent(items, {
+				onSelect: item => {
+					done();
+					const needsArgs = allowArgsMap.get(item.label) === true || !item.id.startsWith("slash:");
+					if (!needsArgs && onRunCommand) {
+						onRunCommand(item.label);
+					} else {
+						this.ctx.editor.setText(`${item.label} `);
+					}
+					this.ctx.ui.requestRender();
+				},
+				onCancel: () => {
+					done();
+					this.ctx.ui.requestRender();
+				},
+			});
+			return { component: palette, focus: palette };
 		});
 	}
 

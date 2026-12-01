@@ -7,8 +7,13 @@ export type ComposerShape = string;
 /** Built-in composer choices and their shared settings/setup copy. */
 export const BUILTIN_COMPOSER_SHAPES = [
 	{
+		value: "mars",
+		label: "Mars Instrument (Default)",
+		description: "Hairline top rule, filled surface with left Mars accent rail, bottom telemetry bar",
+	},
+	{
 		value: "band",
-		label: "Status Band (Default)",
+		label: "Status Band",
 		description: "Flush soft-capped status band above a curved prompt, no frame",
 	},
 	{

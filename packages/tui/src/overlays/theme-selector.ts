@@ -41,9 +41,29 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		super("Theme", "omp.overlay.theme");
 		this.#onPreview = onPreview;
 
-		// Create select items from provided themes
-		const themeItems: SelectItem[] = themes.map(name => {
-			const marsTag = name === "mars-obsidian" ? "Mars dark" : name === "mars-alabaster" ? "Mars light" : undefined;
+		const marsPriority: Record<string, number> = {
+			"mars-obsidian": 0,
+			"mars-alabaster": 1,
+			dark: 2,
+			light: 3,
+		};
+		const orderedThemes = [...themes].sort((a, b) => {
+			const pa = marsPriority[a];
+			const pb = marsPriority[b];
+			if (pa !== undefined && pb !== undefined) return pa - pb;
+			if (pa !== undefined) return -1;
+			if (pb !== undefined) return 1;
+			return 0;
+		});
+
+		// Create select items from provided themes with Mars brand themes pinned first
+		const themeItems: SelectItem[] = orderedThemes.map(name => {
+			const marsTag =
+				name === "mars-obsidian" || name === "dark"
+					? "Mars dark · Obsidian"
+					: name === "mars-alabaster" || name === "light"
+						? "Mars light · Alabaster"
+						: undefined;
 			const description =
 				name === currentTheme
 					? marsTag
@@ -63,7 +83,7 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		this.#selectList = new SelectList(themeItems, 10, getSelectListTheme());
 
 		// Preselect current theme
-		const currentIndex = themes.indexOf(currentTheme);
+		const currentIndex = orderedThemes.indexOf(currentTheme);
 		if (currentIndex !== -1) {
 			this.#selectList.setSelectedIndex(currentIndex);
 		}

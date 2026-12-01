@@ -154,4 +154,26 @@ describe("WelcomeComponent", () => {
 		expect(versionRow(38)).not.toContain("→");
 		for (const columns of [80, 56, 38]) expect(visibleWidth(versionRow(columns))).toBeLessThan(columns);
 	});
+
+	it("renders a centered hairline rule above the tip at >= 50 columns and omits it below 50", () => {
+		const wide = new WelcomeComponent("1.0.0").render(80).map(row => Bun.stripANSI(row));
+		const tipIdx = wide.findIndex(row => row.includes("Tip: "));
+		expect(tipIdx).toBeGreaterThan(1);
+		const ruleRow = wide[tipIdx - 1] ?? "";
+		expect(ruleRow.trim()).toMatch(/^─+$/);
+		expect(visibleWidth(ruleRow)).toBeLessThanOrEqual(80);
+
+		const narrow = new WelcomeComponent("1.0.0").render(49).map(row => Bun.stripANSI(row));
+		expect(narrow.some(row => /^─+$/.test(row.trim()))).toBe(false);
+		expect(narrow.join("\n")).not.toContain("palette");
+	});
+
+	it("renders a centered Mars shortcut hint line below the tip at >= 50 columns", () => {
+		const wide = new WelcomeComponent("1.0.0").render(80).map(row => Bun.stripANSI(row));
+		const hintRow = wide.at(-1) ?? "";
+		expect(hintRow).toContain("palette");
+		expect(hintRow).toContain("swarm");
+		expect(hintRow).toContain("/theme");
+		expect(visibleWidth(hintRow)).toBeLessThanOrEqual(80);
+	});
 });

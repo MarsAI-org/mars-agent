@@ -18,6 +18,7 @@
 
 import { formatKeyHint, formatKeyHints } from "../app-keybindings";
 import { chatTranscriptDisplayPreferences, type LayoutDensity } from "../chat/display-preferences";
+import { renderProgressBar } from "../components/progress-bar";
 import { matchesKey } from "../keys";
 import { sanitizeDisplayWarning, shortenPath } from "../render/render-utils";
 import { padToWidth } from "../render/utils";
@@ -26,7 +27,7 @@ import { ensureThemeSync, fgOrPlain, type ThemeColor, theme } from "../theme";
 import { type Component, TUI } from "../tui";
 import { replaceTabs, truncateToWidth, visibleWidth } from "../utils";
 
-export type SwarmMemberState = "working" | "waiting" | "stopped" | "killed";
+export type SwarmMemberState = "working" | "waiting" | "stalled" | "stopped" | "killed";
 
 export interface SwarmBoardMemberSnapshot {
 	readonly name: string;
@@ -34,6 +35,7 @@ export interface SwarmBoardMemberSnapshot {
 	readonly state: SwarmMemberState;
 	readonly model: string;
 	readonly workspace: "inherit" | "worktree";
+	readonly unlandedChanges?: boolean;
 	readonly currentActivity?: string;
 	readonly lastPostSeq?: number;
 	readonly outputTail: readonly string[];
@@ -48,16 +50,27 @@ export interface SwarmBoardMessageSnapshot {
 	readonly mentions: readonly string[];
 }
 
+export interface SwarmBoardTaskSnapshot {
+	readonly id: string;
+	readonly title: string;
+	readonly owner?: string;
+	readonly status: "pending" | "in_progress" | "review" | "done" | "failed";
+	readonly dependsOn?: readonly string[];
+}
+
 export interface SwarmBoardSnapshot {
 	readonly swarmId: string;
 	readonly title: string;
 	readonly members: readonly SwarmBoardMemberSnapshot[];
 	readonly messages: readonly SwarmBoardMessageSnapshot[];
+	readonly tasks?: readonly SwarmBoardTaskSnapshot[];
 }
 
 export interface SwarmBoardCallbacks {
 	readonly snapshot: () => SwarmBoardSnapshot;
 	readonly killWorker?: (name: string) => void;
+	readonly landWorker?: (name: string) => void;
+	readonly postMessage?: (text: string) => void;
 	readonly stopAll?: () => void;
 	readonly detach: () => void;
 }
@@ -162,6 +175,8 @@ function memberBadge(
 		}
 		case "waiting":
 			return { glyph: ascii ? "o" : "○", label: "waiting", color: "muted" };
+		case "stalled":
+			return { glyph: ascii ? "!" : "⚠", label: "stalled", color: "warning" };
 		case "stopped":
 			return { glyph: ascii ? "#" : "■", label: "stopped", color: "warning" };
 		case "killed":
@@ -273,6 +288,9 @@ export class SwarmBoardComponent implements Component {
 	#tick: NodeJS.Timeout | undefined;
 	#disposed = false;
 	#density: LayoutDensity | undefined;
+	#filterBySelected = false;
+	#composing = false;
+	#composeBuffer = "";
 
 	constructor(ui: TUI, callbacks: SwarmBoardCallbacks, options?: SwarmBoardOptions) {
 		this.#ui = ui;
@@ -338,6 +356,11 @@ export class SwarmBoardComponent implements Component {
 	handleInput(data: string): void {
 		if (this.#disposed) return;
 
+		if (this.#composing) {
+			this.#handleComposeInput(data);
+			return;
+		}
+
 		if (matchesKey(data, "tab")) {
 			const next = (FOCUS_ORDER.indexOf(this.#focus) + 1) % FOCUS_ORDER.length;
 			this.#focus = FOCUS_ORDER[next] ?? "roster";
@@ -367,6 +390,26 @@ export class SwarmBoardComponent implements Component {
 			return;
 		}
 
+		if (data === "f") {
+			this.#filterBySelected = !this.#filterBySelected;
+			this.#boardPinned = true;
+			this.#ui.requestRender();
+			return;
+		}
+
+		if (data === "m" && this.#callbacks.postMessage) {
+			const selected = this.#snapshot.members[this.#selectedIndex];
+			this.#composing = true;
+			this.#composeBuffer = selected && selected.role === "worker" ? `@${selected.name} ` : "";
+			this.#ui.requestRender();
+			return;
+		}
+
+		if (data === "l" && this.#callbacks.landWorker) {
+			this.#landSelectedWorker();
+			return;
+		}
+
 		// Uppercase K kills the selected worker from any focus pane; lowercase k kills when Roster is focused.
 		if (data === "K" || (data === "k" && this.#focus === "roster")) {
 			this.#killSelectedWorker();
@@ -380,6 +423,48 @@ export class SwarmBoardComponent implements Component {
 		} else {
 			this.#handleScrollInput(data, "output");
 		}
+	}
+
+	#handleComposeInput(data: string): void {
+		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+			this.#composing = false;
+			this.#composeBuffer = "";
+			this.#ui.requestRender();
+			return;
+		}
+		if (matchesKey(data, "enter") || data === "\r" || data === "\n") {
+			const text = this.#composeBuffer.trim();
+			this.#composing = false;
+			this.#composeBuffer = "";
+			if (text) {
+				this.#callbacks.postMessage?.(text);
+				this.#boardPinned = true;
+				this.refresh();
+			} else {
+				this.#ui.requestRender();
+			}
+			return;
+		}
+		if (matchesKey(data, "backspace") || data === "\x7f" || data === "\b") {
+			this.#composeBuffer = this.#composeBuffer.slice(0, -1);
+			this.#ui.requestRender();
+			return;
+		}
+		// Append printable text (strip control chars and newlines).
+		const printable = data.replace(/[\x00-\x1f\x7f]/g, "");
+		if (printable.length > 0) {
+			this.#composeBuffer += printable;
+			this.#ui.requestRender();
+		}
+	}
+
+	#landSelectedWorker(): void {
+		const selected = this.#snapshot.members[this.#selectedIndex];
+		if (!selected || selected.role !== "worker" || selected.workspace !== "worktree" || selected.state === "killed") {
+			return;
+		}
+		this.#callbacks.landWorker?.(selected.name);
+		this.refresh();
 	}
 
 	#handleRosterInput(data: string): void {
@@ -520,17 +605,38 @@ export class SwarmBoardComponent implements Component {
 		const members = this.#snapshot.members;
 		const workers = members.filter(member => member.role === "worker");
 		const working = members.filter(member => member.state === "working").length;
+		const stalled = members.filter(member => member.state === "stalled").length;
 		const waiting = members.filter(member => member.state === "waiting").length;
 		const posts = this.#snapshot.messages.length;
+		const tasks = this.#snapshot.tasks ?? [];
+		const ascii = isAsciiPreset();
 
-		const statsParts: string[] = [
-			paint("muted", `${workers.length} ${workers.length === 1 ? "worker" : "workers"}`),
-			working > 0 ? paint("accent", `${working} working`) : paint("dim", "0 working"),
-			paint("muted", `${waiting} waiting`),
-			paint("dim", `#${posts} ${posts === 1 ? "post" : "posts"}`),
-		];
+		const statsParts: string[] = [];
+		if (tasks.length > 0) {
+			const doneTasks = tasks.filter(task => task.status === "done").length;
+			const bar = renderProgressBar(doneTasks, 8, {
+				min: 0,
+				max: tasks.length,
+				style: {
+					filled: ascii ? "#" : "━",
+					empty: ascii ? "-" : "─",
+					styleFilled: text => paint("accent", text),
+					styleEmpty: text => paint("borderMuted", text),
+				},
+			});
+			statsParts.push(`${bar} ${paint("text", `${doneTasks}/${tasks.length}`)} ${paint("dim", "tasks")}`);
+		}
+		statsParts.push(paint("muted", `${workers.length} ${workers.length === 1 ? "worker" : "workers"}`));
+		statsParts.push(working > 0 ? paint("accent", `${working} working`) : paint("dim", "0 working"));
+		if (stalled > 0) {
+			statsParts.push(paintBold("warning", `${stalled} stalled`));
+		}
+		statsParts.push(paint("muted", `${waiting} waiting`));
+		statsParts.push(paint("dim", `#${posts} ${posts === 1 ? "post" : "posts"}`));
+
 		const right = statsParts.join(paint("dim", " · "));
-		const prefix = ` ${paintBold("accent", "swarm")} ${paint("dim", "·")} `;
+		const marsGlyph = ascii ? "*" : "◉";
+		const prefix = ` ${paintBold("accent", `${marsGlyph} swarm`)} ${paint("dim", "·")} `;
 		const titleText = cleanText(this.#snapshot.title || this.#snapshot.swarmId || "live session");
 		const rightW = visibleWidth(right);
 		const prefixW = visibleWidth(prefix);
@@ -541,9 +647,25 @@ export class SwarmBoardComponent implements Component {
 	}
 
 	#renderFooter(width: number): string {
+		if (this.#composing) {
+			const promptPrefix = paintBold("accent", " post > ");
+			const hint = paint("dim", "  [Enter send · Esc cancel]");
+			const bufBudget = Math.max(4, width - visibleWidth(promptPrefix) - visibleWidth(hint) - 2);
+			const rawBuf = replaceTabs(this.#composeBuffer).replace(/[\x00-\x1f\x7f]/g, "");
+			const shownBuf = rawBuf.length > bufBudget ? rawBuf.slice(rawBuf.length - bufBudget) : rawBuf;
+			return truncateToWidth(`${promptPrefix}${paint("text", shownBuf)}${paint("accent", "▎")}${hint}`, width, "");
+		}
+
 		const selected = this.#snapshot.members[this.#selectedIndex];
 		const canKill = Boolean(
 			this.#callbacks.killWorker && selected && selected.role === "worker" && selected.state !== "killed",
+		);
+		const canLand = Boolean(
+			this.#callbacks.landWorker &&
+			selected &&
+			selected.role === "worker" &&
+			selected.workspace === "worktree" &&
+			selected.state !== "killed",
 		);
 		const parts: string[] = [
 			`${formatKeyHint("tab")} focus (${this.#focus})`,
@@ -552,6 +674,13 @@ export class SwarmBoardComponent implements Component {
 		if (this.#focus !== "roster") {
 			parts.push(`${formatKeyHints(["pageUp", "pageDown"])} page`);
 			parts.push("g/G top/end");
+		}
+		parts.push(`f ${this.#filterBySelected ? "all msgs" : "filter"}`);
+		if (this.#callbacks.postMessage) {
+			parts.push("m post");
+		}
+		if (canLand) {
+			parts.push(`l land ${cleanText(selected?.name)}`);
 		}
 		if (canKill) {
 			parts.push(`${this.#focus === "roster" ? "k" : "K"} kill ${cleanText(selected?.name)}`);
@@ -636,7 +765,12 @@ export class SwarmBoardComponent implements Component {
 				: member.role === "coordinator"
 					? paintBold("statusLineModel", name)
 					: paint("text", name);
-			const wtTag = member.workspace === "worktree" ? ` ${paint("warning", "wt")}` : "";
+			const wtTag =
+				member.workspace === "worktree"
+					? member.unlandedChanges
+						? ` ${paintBold("warning", ascii ? "*wt" : "● wt")}`
+						: ` ${paint("warning", "wt")}`
+					: "";
 			const stateChip = paint(badge.color, badge.glyph);
 
 			if (twoLine) {
@@ -669,11 +803,27 @@ export class SwarmBoardComponent implements Component {
 	#renderBoardBox(boxWidth: number, boxHeight: number): string[] {
 		const innerW = Math.max(1, boxWidth - 2);
 		const innerH = Math.max(0, boxHeight - 2);
-		const messages = this.#snapshot.messages;
+		const selected = this.#snapshot.members[this.#selectedIndex];
+		const filterMember = this.#filterBySelected && selected ? selected.name.toLowerCase() : undefined;
+		const messages = filterMember
+			? this.#snapshot.messages.filter(
+					msg =>
+						msg.agent.toLowerCase() === filterMember ||
+						msg.mentions.includes(filterMember) ||
+						msg.mentions.includes("all"),
+				)
+			: this.#snapshot.messages;
 		const allLines: string[] = [];
 
 		if (messages.length === 0) {
-			allLines.push(paint("dim", " Board is empty — waiting for posts…"));
+			allLines.push(
+				paint(
+					"dim",
+					filterMember
+						? ` No posts matching @${cleanText(filterMember)}.`
+						: " Board is empty — waiting for posts…",
+				),
+			);
 		} else {
 			const textW = Math.max(8, innerW - 3);
 			for (let i = 0; i < messages.length; i++) {
@@ -707,8 +857,10 @@ export class SwarmBoardComponent implements Component {
 		}
 
 		const slice = allLines.slice(this.#boardScroll, this.#boardScroll + innerH);
-		const scrollTag = this.#boardMaxScroll > 0 && !this.#boardPinned ? "scrolled" : `#${messages.length}`;
-		return renderBox("Board", scrollTag, slice, boxWidth, boxHeight, this.#focus === "board");
+		const rightParts: string[] = [];
+		if (filterMember) rightParts.push(`filter: @${cleanText(filterMember)}`);
+		rightParts.push(this.#boardMaxScroll > 0 && !this.#boardPinned ? "scrolled" : `#${messages.length}`);
+		return renderBox("Board", rightParts.join(" · "), slice, boxWidth, boxHeight, this.#focus === "board");
 	}
 
 	#renderOutputBox(boxWidth: number, boxHeight: number): string[] {

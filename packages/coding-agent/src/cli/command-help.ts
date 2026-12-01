@@ -29,9 +29,9 @@ export const benchHelp = {
 		"Benchmark models: TTFT/prefill vs decode throughput with p50/p95, across chat, prefill, generation, and prompt-cache workloads, or single-user vs parallel load (--detailed)",
 } satisfies CommandMetadata;
 
-/** Root help description for managing omp's Chrome extension and relay. */
+/** Root help description for managing Mars's Chrome extension and relay. */
 export const browserRelayHelp = {
-	description: "Install or sync the omp Chrome extension; its native host serves the browser relay",
+	description: "Install or sync the Mars Chrome extension; its native host serves the browser relay",
 } satisfies CommandMetadata;
 
 export const cleanseHelp = {
@@ -62,6 +62,10 @@ export const compressHelp = {
 } satisfies CommandMetadata;
 
 export const configHelp = { description: "Manage configuration settings" } satisfies CommandMetadata;
+
+export const doctorHelp = {
+	description: "Run unified environment, VCS, toolchain, and credential health diagnostics",
+} satisfies CommandMetadata;
 
 export const dryBalanceHelp = {
 	description: "Dry-run OAuth account balancing across random session ids",
@@ -137,7 +141,7 @@ export const searchHelp = { description: "Test web search providers" } satisfies
 
 export const sessionHelp = {
 	description:
-		"Hand a session to another machine (pack, unpack, moved) or check which sessions a running omp owns (lease)",
+		"Hand a session to another machine (pack, unpack, moved) or check which sessions a running mars owns (lease)",
 } satisfies CommandMetadata;
 
 export const shareHelp = {

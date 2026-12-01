@@ -2,15 +2,13 @@
  * Live Antigravity-style Swarm Session Runtime.
  *
  * Owns:
- * - Swarm identity (`swarmId`, `title`) and shared {@link SwarmBoard}.
+ * - Swarm identity (`swarmId`, `title`) and shared {@link SwarmBoard} + persisted `meta.json`.
  * - Persistent multi-turn worker sessions (each backed by a real Mars
  *   `AgentSession` with full coding tools + swarm messaging tools, and optional
- *   isolated worktree checkout via `ensureIsolation` / `cleanupIsolation`).
- * - Event-driven reactive wakeup loop: workers automatically wake and run a
- *   follow-up turn on the SAME persistent `AgentSession` whenever a board post
- *   mentions `@<name>`, `@<groupPrefix>`, or `@all`.
- * - Live snapshot projection matching `SwarmBoardSnapshot` for `/swarm board`
- *   and `Alt+S`.
+ *   isolated worktree checkout with diff/land lifecycle).
+ * - Shared {@link SwarmTaskTracker} for structured task DAG & file-ownership guards.
+ * - Event-driven reactive wakeup loop + turn stall watchdog & `revive` recovery.
+ * - Live snapshot projection matching `SwarmBoardSnapshot` and `SwarmStatusSummary`.
  */
 
 import type { AgentTool } from "@marsai-org/agent-core";
@@ -19,22 +17,60 @@ import type {
 	SwarmBoardMemberSnapshot,
 	SwarmBoardMessageSnapshot,
 	SwarmBoardSnapshot,
+	SwarmBoardTaskSnapshot,
 	SwarmMemberState,
 } from "@marsai-org/tui/apps/swarm-board";
 import { logger, prompt } from "@marsai-org/utils";
-import type { AuthStorage } from "../session/auth-storage";
 import type { ModelRegistry } from "../config/model-registry";
 import { resolveCliModel } from "../config/model-resolver";
 import type { Settings } from "../config/settings";
+import swarmTurnPromptTemplate from "../prompts/system/swarm-turn.md" with { type: "text" };
 import swarmWorkerPromptTemplate from "../prompts/system/swarm-worker.md" with { type: "text" };
 import { createAgentSession } from "../sdk";
 import type { AgentSession, AgentSessionEvent } from "../session/agent-session";
+import type { AuthStorage } from "../session/auth-storage";
 import { SessionManager } from "../session/session-manager";
-import { cleanupIsolation, ensureIsolation, type IsolationHandle } from "../task/worktree";
-import { messageMentionsMember, SwarmBoard, type SwarmBoardMessage } from "./board";
+import type { IsolationHandle, WorktreeBaseline } from "../task/worktree";
+import {
+	messageMentionsMember,
+	saveSwarmLiveMeta,
+	SwarmBoard,
+	type SwarmBoardMessage,
+	type SwarmLiveMeta,
+} from "./board";
+import { buildSwarmMarkdownSummary, type SwarmSummaryWorktreeStat } from "./summary";
+import {
+	normalizeSwarmFilePath,
+	type SwarmTaskCreateInput,
+	type SwarmTaskRecord,
+	SwarmTaskTracker,
+	type SwarmTaskUpdateInput,
+	type SwarmTaskUpdateResult,
+} from "./tasks";
 import { createSwarmWorkerTools } from "./tools";
+import {
+	defaultSwarmIsolationProvider,
+	type SwarmIsolationProvider,
+	type SwarmWorktreeDiff,
+	type SwarmWorktreeLandResult,
+} from "./worktree-bridge";
 
-export type { SwarmBoardMemberSnapshot, SwarmBoardMessageSnapshot, SwarmBoardSnapshot, SwarmMemberState };
+export type {
+	SwarmBoardMemberSnapshot,
+	SwarmBoardMessageSnapshot,
+	SwarmBoardSnapshot,
+	SwarmBoardTaskSnapshot,
+	SwarmMemberState,
+};
+
+export interface SwarmStatusSummary {
+	readonly title: string;
+	readonly activeWorkers: number;
+	readonly totalWorkers: number;
+	readonly stalledWorkers: number;
+	readonly doneTasks: number;
+	readonly totalTasks: number;
+}
 
 export interface SwarmWorkerHandle {
 	prompt(text: string): Promise<void>;
@@ -69,13 +105,14 @@ export interface SwarmSessionRuntimeOptions {
 	readonly coordinatorModel?: Model;
 	readonly boardBaseDir?: string;
 	readonly persistBoard?: boolean;
+	/** Inactivity threshold (ms) before a working worker is flagged `stalled`. Set `0` to disable. Default: 90_000. */
+	readonly stallTimeoutMs?: number;
+	/** Injectable clock (ms) for deterministic stall watchdog & persistence tests. */
+	readonly now?: () => number;
 	/** Injectable worker session factory for deterministic unit tests (defaults to real `createAgentSession`). */
 	readonly workerFactory?: SwarmWorkerFactory;
-	/** Injectable isolation creator/cleanup for unit tests. */
-	readonly isolationProvider?: {
-		ensure(baseCwd: string, id: string): Promise<IsolationHandle>;
-		cleanup(handle: IsolationHandle): Promise<void>;
-	};
+	/** Injectable isolation creator/diff/land/cleanup for unit tests. */
+	readonly isolationProvider?: SwarmIsolationProvider;
 }
 
 export interface SwarmAddWorkerOptions {
@@ -85,6 +122,7 @@ export interface SwarmAddWorkerOptions {
 	readonly workspace?: "inherit" | "worktree";
 	readonly n?: number;
 	readonly tasks?: readonly string[];
+	readonly files?: readonly string[];
 	readonly addedBy?: string;
 }
 
@@ -94,6 +132,16 @@ export interface SwarmAddWorkerResult {
 	readonly warnings: readonly string[];
 }
 
+export interface SwarmKillWorkerOptions {
+	readonly force?: boolean;
+}
+
+export interface SwarmModelEntry {
+	readonly provider: string;
+	readonly id: string;
+	readonly label: string;
+}
+
 interface WorkerRecord {
 	readonly name: string;
 	readonly role: "coordinator" | "worker";
@@ -101,14 +149,18 @@ interface WorkerRecord {
 	modelLabel: string;
 	readonly workspace: "inherit" | "worktree";
 	readonly cwd: string;
+	readonly ownedFiles: string[];
 	currentActivity?: string;
 	lastPostSeq?: number;
 	lastSeenSeq: number;
+	lastActivityAt: number;
 	tokens: number;
 	readonly outputTail: string[];
 	handle?: SwarmWorkerHandle;
 	unsubscribeSession?: () => void;
 	isolationHandle?: IsolationHandle;
+	isolationBaseline?: WorktreeBaseline;
+	unlandedChanges: boolean;
 	turnPromise?: Promise<void>;
 	pendingWake: boolean;
 	autoWakeCount?: number;
@@ -119,6 +171,7 @@ const WORKER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const OUTPUT_TAIL_CAP = 80;
 const OUTPUT_LINE_MAX_CHARS = 240;
 const MAX_SHARD_COUNT = 16;
+const DEFAULT_STALL_TIMEOUT_MS = 90_000;
 
 export const SWARM_COORDINATOR_READ_ONLY_TOOLS = ["read", "grep", "glob"] as const;
 export const SWARM_OPEN_BOARD_HINT = "Run /swarm board (or press Alt+S) to open the live board.";
@@ -152,6 +205,7 @@ function extractActivityFromEvent(event: AgentSessionEvent): {
 	activity?: string;
 	outputLine?: string;
 	tokens?: number;
+	mutatedFile?: boolean;
 } {
 	if (event.type === "tool_execution_start") {
 		const argsPreview =
@@ -167,7 +221,13 @@ function extractActivityFromEvent(event: AgentSessionEvent): {
 	}
 	if (event.type === "tool_execution_end") {
 		const mark = event.isError ? "✘" : "✓";
-		return { outputLine: `${mark} ${event.toolName}` };
+		const mutatedFile =
+			!event.isError &&
+			(event.toolName === "write" ||
+				event.toolName === "edit" ||
+				event.toolName === "apply_patch" ||
+				event.toolName === "bash");
+		return { outputLine: `${mark} ${event.toolName}`, mutatedFile };
 	}
 	if (event.type === "message_end" && event.message.role === "assistant") {
 		const usage = event.message.usage;
@@ -189,39 +249,50 @@ function extractActivityFromEvent(event: AgentSessionEvent): {
 export class SwarmSessionRuntime {
 	readonly swarmId: string;
 	readonly board: SwarmBoard;
+	readonly tasks: SwarmTaskTracker;
 	readonly cwd: string;
 	readonly #settings: Settings;
 	readonly #authStorage: AuthStorage;
 	readonly #modelRegistry: ModelRegistry;
 	readonly #coordinatorModel?: Model;
+	readonly #boardBaseDir?: string;
+	readonly #persistBoard: boolean;
+	readonly #stallTimeoutMs: number;
+	readonly #now: () => number;
+	readonly #createdAt: number;
 	readonly #workerFactory: SwarmWorkerFactory;
-	readonly #isolationProvider: {
-		ensure(baseCwd: string, id: string): Promise<IsolationHandle>;
-		cleanup(handle: IsolationHandle): Promise<void>;
-	};
+	readonly #isolationProvider: SwarmIsolationProvider;
 	readonly #members = new Map<string, WorkerRecord>();
+	readonly #changeListeners = new Set<() => void>();
 	readonly #unsubscribeBoard: () => void;
+	#stallTimer: NodeJS.Timeout | undefined;
+	#metaWriteChain: Promise<void> = Promise.resolve();
 	#title: string;
 	#disposed = false;
 
 	constructor(options: SwarmSessionRuntimeOptions) {
-		this.swarmId = options.swarmId ?? `swarm-${Date.now().toString(36)}`;
+		this.#now = options.now ?? (() => Date.now());
+		this.#createdAt = this.#now();
+		this.swarmId = options.swarmId ?? `swarm-${this.#createdAt.toString(36)}`;
 		this.#title = options.title?.trim() || "Live Swarm";
 		this.cwd = options.cwd;
 		this.#settings = options.settings;
 		this.#authStorage = options.authStorage;
 		this.#modelRegistry = options.modelRegistry;
 		this.#coordinatorModel = options.coordinatorModel;
+		this.#boardBaseDir = options.boardBaseDir;
+		this.#persistBoard = options.persistBoard ?? true;
+		this.#stallTimeoutMs = options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+
 		this.board = new SwarmBoard({
 			swarmId: this.swarmId,
 			baseDir: options.boardBaseDir,
-			persist: options.persistBoard ?? true,
+			persist: this.#persistBoard,
+			now: () => new Date(this.#now()),
 		});
+		this.tasks = new SwarmTaskTracker(this.#now);
 		this.#workerFactory = options.workerFactory ?? (params => this.#createRealWorkerSession(params));
-		this.#isolationProvider = options.isolationProvider ?? {
-			ensure: ensureIsolation,
-			cleanup: cleanupIsolation,
-		};
+		this.#isolationProvider = options.isolationProvider ?? defaultSwarmIsolationProvider;
 
 		this.#members.set("coordinator", {
 			name: "coordinator",
@@ -230,16 +301,29 @@ export class SwarmSessionRuntime {
 			modelLabel: formatModelLabel(options.coordinatorModel),
 			workspace: "inherit",
 			cwd: options.cwd,
+			ownedFiles: [],
 			currentActivity: "Coordinating swarm",
 			lastSeenSeq: 0,
+			lastActivityAt: this.#createdAt,
 			tokens: 0,
 			outputTail: [],
+			unlandedChanges: false,
 			pendingWake: false,
 		});
 
 		this.#unsubscribeBoard = this.board.onPost(message => {
 			this.#onBoardPost(message);
 		});
+
+		if (this.#stallTimeoutMs > 0) {
+			const intervalMs = Math.max(1_000, Math.min(15_000, Math.floor(this.#stallTimeoutMs / 3)));
+			this.#stallTimer = setInterval(() => {
+				this.checkStalls();
+			}, intervalMs);
+			this.#stallTimer.unref?.();
+		}
+
+		this.#scheduleMetaPersist();
 	}
 
 	get title(): string {
@@ -250,12 +334,21 @@ export class SwarmSessionRuntime {
 		return this.#disposed;
 	}
 
+	/** Subscribe to runtime state changes (roster, tasks, board posts) for live UI invalidation. */
+	subscribe(listener: () => void): () => void {
+		this.#changeListeners.add(listener);
+		return () => {
+			this.#changeListeners.delete(listener);
+		};
+	}
+
 	setTitle(title: string): string {
 		const trimmed = title.trim();
 		if (!trimmed) {
 			throw new Error("Swarm title must be a non-empty string.");
 		}
 		this.#title = trimmed;
+		this.#notifyChange();
 		return this.#title;
 	}
 
@@ -263,9 +356,44 @@ export class SwarmSessionRuntime {
 		const coord = this.#members.get("coordinator");
 		if (!coord) return;
 		coord.state = state;
+		coord.lastActivityAt = this.#now();
 		if (activity !== undefined) {
 			coord.currentActivity = activity;
 		}
+		this.#notifyChange();
+	}
+
+	/** List configured models available for spawning or switching workers. */
+	listModels(): SwarmModelEntry[] {
+		return this.#modelRegistry.getAll().map(model => ({
+			provider: model.provider,
+			id: model.id,
+			label: `${model.provider}/${model.id}`,
+		}));
+	}
+
+	/** Create a tracked task in the shared swarm checklist. */
+	createTask(input: SwarmTaskCreateInput): SwarmTaskRecord {
+		const task = this.tasks.create(input);
+		this.#notifyChange();
+		return task;
+	}
+
+	/** Update a tracked task and post concise board updates on review/done/failed or unblocked dependencies. */
+	updateTask(input: SwarmTaskUpdateInput, actorName = "coordinator"): SwarmTaskUpdateResult {
+		const result = this.tasks.update(input);
+		const { task, unblocked } = result;
+		if (task.status === "review" || task.status === "done" || task.status === "failed") {
+			const detail = task.summary ? ` — ${task.summary}` : "";
+			const unblockMentions = unblocked
+				.map(next => (next.owner ? `@${next.owner} (${next.id}: ${next.title})` : `${next.id}: ${next.title}`))
+				.join(", ");
+			const unblockSuffix = unblockMentions ? ` · unblocked: ${unblockMentions}` : "";
+			const tag = task.status === "done" ? "[done]" : `[${task.status}]`;
+			this.board.post(actorName, `Task ${task.id} ${tag} ${task.title}${detail}${unblockSuffix}`);
+		}
+		this.#notifyChange();
+		return result;
 	}
 
 	/** Spawn one worker (or a numbered group via `n` or `tasks`), post briefs, and kick off turns asynchronously. */
@@ -280,6 +408,7 @@ export class SwarmSessionRuntime {
 		}
 		const workspace: "inherit" | "worktree" = options.workspace === "worktree" ? "worktree" : "inherit";
 		const addedBy = options.addedBy?.trim() || "coordinator";
+		const normalizedFiles = (options.files ?? []).map(normalizeSwarmFilePath).filter(Boolean);
 
 		const targets: Array<{ name: string; fullBrief: string }> = [];
 		if (options.tasks && options.tasks.length > 0) {
@@ -333,14 +462,41 @@ export class SwarmSessionRuntime {
 		const pendingPosts: Array<{ name: string; fullBrief: string }> = [];
 		const batchStartSeq = this.board.head;
 
+		if (workspace === "inherit" && normalizedFiles.length > 0) {
+			const activeInheritFiles = new Map<string, readonly string[]>();
+			for (const member of this.#members.values()) {
+				if (member.role === "worker" && member.state !== "killed" && member.workspace === "inherit") {
+					activeInheritFiles.set(member.name, member.ownedFiles);
+				}
+			}
+			for (const target of targets) {
+				const overlaps = this.tasks.findFileOverlaps(target.name, normalizedFiles, activeInheritFiles);
+				for (const overlap of overlaps) {
+					warnings.push(
+						`File ownership overlap on "${overlap.file}" between "${target.name}" and "${overlap.existingWorker}" (shared workspace). Consider workspace:"worktree".`,
+					);
+				}
+				activeInheritFiles.set(target.name, normalizedFiles);
+			}
+		}
+
 		try {
 			for (const target of targets) {
 				let workerCwd = this.cwd;
 				let isolationHandle: IsolationHandle | undefined;
+				let isolationBaseline: WorktreeBaseline | undefined;
 				if (workspace === "worktree") {
 					try {
 						isolationHandle = await this.#isolationProvider.ensure(this.cwd, `${this.swarmId}-${target.name}`);
 						workerCwd = isolationHandle.mergedDir;
+						if (this.#isolationProvider.captureBaseline) {
+							try {
+								isolationBaseline = await this.#isolationProvider.captureBaseline(workerCwd, this.cwd);
+							} catch (baselineErr) {
+								const detail = baselineErr instanceof Error ? baselineErr.message : String(baselineErr);
+								warnings.push(`Worker "${target.name}" worktree baseline capture failed (${detail}).`);
+							}
+						}
 					} catch (err) {
 						const detail = err instanceof Error ? err.message : String(err);
 						warnings.push(
@@ -372,12 +528,16 @@ export class SwarmSessionRuntime {
 					modelLabel: handle.getModelLabel?.() ?? modelLabel,
 					workspace: isolationHandle ? "worktree" : "inherit",
 					cwd: workerCwd,
+					ownedFiles: [...normalizedFiles],
 					currentActivity: "Starting assignment…",
 					lastSeenSeq: batchStartSeq,
+					lastActivityAt: this.#now(),
 					tokens: 0,
 					outputTail: [],
 					handle,
 					isolationHandle,
+					isolationBaseline,
+					unlandedChanges: false,
 					pendingWake: false,
 				};
 
@@ -398,12 +558,138 @@ export class SwarmSessionRuntime {
 			}
 		} catch (err) {
 			for (const name of added) {
-				await this.killWorker(name).catch(() => {});
+				await this.killWorker(name, { force: true }).catch(() => {});
 			}
 			throw err;
 		}
 
+		this.#notifyChange();
 		return { added, seqs, warnings };
+	}
+
+	/** Inspect uncommitted/committed delta in an isolated worktree worker before landing. */
+	async diffWorker(name: string): Promise<SwarmWorktreeDiff> {
+		const normalized = name.trim().toLowerCase();
+		const record = this.#members.get(normalized);
+		if (!record || record.role !== "worker") {
+			throw new Error(`Unknown worker "${name}".`);
+		}
+		if (record.state === "killed") {
+			throw new Error(`Worker "${normalized}" is killed.`);
+		}
+		if (record.workspace !== "worktree" || !record.isolationHandle || !record.isolationBaseline) {
+			throw new Error(`Worker "${normalized}" does not have an isolated worktree with a captured baseline.`);
+		}
+		if (!this.#isolationProvider.diff) {
+			throw new Error("Worktree diff is unavailable for the configured isolation provider.");
+		}
+		const diff = await this.#isolationProvider.diff(record.cwd, record.isolationBaseline);
+		record.unlandedChanges = diff.hasChanges;
+		this.#notifyChange();
+		return diff;
+	}
+
+	/** Commit and cherry-pick an isolated worktree worker's changes back into the parent repository. */
+	async landWorker(name: string): Promise<SwarmWorktreeLandResult> {
+		const normalized = name.trim().toLowerCase();
+		const record = this.#members.get(normalized);
+		if (!record || record.role !== "worker") {
+			throw new Error(`Unknown worker "${name}".`);
+		}
+		if (record.state === "killed") {
+			throw new Error(`Worker "${normalized}" is killed.`);
+		}
+		if (record.state === "working") {
+			throw new Error(`Worker "${normalized}" is currently working; wait until it finishes before landing.`);
+		}
+		if (record.workspace !== "worktree" || !record.isolationHandle || !record.isolationBaseline) {
+			throw new Error(`Worker "${normalized}" is not running in an isolated worktree.`);
+		}
+		if (!this.#isolationProvider.land) {
+			throw new Error("Worktree landing is unavailable for the configured isolation provider.");
+		}
+
+		const result = await this.#isolationProvider.land({
+			isolationDir: record.cwd,
+			baseline: record.isolationBaseline,
+			taskId: `${this.swarmId}-${normalized}`,
+			description: `swarm(${this.swarmId}): land ${normalized}`,
+		});
+
+		if (result.landed) {
+			record.unlandedChanges = false;
+			if (this.#isolationProvider.captureBaseline) {
+				try {
+					record.isolationBaseline = await this.#isolationProvider.captureBaseline(record.cwd, this.cwd);
+				} catch {
+					// Keep previous baseline if re-capture fails.
+				}
+			}
+			this.#pushOutputLine(record, result.summary);
+			if (result.hasChanges) {
+				this.board.post("coordinator", `Landed worktree from @${normalized}: ${result.summary}`);
+			}
+		} else {
+			record.unlandedChanges = true;
+			this.#pushOutputLine(record, result.summary);
+		}
+		this.#notifyChange();
+		return result;
+	}
+
+	/** Revive a `stopped` or `stalled` worker (resets wakeup counter and optionally delivers a nudge). */
+	reviveWorker(name: string, nudge?: string): { name: string; state: SwarmMemberState } {
+		const normalized = name.trim().toLowerCase();
+		const record = this.#members.get(normalized);
+		if (!record || record.role !== "worker") {
+			throw new Error(`Unknown worker "${name}".`);
+		}
+		if (record.state === "killed") {
+			throw new Error(`Worker "${normalized}" is permanently killed and cannot be revived.`);
+		}
+		record.autoWakeCount = 0;
+		record.lastActivityAt = this.#now();
+		if (record.state === "stopped" || record.state === "stalled") {
+			record.state = "waiting";
+			record.currentActivity = "Revived — waiting on board";
+			this.#pushOutputLine(record, "Worker revived");
+		}
+		if (nudge?.trim()) {
+			this.board.post("coordinator", `@${normalized} ${nudge.trim()}`);
+		} else if (record.state === "waiting") {
+			const unread = this.board
+				.read({ since: record.lastSeenSeq, limit: Math.max(50, this.board.head + 1) })
+				.messages.some(msg => messageMentionsMember(msg, record.name));
+			if (unread) {
+				this.#scheduleWorkerTurn(record);
+			}
+		}
+		this.#notifyChange();
+		return { name: normalized, state: record.state };
+	}
+
+	/** Check all working workers for inactivity beyond `stallTimeoutMs` and flag stalled ones. */
+	checkStalls(): string[] {
+		if (this.#disposed || this.#stallTimeoutMs <= 0) return [];
+		const now = this.#now();
+		const newlyStalled: string[] = [];
+		for (const record of this.#members.values()) {
+			if (record.role !== "worker" || record.state !== "working") continue;
+			if (now - record.lastActivityAt < this.#stallTimeoutMs) continue;
+			record.state = "stalled";
+			const elapsedSec = Math.round((now - record.lastActivityAt) / 1_000);
+			record.currentActivity = `Stalled (${elapsedSec}s without activity)`;
+			this.#pushOutputLine(record, `Stalled: no activity for ${elapsedSec}s`);
+			newlyStalled.push(record.name);
+			this.board.post(
+				record.name,
+				`@coordinator Worker "${record.name}" appears stalled (${elapsedSec}s without activity). Use swarm{action:"revive", name:"${record.name}"} or kill it.`,
+			);
+		}
+		if (newlyStalled.length > 0) {
+			this.#notifyChange();
+		}
+		return newlyStalled;
 	}
 
 	/** Switch a waiting worker's model in-place, preserving its conversation history. */
@@ -430,11 +716,12 @@ export class SwarmSessionRuntime {
 		}
 		record.modelLabel = formatModelLabel(resolved);
 		this.#pushOutputLine(record, `Switched model to ${record.modelLabel}`);
+		this.#notifyChange();
 		return { name: normalized, model: record.modelLabel };
 	}
 
 	/** Permanently kill a worker, aborting any active turn and cleaning up its session + worktree. */
-	async killWorker(name: string): Promise<boolean> {
+	async killWorker(name: string, options?: SwarmKillWorkerOptions): Promise<boolean> {
 		const normalized = name.trim().toLowerCase();
 		const record = this.#members.get(normalized);
 		if (!record || record.role !== "worker") {
@@ -443,8 +730,33 @@ export class SwarmSessionRuntime {
 		if (record.state === "killed") {
 			return true;
 		}
+
+		// Guard against accidentally discarding unlanded worktree edits unless `force: true`.
+		if (!options?.force && record.workspace === "worktree" && record.isolationHandle && record.isolationBaseline) {
+			let hasUnlanded = record.unlandedChanges;
+			let filesSummary = "";
+			if (this.#isolationProvider.diff) {
+				try {
+					const diff = await this.#isolationProvider.diff(record.cwd, record.isolationBaseline);
+					hasUnlanded = diff.hasChanges;
+					record.unlandedChanges = diff.hasChanges;
+					if (diff.files.length > 0) {
+						filesSummary = ` (${diff.files.slice(0, 5).join(", ")}${diff.files.length > 5 ? ", …" : ""})`;
+					}
+				} catch {
+					// If diff fails, rely on tracked unlandedChanges flag.
+				}
+			}
+			if (hasUnlanded) {
+				throw new Error(
+					`Worker "${normalized}" has unlanded worktree changes${filesSummary}. Run swarm{action:"land", name:"${normalized}"} first, or pass force:true to discard them.`,
+				);
+			}
+		}
+
 		record.state = "killed";
 		record.pendingWake = false;
+		record.unlandedChanges = false;
 		record.currentActivity = "Killed";
 		this.#pushOutputLine(record, "Worker killed");
 
@@ -475,6 +787,7 @@ export class SwarmSessionRuntime {
 		if (record.isolationHandle) {
 			const iso = record.isolationHandle;
 			record.isolationHandle = undefined;
+			record.isolationBaseline = undefined;
 			try {
 				await this.#isolationProvider.cleanup(iso);
 			} catch (err) {
@@ -485,13 +798,77 @@ export class SwarmSessionRuntime {
 			}
 		}
 
+		this.#notifyChange();
 		return true;
 	}
 
 	/** Stop all active workers without destroying the board log (used by Ctrl+X on the board). */
 	async stopAllWorkers(): Promise<void> {
 		const workers = [...this.#members.values()].filter(m => m.role === "worker" && m.state !== "killed");
-		await Promise.allSettled(workers.map(worker => this.killWorker(worker.name)));
+		await Promise.allSettled(workers.map(worker => this.killWorker(worker.name, { force: true })));
+	}
+
+	/** Compact live swarm summary for the Mars status line segment. */
+	statusSummary(): SwarmStatusSummary {
+		const workers = [...this.#members.values()].filter(m => m.role === "worker" && m.state !== "killed");
+		const activeWorkers = workers.filter(m => m.state === "working").length;
+		const stalledWorkers = workers.filter(m => m.state === "stalled").length;
+		const counts = this.tasks.counts();
+		return {
+			title: this.#title,
+			activeWorkers,
+			totalWorkers: workers.length,
+			stalledWorkers,
+			doneTasks: counts.done,
+			totalTasks: counts.total,
+		};
+	}
+
+	/** Build a structured Markdown summary including live worktree diff stats and alerts. */
+	async buildMarkdownSummary(): Promise<{
+		markdown: string;
+		summary: SwarmStatusSummary;
+		worktreeStats: SwarmSummaryWorktreeStat[];
+		alerts: readonly string[];
+	}> {
+		const worktreeStats: SwarmSummaryWorktreeStat[] = [];
+		for (const member of this.#members.values()) {
+			if (member.role !== "worker" || member.state === "killed" || member.workspace !== "worktree") continue;
+			if (!member.isolationHandle || !member.isolationBaseline || !this.#isolationProvider.diff) continue;
+			try {
+				const diff = await this.#isolationProvider.diff(member.cwd, member.isolationBaseline);
+				member.unlandedChanges = diff.hasChanges;
+				worktreeStats.push({
+					name: member.name,
+					hasChanges: diff.hasChanges,
+					files: diff.files,
+					insertions: diff.insertions,
+					deletions: diff.deletions,
+				});
+			} catch (err) {
+				worktreeStats.push({
+					name: member.name,
+					hasChanges: member.unlandedChanges,
+					files: [],
+					insertions: 0,
+					deletions: 0,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+
+		const snap = this.snapshot();
+		const built = buildSwarmMarkdownSummary(snap, {
+			worktreeStats,
+			taskCounts: this.tasks.counts(),
+			readyTaskIds: this.tasks.readyTaskIds(),
+		});
+		return {
+			markdown: built.markdown,
+			summary: this.statusSummary(),
+			worktreeStats,
+			alerts: built.alerts,
+		};
 	}
 
 	/** Return a read-only snapshot matching `@marsai-org/tui/apps/swarm-board`'s `SwarmBoardSnapshot`. */
@@ -502,6 +879,7 @@ export class SwarmSessionRuntime {
 			state: member.state,
 			model: member.modelLabel,
 			workspace: member.workspace,
+			...(member.unlandedChanges ? { unlandedChanges: true } : {}),
 			...(member.currentActivity !== undefined ? { currentActivity: member.currentActivity } : {}),
 			...(member.lastPostSeq !== undefined ? { lastPostSeq: member.lastPostSeq } : {}),
 			outputTail: [...member.outputTail],
@@ -514,11 +892,19 @@ export class SwarmSessionRuntime {
 			time: msg.time,
 			mentions: [...msg.mentions],
 		}));
+		const taskList: SwarmBoardTaskSnapshot[] = this.tasks.list().map(task => ({
+			id: task.id,
+			title: task.title,
+			...(task.owner ? { owner: task.owner } : {}),
+			status: task.status,
+			...(task.dependsOn.length > 0 ? { dependsOn: [...task.dependsOn] } : {}),
+		}));
 		return {
 			swarmId: this.swarmId,
 			title: this.#title,
 			members,
 			messages,
+			...(taskList.length > 0 ? { tasks: taskList } : {}),
 		};
 	}
 
@@ -527,13 +913,17 @@ export class SwarmSessionRuntime {
 		const snap = this.snapshot();
 		const workers = snap.members.filter(m => m.role === "worker");
 		const working = workers.filter(m => m.state === "working").length;
+		const stalled = workers.filter(m => m.state === "stalled").length;
 		const waiting = workers.filter(m => m.state === "waiting").length;
+		const taskCounts = this.tasks.counts();
+		const taskBit = taskCounts.total > 0 ? ` · ${taskCounts.done}/${taskCounts.total} tasks` : "";
+		const stalledBit = stalled > 0 ? `, ${stalled} stalled` : "";
 		const lines: string[] = [
-			`Swarm "${snap.title}" (${snap.swarmId}) — ${workers.length} worker(s) (${working} working, ${waiting} waiting) · board #${this.board.head}`,
+			`Swarm "${snap.title}" (${snap.swarmId}) — ${workers.length} worker(s) (${working} working${stalledBit}, ${waiting} waiting)${taskBit} · board #${this.board.head}`,
 		];
 		for (const member of snap.members) {
 			const lastPost = member.lastPostSeq !== undefined ? ` last=#${member.lastPostSeq}` : "";
-			const ws = member.workspace === "worktree" ? " [worktree]" : "";
+			const ws = member.workspace === "worktree" ? (member.unlandedChanges ? " [worktree*]" : " [worktree]") : "";
 			const activity = member.currentActivity ? ` — ${member.currentActivity}` : "";
 			lines.push(`  [${member.state}] ${member.name} (${member.model})${ws}${lastPost}${activity}`);
 		}
@@ -541,17 +931,77 @@ export class SwarmSessionRuntime {
 		return lines.join("\n");
 	}
 
-	/** Abort & dispose all workers, waiters, and active registry binding. */
+	/** Wait for board JSONL and meta.json writes to flush to disk. */
+	async flush(): Promise<void> {
+		await Promise.all([this.board.flush(), this.#metaWriteChain]);
+	}
+
+	/** Abort & dispose all workers, waiters, timers, and active registry binding. */
 	async dispose(): Promise<void> {
 		if (this.#disposed) return;
 		this.#disposed = true;
+		if (this.#stallTimer !== undefined) {
+			clearInterval(this.#stallTimer);
+			this.#stallTimer = undefined;
+		}
 		this.#unsubscribeBoard();
 		this.board.dispose();
 		await this.stopAllWorkers();
-		await this.board.flush();
+		this.#scheduleMetaPersist();
+		await this.flush();
+		this.#changeListeners.clear();
 		if (activeSwarmSession === this) {
 			activeSwarmSession = undefined;
 		}
+	}
+
+	#notifyChange(): void {
+		this.#scheduleMetaPersist();
+		for (const listener of Array.from(this.#changeListeners)) {
+			try {
+				listener();
+			} catch {
+				// Listener errors must never disrupt swarm orchestration.
+			}
+		}
+	}
+
+	#scheduleMetaPersist(): void {
+		if (!this.#persistBoard) return;
+		const meta: SwarmLiveMeta = {
+			version: 1,
+			swarmId: this.swarmId,
+			title: this.#title,
+			cwd: this.cwd,
+			status: this.#disposed ? "disposed" : "active",
+			createdAt: this.#createdAt,
+			updatedAt: this.#now(),
+			boardHead: this.board.head,
+			members: [...this.#members.values()].map(member => ({
+				name: member.name,
+				role: member.role,
+				state: member.state,
+				model: member.modelLabel,
+				workspace: member.workspace,
+				...(member.tokens > 0 ? { tokens: member.tokens } : {}),
+				...(member.lastPostSeq !== undefined ? { lastPostSeq: member.lastPostSeq } : {}),
+				...(member.unlandedChanges ? { unlandedChanges: true } : {}),
+			})),
+			tasks: this.tasks.list().map(task => ({
+				id: task.id,
+				title: task.title,
+				...(task.owner ? { owner: task.owner } : {}),
+				status: task.status,
+				dependsOn: [...task.dependsOn],
+				files: [...task.files],
+				...(task.summary ? { summary: task.summary } : {}),
+			})),
+		};
+		this.#metaWriteChain = this.#metaWriteChain
+			.then(() => saveSwarmLiveMeta(meta, this.#boardBaseDir))
+			.catch(() => {
+				// Persistence errors must never crash an active swarm.
+			});
 	}
 
 	#resolveRequestedModel(pattern?: string): Model | undefined {
@@ -575,6 +1025,10 @@ export class SwarmSessionRuntime {
 
 	#onWorkerSessionEvent(record: WorkerRecord, event: AgentSessionEvent): void {
 		if (record.state === "killed") return;
+		record.lastActivityAt = this.#now();
+		if (record.state === "stalled") {
+			record.state = "working";
+		}
 		const update = extractActivityFromEvent(event);
 		if (update.activity !== undefined) {
 			record.currentActivity = update.activity;
@@ -585,6 +1039,10 @@ export class SwarmSessionRuntime {
 		if (update.tokens !== undefined && update.tokens > 0) {
 			record.tokens += update.tokens;
 		}
+		if (update.mutatedFile && record.workspace === "worktree") {
+			record.unlandedChanges = true;
+		}
+		this.#notifyChange();
 	}
 
 	/** Advance a worker's seen sequence after an in-turn `read_board` / `swarm_wait` call. */
@@ -599,6 +1057,7 @@ export class SwarmSessionRuntime {
 		const sender = this.#members.get(message.agent.toLowerCase());
 		if (sender) {
 			sender.lastPostSeq = message.seq;
+			sender.lastActivityAt = this.#now();
 		}
 		if (this.#disposed) return;
 
@@ -607,13 +1066,14 @@ export class SwarmSessionRuntime {
 			if (member.state === "killed" || member.state === "stopped") continue;
 			if (!messageMentionsMember(message, member.name)) continue;
 
-			if (member.state === "working") {
+			if (member.state === "working" || member.state === "stalled") {
 				// Worker is mid-turn; mark pendingWake so it drains new posts immediately upon settling.
 				member.pendingWake = true;
 				continue;
 			}
 			this.#scheduleWorkerTurn(member);
 		}
+		this.#notifyChange();
 	}
 
 	#scheduleWorkerTurn(record: WorkerRecord): void {
@@ -631,17 +1091,23 @@ export class SwarmSessionRuntime {
 				record.name,
 				"@coordinator Worker stopped automatically after 50 consecutive wakeups to prevent a mention loop.",
 			);
+			this.#notifyChange();
 			return;
 		}
 		record.autoWakeCount = wakeCount;
 
 		const nextSeenSeq = unread[unread.length - 1]?.seq ?? record.lastSeenSeq;
 		record.lastSeenSeq = nextSeenSeq;
+		record.lastActivityAt = this.#now();
 		record.state = "working";
 		record.pendingWake = false;
 		record.currentActivity = `Processing board #${unread[0]?.seq ?? nextSeenSeq}…`;
 
-		const turnPrompt = `New swarm message board updates (read up to #${nextSeenSeq}):\n\n${formatBoardMessagesForPrompt(unread)}\n\nAct on what is directed to @${record.name} (or @all), post your result via \`post_message\`, and end your turn when done.`;
+		const turnPrompt = prompt.render(swarmTurnPromptTemplate, {
+			nextSeenSeq,
+			messagesBlock: formatBoardMessagesForPrompt(unread),
+			workerName: record.name,
+		});
 
 		const handle = record.handle;
 		const run = (async () => {
@@ -656,7 +1122,9 @@ export class SwarmSessionRuntime {
 			} finally {
 				if (record.state !== "killed") {
 					record.state = "waiting";
+					record.lastActivityAt = this.#now();
 					record.currentActivity = "Waiting on board";
+					this.#notifyChange();
 					// If new messages mentioning this worker landed mid-turn, wake immediately.
 					if (record.pendingWake && !this.#disposed) {
 						record.pendingWake = false;
@@ -672,6 +1140,7 @@ export class SwarmSessionRuntime {
 		})();
 
 		record.turnPromise = run;
+		this.#notifyChange();
 		void run;
 	}
 

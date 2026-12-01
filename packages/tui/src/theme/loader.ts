@@ -18,6 +18,8 @@ import { Theme } from "./theme-class";
 const BUILTIN_THEMES: Record<string, ThemeJson> = {
 	dark: darkThemeJson as ThemeJson,
 	light: lightThemeJson as ThemeJson,
+	"mars-obsidian": { ...(darkThemeJson as ThemeJson), name: "mars-obsidian" },
+	"mars-alabaster": { ...(lightThemeJson as ThemeJson), name: "mars-alabaster" },
 	...(defaultThemes as Record<string, ThemeJson>),
 };
 

@@ -74,6 +74,16 @@ export type EffectiveStatusLineSettings = Required<
 
 export type RGB = readonly [number, number, number];
 
+/** Live swarm session summary surfaced by the `subagents` status-line segment. */
+export interface SwarmStatusSummary {
+	readonly title: string;
+	readonly activeWorkers: number;
+	readonly totalWorkers: number;
+	readonly stalledWorkers: number;
+	readonly doneTasks: number;
+	readonly totalTasks: number;
+}
+
 export interface SegmentContext {
 	session: StatusLineSession;
 	/** Deterministic wall clock for previews/tests; production omits it. */
@@ -155,6 +165,8 @@ export interface SegmentContext {
 	/** Blink phase for the running-speculation pulse; toggled by the component's timer. */
 	speculationBlinkOn: boolean;
 	subagentCount: number;
+	/** Active live swarm summary when a swarm session is running, null/undefined otherwise. */
+	swarmStatus?: SwarmStatusSummary | null;
 	/**
 	 * Spend of every subagent under the main session (descendants included),
 	 * from the Agent Hub projection; 0 while a subagent is focused or unknown.

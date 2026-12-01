@@ -13,6 +13,7 @@ export type ComposerBox = SymbolTheme["boxRound"];
 
 /** Built-in composer shape identifiers shipped by pi-tui. */
 export const BUILTIN_EDITOR_BORDER_STYLES = [
+	"mars",
 	"box",
 	"band",
 	"claude",

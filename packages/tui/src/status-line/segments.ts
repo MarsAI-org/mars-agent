@@ -234,7 +234,7 @@ const piSegment: StatusLineSegment = {
 		if (ctx.focusedAgentId) return segView([span(ctx.focusedAgentId, "warning")], "ghost", "warning");
 		// The dock's working row owns activity natively: the brand stays still.
 		const profile = ctx.options.pi?.showProfile === false ? undefined : getActiveProfile();
-		return segView(profile ? [span(profile, "muted")] : [], "omp", "muted");
+		return segView(profile ? [span(profile, "muted")] : [], "mars", "muted");
 	},
 };
 /**
@@ -731,6 +731,19 @@ const prSegment: StatusLineSegment = {
 const subagentsSegment: StatusLineSegment = {
 	id: "subagents",
 	render(ctx) {
+		const swarm = ctx.swarmStatus;
+		if (swarm) {
+			const progress =
+				swarm.totalTasks > 0
+					? `${swarm.doneTasks}/${swarm.totalTasks}`
+					: `${swarm.activeWorkers}/${swarm.totalWorkers}`;
+			if (swarm.stalledWorkers > 0) {
+				const content = `${theme.status.warning} swarm ${progress} (${swarm.stalledWorkers} stalled)`;
+				return { content: theme.fg("warning", content), visible: true };
+			}
+			const content = withIcon(theme.icon.mars, `swarm ${progress}`);
+			return { content: theme.fg("statusLineSubagents", content), visible: true };
+		}
 		if (ctx.subagentCount === 0) {
 			return { content: "", visible: false };
 		}
@@ -738,6 +751,21 @@ const subagentsSegment: StatusLineSegment = {
 		return { content: theme.fg("statusLineSubagents", content), visible: true };
 	},
 	describe(ctx) {
+		const swarm = ctx.swarmStatus;
+		if (swarm) {
+			const progress =
+				swarm.totalTasks > 0
+					? `${swarm.doneTasks}/${swarm.totalTasks}`
+					: `${swarm.activeWorkers}/${swarm.totalWorkers}`;
+			if (swarm.stalledWorkers > 0) {
+				return segView(
+					[span(`swarm ${progress} (${swarm.stalledWorkers} stalled)`, "warning")],
+					"agents",
+					"warning",
+				);
+			}
+			return segView([span(`swarm ${progress}`, "statusLineSubagents")], "agents");
+		}
 		if (ctx.subagentCount === 0) return null;
 		return segView([span(`${ctx.subagentCount}`, "statusLineSubagents")], "agents");
 	},

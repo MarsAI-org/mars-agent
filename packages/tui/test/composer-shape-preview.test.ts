@@ -157,6 +157,13 @@ describe("composer shape preview", () => {
 			expect(band).toContain("+- ");
 			expect(band).not.toContain("╰");
 
+			const marsAscii = renderComposerShapePreview("mars", 40);
+			const marsAsciiPlain = Bun.stripANSI(marsAscii.join("\n"));
+			expect(marsAsciiPlain).toContain("---");
+			expect(marsAsciiPlain).toContain("|");
+			expect(marsAsciiPlain).not.toContain("▎");
+			for (const line of marsAscii) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
+
 			for (const shape of ["borderless", "claude", "rule"] as const) {
 				const rendered = Bun.stripANSI(renderComposerShapePreview(shape, 40).join("\n"));
 				expect(rendered).toContain("> ");

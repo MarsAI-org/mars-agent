@@ -92,19 +92,18 @@ describe("renderWelcomeTip", () => {
 		expect(dark).not.toContain("\x1b[2m");
 		expect(light).not.toContain("\x1b[2m");
 	});
-	it("drops the nerdfont nag once the preset resolves away from unicode", async () => {
-		// Regression: the startup prepaint runs under the default "unicode"
-		// preset before settings load; the nag latched there used to survive
-		// the switch to the user's configured "nerd" preset.
-		const rand = spyOn(Math, "random").mockReturnValue(0.05);
-		try {
-			const welcome = new WelcomeComponent("1.0.0");
-			expect(welcome.tip).toBe("Please use nerdfont 😭.");
-			await setSymbolPreset("nerd");
-			expect(welcome.tip).not.toBe("Please use nerdfont 😭.");
-		} finally {
-			rand.mockRestore();
-			await setSymbolPreset("unicode");
+	it("never selects upstream Tern or nerdfont-nag tips across the tip pool", async () => {
+		for (const sample of [0, 0.05, 0.25, 0.5, 0.75, 0.99]) {
+			const rand = spyOn(Math, "random").mockReturnValue(sample);
+			try {
+				const welcome = new WelcomeComponent("1.0.0");
+				expect(welcome.tip).toBeDefined();
+				expect(welcome.tip).not.toContain("scl.so/tern");
+				expect(welcome.tip).not.toContain("Please use nerdfont");
+			} finally {
+				rand.mockRestore();
+			}
 		}
+		await setSymbolPreset("unicode");
 	});
 });

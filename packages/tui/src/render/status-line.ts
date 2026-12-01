@@ -34,7 +34,7 @@ export function renderStatusLine(options: StatusLineOptions, theme: Theme): stri
 	const icon =
 		options.iconOverride ?? (options.icon ? formatStatusIcon(options.icon, theme, options.spinnerFrame) : "");
 	const titleColor = options.titleColor ?? "accent";
-	const title = theme.fg(titleColor, flattenForHeader(options.title));
+	const title = theme.bold(theme.fg(titleColor, flattenForHeader(options.title)));
 	let line = icon ? `${icon} ${title}` : title;
 
 	if (options.description) {

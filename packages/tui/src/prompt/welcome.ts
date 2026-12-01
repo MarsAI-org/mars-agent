@@ -202,11 +202,10 @@ export type VersionUpdate =
 	| { phase: "failed"; version: string };
 
 /**
- * The session's welcome banner. In a terminal: the gradient logo beside the
- * `omp` wordmark with the version under it (the logo alone when the lockup does
- * not fit), any {@link VersionUpdate} after the version, and the tip of the
- * session (dropped below {@link TIP_MIN_COLUMNS} columns). Natively: a card
- * with the same logo, wordmark, version and tip ({@link WelcomeComponent.describe}).
+ * The session's welcome banner. In a terminal: the Mars terracotta gradient
+ * logo beside the `MARS` wordmark with the version under it (the logo alone
+ * when the lockup does not fit), any {@link VersionUpdate} after the version,
+ * and a framed tip + quick-action hint row (dropped below {@link TIP_MIN_COLUMNS}).
  */
 export class WelcomeComponent implements Component {
 	#versionUpdate: VersionUpdate | null = null;
@@ -374,7 +373,17 @@ export class WelcomeComponent implements Component {
 		const lines = centerBlock(art, termWidth);
 		if (hasLockup && this.#versionUpdate) appendVersionUpdate(lines, this.#versionUpdate, termWidth);
 		const tip = termWidth >= TIP_MIN_COLUMNS ? this.#renderTip(room) : [];
-		if (tip.length > 0) lines.push("", ...tip.flatMap(line => centerBlock([line], termWidth)));
+		if (tip.length > 0) {
+			const ruleWidth = Math.min(room, Math.max(lockupWidth, Math.min(TIP_MEASURE, 48)));
+			const rule = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(ruleWidth));
+			const shortcuts = renderWelcomeShortcuts(room);
+			lines.push(
+				"",
+				...centerBlock([rule], termWidth),
+				...tip.flatMap(line => centerBlock([line], termWidth)),
+				...(shortcuts ? centerBlock([shortcuts], termWidth) : []),
+			);
+		}
 		return lines;
 	}
 
@@ -483,6 +492,24 @@ const TIP_MEASURE = 72;
 
 /** Narrowest terminal that still shows the tip; below it the banner is the logo alone. */
 const TIP_MIN_COLUMNS = 50;
+
+/**
+ * Subtle single-line Mars shortcut hint rendered beneath the welcome tip on
+ * terminals >= {@link TIP_MIN_COLUMNS}. Drops trailing items if `room` is
+ * tight, returning `undefined` when nothing fits cleanly.
+ */
+export function renderWelcomeShortcuts(room: number): string | undefined {
+	const sep = theme.fg("dim", theme.getSymbolPreset() === "ascii" ? " | " : " · ");
+	const item = (key: string, label?: string): string =>
+		label ? `${theme.fg("accent", key)} ${theme.fg("dim", label)}` : theme.fg("accent", key);
+	const full = [item(formatKeyHint("alt+k"), "palette"), item(formatKeyHint("alt+s"), "swarm"), item("/theme")].join(
+		sep,
+	);
+	if (visibleWidth(full) <= room) return full;
+	const compact = [item(formatKeyHint("alt+k"), "palette"), item("/theme")].join(sep);
+	if (visibleWidth(compact) <= room) return compact;
+	return undefined;
+}
 
 /** Download percent, floored so 100% means every byte arrived. */
 function updatePercent(fraction: number): string {

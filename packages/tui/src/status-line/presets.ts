@@ -34,7 +34,7 @@ export const STATUS_LINE_PRESETS: Record<StatusLinePreset, PresetDef> = {
 	mars: {
 		leftSegments: ["pi", "vim", "model", "mode", "path", "git", "subagents"],
 		rightSegments: ["session_name", "cost", "context_pct"],
-		separator: "powerline-thin",
+		separator: "pipe",
 		segmentOptions: {
 			model: { showThinkingLevel: true },
 			path: { abbreviate: true, maxLength: 36, stripWorkPrefix: true },

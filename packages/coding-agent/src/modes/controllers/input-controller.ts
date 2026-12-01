@@ -446,6 +446,11 @@ export class InputController {
 					this.ctx.showHistorySearch();
 					return { consume: true };
 				}
+				if (this.ctx.keybindings.matches(data, "app.command.palette")) {
+					if (this.ctx.ui.hasOverlay()) return undefined;
+					this.ctx.showCommandPalette?.();
+					return { consume: true };
+				}
 				if (this.ctx.keybindings.matches(data, "app.editor.external")) {
 					if (this.ctx.ui.hasOverlay()) return undefined;
 					const focused = this.ctx.ui.getFocused();

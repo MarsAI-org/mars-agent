@@ -66,6 +66,7 @@ interface AppKeybindings {
 	"app.tree.previousBranch": true;
 	"app.tree.nextBranch": true;
 	"app.plan.toggle": true;
+	"app.command.palette": true;
 	"app.history.search": true;
 	"app.links.hint": true;
 	"app.stt.pushToTalk": true;
@@ -272,6 +273,10 @@ export const KEYBINDINGS = {
 	"app.plan.toggle": {
 		defaultKeys: "alt+shift+p",
 		description: "Toggle plan mode",
+	},
+	"app.command.palette": {
+		defaultKeys: "alt+k",
+		description: "Open command palette",
 	},
 	"app.history.search": {
 		defaultKeys: "ctrl+r",

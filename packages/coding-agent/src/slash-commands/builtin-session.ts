@@ -1,5 +1,7 @@
 import { clearSubmittedText } from "./helpers/draft";
+import * as vcs from "@marsai-org/natives/vcs";
 import { getOAuthProviders } from "@marsai-org/ai/oauth";
+import { formatDoctorReport, runDoctor } from "../diagnostics/doctor";
 import { journalJudgmentUsage, resolveJudge, sharedJudgmentCache } from "../judgment";
 import type { AgentSession } from "../session/agent-session";
 import type { SessionOAuthAccountList } from "../session/agent-session-types";
@@ -203,6 +205,53 @@ function launchSessionStatsDashboard(
 		cache: sharedJudgmentCache(),
 	});
 	return launchStatsDashboard(args, async () => judge);
+}
+
+const DIFF_SUMMARY_MAX_FILES = 30;
+
+async function buildDiffSummaryText(cwd: string, stagedOnly: boolean): Promise<string> {
+	const repo = vcs.repo(cwd);
+	if (!repo) {
+		return `Not inside a git or jj repository (${cwd}).`;
+	}
+	const [label, summary, stats] = await Promise.all([
+		repo.label().catch(() => null),
+		repo.statusSummary().catch(() => null),
+		repo.numstat({ cached: stagedOnly }).catch(() => []),
+	]);
+
+	const scopeLabel = stagedOnly ? "staged" : "unstaged";
+	const headerBranch = label ? ` (${label})` : "";
+	const lines: string[] = [`Diff summary · ${repo.kind()}${headerBranch} [${scopeLabel}]`];
+	if (summary) {
+		lines.push(
+			`Working tree: ${summary.staged} staged, ${summary.unstaged} unstaged, ${summary.untracked} untracked`,
+		);
+	}
+	if (stats.length === 0) {
+		lines.push(`No ${scopeLabel} file diffs.`);
+		lines.push("Tip: run /git or /diff ui for the interactive split diff viewer.");
+		return lines.join("\n");
+	}
+
+	let totalAdded = 0;
+	let totalRemoved = 0;
+	for (const entry of stats) {
+		totalAdded += entry.added ?? 0;
+		totalRemoved += entry.removed ?? 0;
+	}
+	lines.push("");
+	for (const entry of stats.slice(0, DIFF_SUMMARY_MAX_FILES)) {
+		const added = entry.added ?? 0;
+		const removed = entry.removed ?? 0;
+		lines.push(`  +${added} -${removed}  ${sanitizeText(entry.path)}`);
+	}
+	if (stats.length > DIFF_SUMMARY_MAX_FILES) {
+		lines.push(`  … and ${stats.length - DIFF_SUMMARY_MAX_FILES} more files`);
+	}
+	lines.push("", `Total: ${stats.length} file${stats.length === 1 ? "" : "s"}, +${totalAdded} -${totalRemoved}`);
+	lines.push("Tip: run /git or /diff ui for the interactive split diff viewer.");
+	return lines.join("\n");
 }
 
 export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
@@ -606,6 +655,113 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		handleTui: (command, runtime) => {
 			runtime.ctx.showGitUi(command.args.trim() || undefined);
 			clearSubmittedText(runtime);
+		},
+	},
+	{
+		name: "diff",
+		icon: "branch",
+		description: "Show concise working-tree diff summary (or `/diff ui` for split diff)",
+		inlineHint: "[staged|ui]",
+		allowArgs: true,
+		subcommands: [
+			{ name: "staged", description: "Summarize staged index changes only" },
+			{ name: "ui", description: "Open interactive split diff UI" },
+		],
+		subcommandOptional: true,
+		handle: async (command, runtime) => {
+			const arg = command.args.trim().toLowerCase();
+			if (arg && arg !== "staged") {
+				await runtime.output("Usage: /diff [staged]");
+				return commandConsumed({ failed: true });
+			}
+			await runtime.output(await buildDiffSummaryText(runtime.cwd, arg === "staged"));
+			return commandConsumed();
+		},
+		handleTui: async (command, runtime) => {
+			const arg = command.args.trim().toLowerCase();
+			clearSubmittedText(runtime);
+			if (arg === "ui") {
+				runtime.ctx.showGitUi();
+				return;
+			}
+			if (arg && arg !== "staged") {
+				runtime.ctx.showError("Usage: /diff [staged|ui]");
+				return;
+			}
+			runtime.ctx.showStatus(await buildDiffSummaryText(runtime.ctx.sessionManager.getCwd(), arg === "staged"));
+		},
+	},
+	{
+		name: "doctor",
+		icon: "context",
+		description: "Run unified environment, VCS, toolchain, auth, and MCP health diagnostics",
+		acpDescription: "Run environment and runtime health diagnostics",
+		handle: async (_command, runtime) => {
+			const activeModel = runtime.session.model;
+			const report = await runDoctor({
+				cwd: runtime.cwd,
+				activeModelLabel: activeModel ? `${activeModel.provider}/${activeModel.id}` : null,
+			});
+			await runtime.output(formatDoctorReport(report));
+			return commandConsumed({ failed: !report.ok });
+		},
+		handleTui: async (_command, runtime) => {
+			clearSubmittedText(runtime);
+			const activeModel = runtime.ctx.session.model;
+			const mcpServers = runtime.ctx.mcpManager?.getConnectedServers().map(name => ({ name, connected: true }));
+			const report = await runDoctor({
+				cwd: runtime.ctx.sessionManager.getCwd(),
+				activeModelLabel: activeModel ? `${activeModel.provider}/${activeModel.id}` : null,
+				mcpServers,
+			});
+			runtime.ctx.showStatus(formatDoctorReport(report));
+		},
+	},
+	{
+		name: "palette",
+		aliases: ["cmd"],
+		icon: "context",
+		description: "Open fuzzy command palette over slash commands, skills, and custom commands",
+		handleTui: (_command, runtime) => {
+			clearSubmittedText(runtime);
+			if (runtime.ctx.showCommandPalette) {
+				runtime.ctx.showCommandPalette();
+			} else {
+				runtime.ctx.showStatus("Command palette is unavailable in this host. Use /help or /hotkeys.");
+			}
+		},
+	},
+	{
+		name: "checkpoint",
+		icon: "branch",
+		description: "Save a labeled session checkpoint (use /rewind or /tree to jump back)",
+		inlineHint: "[label]",
+		allowArgs: true,
+		handle: async (command, runtime) => {
+			const leafId = runtime.sessionManager.getLeafId();
+			if (!leafId) {
+				await runtime.output("No active session entry to checkpoint yet.");
+				return commandConsumed({ failed: true });
+			}
+			const label = command.args.trim() || `checkpoint-${new Date().toISOString().slice(11, 19)}`;
+			runtime.sessionManager.appendLabelChange(leafId, label);
+			await runtime.output(
+				`Saved session checkpoint "${label}" at entry ${leafId.slice(0, 8)}. Use /rewind or /tree to return here.`,
+			);
+			return commandConsumed();
+		},
+		handleTui: (command, runtime) => {
+			clearSubmittedText(runtime);
+			const leafId = runtime.ctx.sessionManager.getLeafId();
+			if (!leafId) {
+				runtime.ctx.showWarning("No active session entry to checkpoint yet.");
+				return;
+			}
+			const label = command.args.trim() || `checkpoint-${new Date().toISOString().slice(11, 19)}`;
+			runtime.ctx.sessionManager.appendLabelChange(leafId, label);
+			runtime.ctx.showStatus(
+				`Saved session checkpoint "${label}" at entry ${leafId.slice(0, 8)}. Use /rewind or /tree to return here.`,
+			);
 		},
 	},
 	{

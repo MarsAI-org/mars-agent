@@ -132,7 +132,7 @@ effect(cfgColorBlindMode, setColorBlindMode);
 export const cfgComposerShape = register({
 	id: "composer.shape",
 	type: "string",
-	default: "band",
+	default: "mars",
 	ui: {
 		tab: "appearance",
 		group: "Composer",
@@ -161,13 +161,18 @@ export const cfgStatusLinePreset = register({
 	id: "statusLine.preset",
 	type: "enum",
 	values: STATUS_LINE_PRESET_VALUES,
-	default: "default",
+	default: "mars",
 	ui: {
 		tab: "appearance",
 		group: "Status Line",
 		label: "Status Line Preset",
 		description: "Pre-built status line configurations",
 		options: [
+			{
+				value: "mars",
+				label: "Mars (Default)",
+				description: "Editorial hairline bar with model, path, git, swarm, cost, context",
+			},
 			{ value: "default", label: "Default", description: "Model, path, git, context, tokens, cost" },
 			{ value: "minimal", label: "Minimal", description: "Path and git only" },
 			{ value: "compact", label: "Compact", description: "Model, git, cost, context" },

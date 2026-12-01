@@ -410,7 +410,17 @@ async function handleSwarmTuiCommand(
 			const component = new SwarmBoardComponent(runtime.ctx.ui, {
 				snapshot: () => liveSwarm.snapshot(),
 				killWorker: name => {
-					void liveSwarm.killWorker(name);
+					void liveSwarm.killWorker(name).catch(err => {
+						runtime.ctx.showError(err instanceof Error ? err.message : String(err));
+					});
+				},
+				landWorker: name => {
+					void liveSwarm.landWorker(name).catch(err => {
+						runtime.ctx.showError(err instanceof Error ? err.message : String(err));
+					});
+				},
+				postMessage: text => {
+					liveSwarm.board.post("coordinator", text);
 				},
 				stopAll: () => {
 					void liveSwarm.stopAllWorkers();

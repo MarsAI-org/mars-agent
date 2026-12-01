@@ -9,6 +9,7 @@
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isEnoent } from "@marsai-org/utils";
 import { getAgentDir } from "@marsai-org/utils/dirs";
 
 export interface SwarmBoardMessage {
@@ -348,23 +349,121 @@ export class SwarmBoard {
 	}
 }
 
-/** Load persisted board messages from a JSONL file (ignoring blank/corrupt trailing lines). */
+/** Load persisted board messages from a JSONL file using Bun.JSONL (ignoring blank/corrupt trailing lines). */
 export async function loadSwarmBoardJsonl(filePath: string): Promise<SwarmBoardMessage[]> {
-	const file = Bun.file(filePath);
-	if (!(await file.exists())) return [];
-	const text = await file.text();
+	let text: string;
+	try {
+		text = await Bun.file(filePath).text();
+	} catch (err) {
+		if (isEnoent(err)) return [];
+		throw err;
+	}
 	const messages: SwarmBoardMessage[] = [];
-	for (const line of text.split(/\r?\n/)) {
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		try {
-			const parsed = JSON.parse(trimmed) as SwarmBoardMessage;
-			if (typeof parsed.seq === "number" && typeof parsed.agent === "string" && typeof parsed.text === "string") {
-				messages.push(parsed);
-			}
-		} catch {
-			// Ignore partially written trailing lines.
+	const parsedChunk = Bun.JSONL.parseChunk(text);
+	for (const entry of parsedChunk.values) {
+		if (
+			entry &&
+			typeof entry === "object" &&
+			typeof (entry as SwarmBoardMessage).seq === "number" &&
+			typeof (entry as SwarmBoardMessage).agent === "string" &&
+			typeof (entry as SwarmBoardMessage).text === "string"
+		) {
+			messages.push(entry as SwarmBoardMessage);
 		}
 	}
 	return messages;
+}
+
+export interface SwarmLiveMetaMember {
+	readonly name: string;
+	readonly role: "coordinator" | "worker";
+	readonly state: string;
+	readonly model: string;
+	readonly workspace: "inherit" | "worktree";
+	readonly tokens?: number;
+	readonly lastPostSeq?: number;
+	readonly unlandedChanges?: boolean;
+}
+
+export interface SwarmLiveMetaTask {
+	readonly id: string;
+	readonly title: string;
+	readonly owner?: string;
+	readonly status: string;
+	readonly dependsOn: readonly string[];
+	readonly files: readonly string[];
+	readonly summary?: string;
+}
+
+export interface SwarmLiveMeta {
+	readonly version: 1;
+	readonly swarmId: string;
+	readonly title: string;
+	readonly cwd: string;
+	readonly status: "active" | "disposed";
+	readonly createdAt: number;
+	readonly updatedAt: number;
+	readonly boardHead: number;
+	readonly members: readonly SwarmLiveMetaMember[];
+	readonly tasks: readonly SwarmLiveMetaTask[];
+}
+
+const LIVE_ID_UNSAFE_PATTERN = /[/\\]|\.\./;
+
+export function getLiveSwarmsDir(baseDir?: string): string {
+	return baseDir ?? path.join(getAgentDir(), "swarms", "live");
+}
+
+export function getLiveSwarmMetaPath(swarmId: string, baseDir?: string): string {
+	if (!swarmId || LIVE_ID_UNSAFE_PATTERN.test(swarmId)) {
+		throw new Error(`Invalid swarmId "${swarmId}"`);
+	}
+	return path.join(getLiveSwarmsDir(baseDir), swarmId, "meta.json");
+}
+
+export function getLiveSwarmBoardPath(swarmId: string, baseDir?: string): string {
+	if (!swarmId || LIVE_ID_UNSAFE_PATTERN.test(swarmId)) {
+		throw new Error(`Invalid swarmId "${swarmId}"`);
+	}
+	return path.join(getLiveSwarmsDir(baseDir), swarmId, "board.jsonl");
+}
+
+export async function saveSwarmLiveMeta(meta: SwarmLiveMeta, baseDir?: string): Promise<void> {
+	const targetPath = getLiveSwarmMetaPath(meta.swarmId, baseDir);
+	await Bun.write(targetPath, `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+export async function loadSwarmLiveMeta(swarmId: string, baseDir?: string): Promise<SwarmLiveMeta | null> {
+	const targetPath = getLiveSwarmMetaPath(swarmId, baseDir);
+	try {
+		const parsed = (await Bun.file(targetPath).json()) as SwarmLiveMeta;
+		if (parsed && parsed.version === 1 && typeof parsed.swarmId === "string") {
+			return parsed;
+		}
+		return null;
+	} catch (err) {
+		if (isEnoent(err)) return null;
+		return null;
+	}
+}
+
+export async function listSwarmLiveSessions(limit = 20, baseDir?: string): Promise<SwarmLiveMeta[]> {
+	const root = getLiveSwarmsDir(baseDir);
+	let entries: string[];
+	try {
+		entries = await fs.readdir(root);
+	} catch (err) {
+		if (isEnoent(err)) return [];
+		throw err;
+	}
+	const metas: SwarmLiveMeta[] = [];
+	for (const entry of entries) {
+		if (LIVE_ID_UNSAFE_PATTERN.test(entry)) continue;
+		const meta = await loadSwarmLiveMeta(entry, baseDir);
+		if (meta) {
+			metas.push(meta);
+		}
+	}
+	metas.sort((a, b) => b.updatedAt - a.updatedAt);
+	return metas.slice(0, Math.max(1, limit));
 }

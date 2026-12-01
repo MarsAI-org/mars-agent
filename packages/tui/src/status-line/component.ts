@@ -58,6 +58,7 @@ import type {
 	EffectiveStatusLineSettings,
 	SegmentView,
 	SeparatorDef,
+	SwarmStatusSummary,
 	StatusLineSegmentId,
 	StatusLineSegmentOptions,
 	StatusLineSeparatorStyle,
@@ -774,6 +775,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 	#subagentCount: number = 0;
 	#runningSubagentIds = new Set<string>();
 	#subagentTreeCost = 0;
+	#swarmStatus: SwarmStatusSummary | null = null;
 	#pinnedSessionIds = new Set<string>();
 	/**
 	 * Active-processing accounting for the `time_spent` segment, keyed per
@@ -1068,6 +1070,26 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 	 * The status line now intentionally shows only the active count.
 	 */
 	setSubagentHubHint(_hint: string | undefined): void {}
+
+	/** Update live swarm status summary rendered by the `subagents` segment. */
+	setSwarmStatus(status: SwarmStatusSummary | null): void {
+		const prev = this.#swarmStatus;
+		if (
+			prev === status ||
+			(prev !== null &&
+				status !== null &&
+				prev.title === status.title &&
+				prev.activeWorkers === status.activeWorkers &&
+				prev.totalWorkers === status.totalWorkers &&
+				prev.stalledWorkers === status.stalledWorkers &&
+				prev.doneTasks === status.doneTasks &&
+				prev.totalTasks === status.totalTasks)
+		) {
+			return;
+		}
+		this.#swarmStatus = status;
+		this.#invalidateStatusLineRenderCache();
+	}
 
 	/** Active subagent count as currently displayed (collab state mirroring). */
 	get subagentCount(): number {
@@ -2759,6 +2781,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 			compactionSpeculation,
 			speculationBlinkOn: this.#speculationBlinkOn,
 			subagentCount: this.#subagentCount,
+			swarmStatus: this.#swarmStatus,
 			// The tree total describes the main session; a focused subagent's
 			// view falls back to its own completed task results.
 			subagentTreeCost: this.#focusedAgentId ? 0 : this.#subagentTreeCost,

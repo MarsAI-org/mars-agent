@@ -393,4 +393,103 @@ describe("swarm board", () => {
 			board.dispose();
 		}
 	});
+
+	test("renders task progress bar, stalled/unlanded badges, and handles f filter, m compose, and l land", () => {
+		const ui = fakeUi(30);
+		const posted: string[] = [];
+		const landed: string[] = [];
+		const snap = makeSnapshot({
+			members: [
+				{
+					name: "coordinator",
+					role: "coordinator",
+					state: "waiting",
+					model: "anthropic/claude-opus-4-6",
+					workspace: "inherit",
+					outputTail: ["Coordinating"],
+				},
+				{
+					name: "parser",
+					role: "worker",
+					state: "stalled",
+					model: "anthropic/claude-sonnet-4-5",
+					workspace: "worktree",
+					unlandedChanges: true,
+					currentActivity: "Stalled (95s without activity)",
+					outputTail: ["Editing src/parser.ts"],
+				},
+				{
+					name: "verifier",
+					role: "worker",
+					state: "waiting",
+					model: "openai/gpt-5.2",
+					workspace: "inherit",
+					outputTail: ["Idle"],
+				},
+			],
+			messages: [
+				{
+					seq: 1,
+					agent: "coordinator",
+					text: "@parser implement lexer",
+					time: "07:35:01",
+					mentions: ["parser"],
+				},
+				{
+					seq: 2,
+					agent: "verifier",
+					text: "@coordinator unrelated verifier note",
+					time: "07:36:00",
+					mentions: ["coordinator"],
+				},
+			],
+			tasks: [
+				{ id: "t1", title: "Lexer", owner: "parser", status: "done" },
+				{ id: "t2", title: "Tests", owner: "verifier", status: "in_progress" },
+			],
+		});
+
+		const board = new SwarmBoardComponent(
+			ui as never,
+			{
+				snapshot: () => snap,
+				postMessage: text => posted.push(text),
+				landWorker: name => landed.push(name),
+				detach: () => {},
+			},
+			{ tickMs: 60_000 },
+		);
+		void board.run();
+
+		try {
+			const initial = plain(board.render(120)).join("\n");
+			expect(initial).toContain("1/2 tasks");
+			expect(initial).toContain("1 stalled");
+			expect(initial).toContain("● wt");
+
+			// Select `parser` (index 1)
+			board.handleInput("j");
+
+			// Toggle member filter (`f`): keeps parser's message #1, hides verifier-only message #2
+			board.handleInput("f");
+			const filtered = plain(board.render(120)).join("\n");
+			expect(filtered).toContain("filter: @parser");
+			expect(filtered).toContain("implement lexer");
+			expect(filtered).not.toContain("unrelated verifier note");
+
+			// Land selected worktree worker (`l`)
+			board.handleInput("l");
+			expect(landed).toEqual(["parser"]);
+
+			// Inline compose (`m` prefills `@parser `, type text, Enter submits)
+			board.handleInput("m");
+			const composing = plain(board.render(120)).join("\n");
+			expect(composing).toContain("post > @parser ");
+			board.handleInput("please run tests");
+			board.handleInput("\r");
+			expect(posted).toEqual(["@parser please run tests"]);
+		} finally {
+			board.dispose();
+		}
+	});
 });

@@ -50,6 +50,7 @@ const BUILTIN_SLASH_COMMAND_GROUPS: ReadonlyArray<{
 	{ title: "Modes & Models", commands: BUILTIN_MODE_SLASH_COMMANDS },
 	{ title: "Collaboration & Export", commands: BUILTIN_COLLABORATION_SLASH_COMMANDS },
 	{ title: "Session & Diagnostics", commands: BUILTIN_SESSION_SLASH_COMMANDS },
+	{ title: "Git & Commit", commands: BUILTIN_COMMIT_SLASH_COMMANDS },
 	{ title: "Lifecycle & Workspace", commands: BUILTIN_LIFECYCLE_SLASH_COMMANDS },
 	{ title: "Plugins & Marketplace", commands: BUILTIN_MARKETPLACE_SLASH_COMMANDS },
 	{ title: "Skills", commands: BUILTIN_SKILLS_SLASH_COMMANDS },
@@ -136,6 +137,7 @@ const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 	...BUILTIN_LIFECYCLE_SLASH_COMMANDS,
 	...BUILTIN_MARKETPLACE_SLASH_COMMANDS,
 	...BUILTIN_SKILLS_SLASH_COMMANDS,
+	...BUILTIN_THEME_SLASH_COMMANDS,
 	...BUILTIN_CONTROL_SLASH_COMMANDS,
 	HELP_SLASH_COMMAND,
 ];

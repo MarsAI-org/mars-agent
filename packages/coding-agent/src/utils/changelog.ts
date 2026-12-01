@@ -349,7 +349,10 @@ export function parseChangelogVersion(version: string | undefined): ChangelogEnt
 }
 
 /**
- * Get entries newer than lastVersion.
+ * Get entries newer than lastVersion from a newest-first changelog list.
+ * Stops at the first entry at or below `lastVersion` so forked release lines
+ * (e.g. Mars 0.x entries followed by historical upstream 19.x entries) do not
+ * replay older upstream sections as newer releases.
  */
 export function getNewEntries(entries: ChangelogEntry[], lastVersion: string): ChangelogEntry[] {
 	const parsedLastVersion = parseChangelogVersion(lastVersion);
@@ -357,7 +360,14 @@ export function getNewEntries(entries: ChangelogEntry[], lastVersion: string): C
 		return [];
 	}
 
-	return entries.filter(entry => compareChangelogEntries(entry, parsedLastVersion) > 0);
+	const newer: ChangelogEntry[] = [];
+	for (const entry of entries) {
+		if (compareChangelogEntries(entry, parsedLastVersion) <= 0) {
+			break;
+		}
+		newer.push(entry);
+	}
+	return newer;
 }
 
 /**

@@ -223,7 +223,8 @@ export function renderDiff(diffText: string, options: RenderDiffOptions = {}): s
 			// unicode ellipsis.
 			const trimmed = line.trim();
 			const isGapRow = trimmed.length === 0 || trimmed === "..." || trimmed === "…";
-			result.push(renderTheme.fg("toolDiffContext", isGapRow ? "…" : replaceTabs(line)));
+			const gapGlyph = renderTheme.getSymbolPreset() === "ascii" ? "..." : "···";
+			result.push(renderTheme.fg("toolDiffContext", isGapRow ? gapGlyph : replaceTabs(line)));
 			i++;
 			continue;
 		}

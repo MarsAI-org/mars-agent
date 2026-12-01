@@ -96,67 +96,68 @@ function waterJitter(x: number, y: number): number {
 }
 
 /**
- * Time-invariant terms of the rippling water for one screen size: three
- * travelling sine waves interfere, then a radial edge falloff and a downward
- * fade concentrate the ripples beneath the mark and dissolve them toward the
- * edges/bottom. Only the sine phases move per tick, so everything else is
- * computed once per size.
+ * Time-invariant terms of the Mars orbital horizon for one screen size:
+ * concentric planetary contour arcs and dust-ridge ripples radiate downward
+ * from beneath the brand mark, fading smoothly toward the edges and bottom.
  */
-interface WaterField {
+interface HorizonField {
 	readonly width: number;
 	readonly height: number;
-	readonly waterTop: number;
-	/** Per cell (row-major from `waterTop`): `dist * 0.55`. */
-	readonly radial: Float64Array;
-	/** Per cell: `x * 0.22 + y * 0.45`. */
-	readonly diagonal: Float64Array;
-	/** Per cell: `|dx| * 0.8 + dy * 0.5`. */
-	readonly cross: Float64Array;
-	/** Per cell: `(waterJitter(x, y) - 0.5) * 0.06`. */
+	readonly horizonTop: number;
+	/** Per cell (row-major from `horizonTop`): elliptic orbital radius. */
+	readonly orbit: Float64Array;
+	/** Per cell: gentle Martian ridge wave. */
+	readonly ridge: Float64Array;
+	/** Per cell: `(waterJitter(x, y) - 0.5) * 0.05`. */
 	readonly jitter: Float64Array;
-	/** Per column: `edge ** 0.7`. */
+	/** Per column: horizontal edge falloff. */
 	readonly edge: Float64Array;
-	/** Per water row: downward fade. */
+	/** Per horizon row: downward fade. */
 	readonly fade: Float64Array;
 }
 
-let waterField: WaterField | undefined;
+let horizonField: HorizonField | undefined;
 
-function getWaterField(width: number, height: number, cx: number, waterTop: number): WaterField {
-	const cached = waterField;
-	if (cached && cached.width === width && cached.height === height && cached.waterTop === waterTop) return cached;
-	const waterHeight = Math.max(1, height - waterTop);
-	const rows = Math.max(0, height - waterTop);
-	const radial = new Float64Array(rows * width);
-	const diagonal = new Float64Array(rows * width);
-	const cross = new Float64Array(rows * width);
+function getHorizonField(width: number, height: number, cx: number, horizonTop: number): HorizonField {
+	const cached = horizonField;
+	if (cached && cached.width === width && cached.height === height && cached.horizonTop === horizonTop) return cached;
+	const horizonHeight = Math.max(1, height - horizonTop);
+	const rows = Math.max(0, height - horizonTop);
+	const orbit = new Float64Array(rows * width);
+	const ridge = new Float64Array(rows * width);
 	const jitter = new Float64Array(rows * width);
 	const edge = new Float64Array(width);
 	const fade = new Float64Array(rows);
-	for (let x = 0; x < width; x++) edge[x] = Math.max(0, 1 - Math.abs(x - cx) / (width * 0.5)) ** 0.7;
+	for (let x = 0; x < width; x++) edge[x] = Math.max(0, 1 - Math.abs(x - cx) / (width * 0.52)) ** 0.75;
 	for (let row = 0; row < rows; row++) {
-		const y = waterTop + row;
-		const dy = y - waterTop;
-		fade[row] = Math.max(0, 1 - (dy / waterHeight) * 0.55);
+		const y = horizonTop + row;
+		const dy = y - horizonTop;
+		fade[row] = Math.max(0, 1 - (dy / horizonHeight) * 0.62);
 		for (let x = 0; x < width; x++) {
 			const i = row * width + x;
-			const dx = (x - cx) / 2;
-			radial[i] = Math.sqrt(dx * dx + dy * dy) * 0.55;
-			diagonal[i] = x * 0.22 + y * 0.45;
-			cross[i] = Math.abs(dx) * 0.8 + dy * 0.5;
-			jitter[i] = (waterJitter(x, y) - 0.5) * 0.06;
+			const dx = (x - cx) / 2.6;
+			const ellipY = dy * 1.45;
+			orbit[i] = Math.sqrt(dx * dx + ellipY * ellipY) * 0.62;
+			ridge[i] = x * 0.14 + dy * 0.35;
+			jitter[i] = (waterJitter(x, y) - 0.5) * 0.05;
 		}
 	}
-	waterField = { width, height, waterTop, radial, diagonal, cross, jitter, edge, fade };
-	return waterField;
+	horizonField = { width, height, horizonTop, orbit, ridge, jitter, edge, fade };
+	return horizonField;
 }
 
-/** Water glyph for an amplitude, lightest → heaviest density ramp; undefined below the floor. */
-function waterChar(amp: number): string | undefined {
-	if (amp > 0.62) return "█";
-	if (amp > 0.5) return "▓";
-	if (amp > 0.36) return "▒";
-	if (amp > 0.24) return "░";
+/** Mars orbital contour glyph for a field intensity; undefined below the floor. */
+function horizonChar(amp: number, ascii: boolean): string | undefined {
+	if (ascii) {
+		if (amp > 0.68) return "=";
+		if (amp > 0.52) return "-";
+		if (amp > 0.34) return ".";
+		return undefined;
+	}
+	if (amp > 0.68) return "━";
+	if (amp > 0.54) return "─";
+	if (amp > 0.38) return "╌";
+	if (amp > 0.25) return "·";
 	return undefined;
 }
 
@@ -177,11 +178,9 @@ function resetCells(width: number, height: number): string[][] {
 let diagonalEscapes: (string | undefined)[] = [];
 
 /**
- * Animated setup splash, in the spirit of the omp landing page: the brand π
- * mark rendered with the live diagonal gradient + shine sweep, rising out of a
- * rippling, gradient-lit water surface, under a faint twinkling starfield. The
- * mark and water share one continuous gradient so the sweep reads across the
- * whole scene; the water surface drifts each frame.
+ * Animated Mars setup splash: the pixel-art Mars mark rendered with the live
+ * terracotta diagonal gradient + shine sweep, rising above an animated Mars
+ * orbital contour horizon under a faint twinkling starfield.
  */
 export function renderSetupSplash(width: number, height: number, elapsedMs: number): string[] {
 	const w = Math.max(1, width);
@@ -218,28 +217,25 @@ export function renderSetupSplash(width: number, height: number, elapsedMs: numb
 
 	const hx = Math.floor((w - LOGO_WIDTH) / 2);
 	const hy = Math.max(2, Math.floor(h * 0.16));
-	const waterTop = hy + LOGO_HEIGHT;
+	const horizonTop = hy + LOGO_HEIGHT;
+	const ascii = theme.getSymbolPreset() === "ascii";
 
-	// 1. rippling water surface (shares the screen-wide gradient with the mark)
-	const field = getWaterField(w, h, cx, waterTop);
-	const tDiagonal = surfaceTime * 0.7;
-	const tCross = surfaceTime * 1.4;
-	for (let y = waterTop; y < h; y++) {
-		const row = y - waterTop;
+	// 1. Mars orbital contour horizon (shares the screen-wide terracotta gradient with the mark)
+	const field = getHorizonField(w, h, cx, horizonTop);
+	const tRidge = surfaceTime * 0.65;
+	for (let y = horizonTop; y < h; y++) {
+		const row = y - horizonTop;
 		const fade = field.fade[row];
 		for (let x = 0; x < w; x++) {
 			const i = row * w + x;
-			const wave =
-				0.5 * Math.sin(field.radial[i] - surfaceTime) +
-				0.3 * Math.sin(field.diagonal[i] - tDiagonal) +
-				0.2 * Math.sin(field.cross[i] - tCross);
-			const level = 0.5 + 0.5 * wave;
-			const char = waterChar(level * field.edge[x] * fade + field.jitter[i]);
+			const contour = 0.72 * Math.sin(field.orbit[i] - surfaceTime) + 0.28 * Math.sin(field.ridge[i] - tRidge);
+			const level = 0.5 + 0.5 * contour;
+			const char = horizonChar(level * field.edge[x] * fade + field.jitter[i], ascii);
 			if (char) cells[y][x] = gradient(x, y) + char + RESET;
 		}
 	}
-	// 2. twinkling starfield in the sky above the water
-	for (let y = 0; y < waterTop - 1; y++) {
+	// 2. twinkling starfield in the sky above the horizon
+	for (let y = 0; y < horizonTop - 1; y++) {
 		for (let x = 0; x < w; x++) {
 			const star = skyGlyph(x, y, frame >> 3);
 			if (star) put(x, y, star);

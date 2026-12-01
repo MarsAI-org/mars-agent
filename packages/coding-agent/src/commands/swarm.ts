@@ -31,6 +31,13 @@ import { ShellVerifier, type VerificationCheck } from "../orchestrator/verifier"
 import { MAIN_AGENT_ID } from "../registry/agent-registry";
 import { discoverAuthStorage, type ToolSession } from "../sdk";
 import { SessionManager } from "../session/session-manager";
+import {
+	getLiveSwarmBoardPath,
+	listSwarmLiveSessions,
+	loadSwarmBoardJsonl,
+	loadSwarmLiveMeta,
+	type SwarmLiveMeta,
+} from "../swarm/board";
 import { discoverAgents, getAgent } from "../task/discovery";
 import { type ApprovalMode, resolveApprovalFromContext } from "../tools/approval";
 import { BUILTIN_TOOL_NAMES } from "../tools/builtin-names";
@@ -52,6 +59,7 @@ export interface SwarmCliCommandOptions {
 	readonly limit?: number;
 	readonly json?: boolean;
 	readonly store?: SwarmRunStore;
+	readonly liveBaseDir?: string;
 	readonly runner?: EngineRunner;
 	readonly signal?: AbortSignal;
 	readonly onOutput?: (text: string) => void;
@@ -103,16 +111,64 @@ function formatPlanOverview(
 	return lines.join("\n");
 }
 
-function formatRunList(runs: readonly PersistedSwarmRunSummary[]): string {
-	if (runs.length === 0) {
+function formatRunList(runs: readonly PersistedSwarmRunSummary[], liveSwarms: readonly SwarmLiveMeta[] = []): string {
+	if (runs.length === 0 && liveSwarms.length === 0) {
 		return "No persisted swarm runs found.";
 	}
-	const lines: string[] = [`Persisted swarm runs (${runs.length}):`];
-	for (const run of runs) {
-		const updated = new Date(run.updatedAt).toISOString();
-		lines.push(
-			`  ${run.planId}  [${run.status}]  ${run.completedTasks}/${run.totalTasks} completed${run.failedTasks > 0 ? ` (${run.failedTasks} failed)` : ""}  ${updated}  — ${run.goal}`,
-		);
+	const lines: string[] = [];
+	if (liveSwarms.length > 0) {
+		lines.push(`Live swarm sessions (${liveSwarms.length}):`);
+		for (const live of liveSwarms) {
+			const updated = new Date(live.updatedAt).toISOString();
+			const workers = live.members.filter(m => m.role === "worker").length;
+			const doneTasks = live.tasks.filter(t => t.status === "done").length;
+			const taskSummary = live.tasks.length > 0 ? ` ${doneTasks}/${live.tasks.length} tasks` : "";
+			lines.push(
+				`  ${live.swarmId}  [live:${live.status}]  ${workers} worker(s)${taskSummary}  #${live.boardHead} posts  ${updated}  — ${live.title}`,
+			);
+		}
+	}
+	if (runs.length > 0) {
+		lines.push(`Persisted swarm runs (${runs.length}):`);
+		for (const run of runs) {
+			const updated = new Date(run.updatedAt).toISOString();
+			lines.push(
+				`  ${run.planId}  [${run.status}]  ${run.completedTasks}/${run.totalTasks} completed${run.failedTasks > 0 ? ` (${run.failedTasks} failed)` : ""}  ${updated}  — ${run.goal}`,
+			);
+		}
+	}
+	return lines.join("\n");
+}
+
+async function formatLiveSwarmStatus(meta: SwarmLiveMeta, liveBaseDir?: string): Promise<string> {
+	const lines: string[] = [];
+	lines.push(`Live Swarm: ${meta.swarmId}`);
+	lines.push(`Title: ${meta.title}`);
+	lines.push(`Status: ${meta.status}`);
+	lines.push(`Directory: ${meta.cwd}`);
+	lines.push(`Updated: ${new Date(meta.updatedAt).toISOString()}`);
+	lines.push(`Board Head: #${meta.boardHead}`);
+	lines.push(`Members (${meta.members.length}):`);
+	for (const member of meta.members) {
+		const ws = member.workspace === "worktree" ? (member.unlandedChanges ? " [worktree*]" : " [worktree]") : "";
+		const tokens = member.tokens !== undefined ? ` ${member.tokens} tok` : "";
+		const lastPost = member.lastPostSeq !== undefined ? ` last=#${member.lastPostSeq}` : "";
+		lines.push(`  - [${member.state}] ${member.name} (${member.model})${ws}${tokens}${lastPost}`);
+	}
+	if (meta.tasks.length > 0) {
+		lines.push(`Tasks (${meta.tasks.length}):`);
+		for (const task of meta.tasks) {
+			const owner = task.owner ? ` owner=${task.owner}` : "";
+			const summary = task.summary ? ` — ${task.summary}` : "";
+			lines.push(`  - [${task.status}] ${task.id}: ${task.title}${owner}${summary}`);
+		}
+	}
+	const recent = (await loadSwarmBoardJsonl(getLiveSwarmBoardPath(meta.swarmId, liveBaseDir))).slice(-5);
+	if (recent.length > 0) {
+		lines.push(`Recent Board Posts (${recent.length}):`);
+		for (const msg of recent) {
+			lines.push(`  #${msg.seq} ${msg.agent}: ${msg.text.split(/\r?\n/)[0] ?? ""}`);
+		}
 	}
 	return lines.join("\n");
 }
@@ -327,28 +383,65 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 	switch (action) {
 		case "list":
 		case "runs": {
-			const runs = await store.listRuns(options.limit ?? 20);
+			const limit = options.limit ?? 20;
+			const [runs, liveSwarms] = await Promise.all([
+				store.listRuns(limit),
+				listSwarmLiveSessions(limit, options.liveBaseDir),
+			]);
 			if (options.json) {
-				emit(JSON.stringify(runs, null, 2));
+				emit(JSON.stringify(liveSwarms.length > 0 ? { runs, liveSwarms } : runs, null, 2));
 			} else {
-				emit(formatRunList(runs));
+				emit(formatRunList(runs, liveSwarms));
 			}
 			return { exitCode: 0, output: outLines.join("\n") };
 		}
 
 		case "status": {
-			let targetId = options.target?.trim();
-			if (!targetId) {
-				const latest = await store.listRuns(1);
-				targetId = latest[0]?.planId;
+			const requestedId = options.target?.trim();
+			if (requestedId) {
+				const run = await store.loadRun(requestedId);
+				if (run) {
+					if (options.json) {
+						emit(JSON.stringify(run, null, 2));
+					} else {
+						emit(await formatRunStatus(run, store));
+					}
+					return { exitCode: 0, output: outLines.join("\n") };
+				}
+				const liveMeta = await loadSwarmLiveMeta(requestedId, options.liveBaseDir);
+				if (liveMeta) {
+					if (options.json) {
+						emit(JSON.stringify(liveMeta, null, 2));
+					} else {
+						emit(await formatLiveSwarmStatus(liveMeta, options.liveBaseDir));
+					}
+					return { exitCode: 0, output: outLines.join("\n") };
+				}
+				emitError(`Swarm run "${requestedId}" not found.`);
+				return { exitCode: 1, output: outLines.join("\n") };
 			}
-			if (!targetId) {
+
+			const [latestRuns, latestLive] = await Promise.all([
+				store.listRuns(1),
+				listSwarmLiveSessions(1, options.liveBaseDir),
+			]);
+			const topRun = latestRuns[0];
+			const topLive = latestLive[0];
+			if (!topRun && !topLive) {
 				emitError("No persisted swarm runs found.");
 				return { exitCode: 1, output: outLines.join("\n") };
 			}
-			const run = await store.loadRun(targetId);
+			if (topLive && (!topRun || topLive.updatedAt > topRun.updatedAt)) {
+				if (options.json) {
+					emit(JSON.stringify(topLive, null, 2));
+				} else {
+					emit(await formatLiveSwarmStatus(topLive, options.liveBaseDir));
+				}
+				return { exitCode: 0, output: outLines.join("\n") };
+			}
+			const run = await store.loadRun(topRun!.planId);
 			if (!run) {
-				emitError(`Swarm run "${targetId}" not found.`);
+				emitError(`Swarm run "${topRun!.planId}" not found.`);
 				return { exitCode: 1, output: outLines.join("\n") };
 			}
 			if (options.json) {
