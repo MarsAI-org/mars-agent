@@ -5141,8 +5141,11 @@ export class Editor implements Component, Focusable {
 	/** Apply `selected` the way Tab does: complete it in place and chain into directories/commands. */
 	#acceptAutocompleteSelection(selected: SelectItem): void {
 		if (!this.#autocompleteProvider) return;
+		const shouldChainSlashArg = this.#isInSubmittedSlashCommandContext() && selected.value.endsWith(" ");
 		const shouldChainAutocomplete =
-			this.#isSlashCommandNameAutocompleteSelection() || isDirectoryCompletionValue(selected.value);
+			this.#isSlashCommandNameAutocompleteSelection() ||
+			shouldChainSlashArg ||
+			isDirectoryCompletionValue(selected.value);
 		const result = this.#autocompleteProvider.applyCompletion(
 			this.#state.lines,
 			this.#state.cursorLine,
@@ -5171,12 +5174,22 @@ export class Editor implements Component, Focusable {
 		prefix: string,
 		items: Array<{ value: string; label: string; description?: string }>,
 	): SelectList {
-		const layout = prefix.startsWith("/")
+		const isSlashAutocomplete = prefix.startsWith("/") || this.#isInSubmittedSlashCommandContext();
+		const layout = isSlashAutocomplete
 			? SLASH_COMMAND_SELECT_LIST_LAYOUT
 			: prefix.startsWith("@")
 				? AT_FILE_SELECT_LIST_LAYOUT
 				: AUTOCOMPLETE_SELECT_LIST_LAYOUT;
-		const list = new SelectList(items, this.#autocompleteMaxVisible, this.#theme.selectList, layout);
+		const selectTheme = isSlashAutocomplete
+			? {
+					...this.#theme.selectList,
+					symbols: {
+						...this.#theme.selectList.symbols,
+						cursor: this.#theme.selectList.symbols.boxRound.vertical === "|" ? "|" : "▎",
+					},
+				}
+			: this.#theme.selectList;
+		const list = new SelectList(items, this.#autocompleteMaxVisible, selectTheme, layout);
 		// A pointer pick on the popup (TSP `select`/`activate`) accepts it like Tab.
 		list.onSelect = item => {
 			if (this.#autocompleteList !== list) return;
@@ -5196,6 +5209,11 @@ export class Editor implements Component, Focusable {
 		const beforeCursor = currentLine.slice(0, this.#state.cursorCol);
 
 		if (this.#isInSubmittedSlashCommandContext() && !beforeCursor.trimStart().includes(" ")) {
+			await this.#handleSlashCommandCompletion();
+		} else if (
+			this.#isInSubmittedSlashCommandContext() &&
+			this.#autocompleteProvider.hasSlashArgumentCompletions?.(beforeCursor)
+		) {
 			await this.#handleSlashCommandCompletion();
 		} else if (this.#isInMidPromptSkillSlashContext()) {
 			await this.#handleSlashCommandCompletion();

@@ -28,7 +28,7 @@ import {
 	saveModelPreset,
 } from "../../config/model-presets";
 import { resolveAdvisorRoleSelection, resolveModelRoleValue } from "../../config/model-resolver";
-import { formatModelSelectorValue } from "@marsai-org/tui/overlays/model-selector";
+import { formatModelSelectorValue, type ModelSelectorComboOption } from "@marsai-org/tui/overlays/model-selector";
 import { getRoleInfo } from "../../config/model-roles";
 import { settings } from "../../config/settings";
 import { createSettingsHost } from "../../config/settings-ui";
@@ -72,6 +72,7 @@ import {
 	collectUnreportedAccounts,
 	selectReportableAccounts,
 } from "../../slash-commands/helpers/usage-accounts";
+import { buildSessionUsageSnapshot } from "../../slash-commands/helpers/usage-report";
 import { loadDailyActivity } from "../../stats/activity-client";
 import {
 	AUTO_THINKING,
@@ -96,6 +97,24 @@ import { collapseSharedUsageReports } from "@marsai-org/tui/overlays/usage-displ
 import { limitMatchesActiveAccount } from "../../slash-commands/helpers/active-oauth-account";
 import { AgentHubOverlayComponent } from "@marsai-org/tui/overlays/agent-hub";
 import { CommandPaletteComponent, type CommandPaletteItem } from "@marsai-org/tui/apps/command-palette";
+import {
+	ComboLauncherComponent,
+	type ComboLauncherItem,
+	type ComboModelChoice,
+} from "@marsai-org/tui/apps/combo-launcher";
+import {
+	applyModelCombo,
+	buildModelComboFromSelectors,
+	deleteCombo,
+	formatComboPreviewLines,
+	formatComboSummaryTag,
+	getCombo,
+	listCombos,
+	listCombosSync,
+	renameCombo,
+	type ResolvedCombo,
+	saveCombo,
+} from "../../combos";
 import { getSkillSlashCommandName } from "../../extensibility/skills";
 import { BUILTIN_SLASH_COMMAND_DEFS } from "../../slash-commands/builtin-registry";
 import { createAgentHubRuntime } from "../agent-hub-runtime";
@@ -417,10 +436,7 @@ export class SelectorController {
 			collectStoredAccounts(authStorage),
 			provider => authStorage.usage.providerFor(provider) !== undefined,
 		);
-		if (reports.length === 0 && accounts.length === 0) {
-			this.ctx.showWarning("No usage data available.");
-			return;
-		}
+		const sessionUsage = buildSessionUsageSnapshot(this.ctx.session);
 		const unavailableAccounts = collectUnreportedAccounts(reports, accounts).map(account => ({
 			provider: account.provider,
 			label: accountIdentityLabel(account),
@@ -439,6 +455,7 @@ export class SelectorController {
 		const dashboard = new UsageDashboardComponent({
 			reports,
 			unavailableAccounts,
+			sessionUsage,
 			renderDetail: (width, current) =>
 				renderUsageReports(
 					current,
@@ -599,72 +616,191 @@ export class SelectorController {
 
 	/**
 	 * Show the unified fuzzy command palette over built-in slash commands,
-	 * loaded skills, and custom/MCP prompt commands.
+	 * Mars combos, loaded skills, and custom/MCP prompt commands.
 	 */
 	showCommandPalette(onRunCommand?: (commandText: string) => void): void {
-		const items: CommandPaletteItem[] = [];
-		const seen = new Set<string>();
+		const cwd = this.ctx.sessionManager.getCwd();
+		void (async () => {
+			const items: CommandPaletteItem[] = [];
+			const seen = new Set<string>();
 
-		for (const cmd of BUILTIN_SLASH_COMMAND_DEFS) {
-			if (seen.has(cmd.name)) continue;
-			seen.add(cmd.name);
-			items.push({
-				id: `slash:${cmd.name}`,
-				label: `/${cmd.name}`,
-				category: "Slash",
-				description: cmd.description,
-				keywords: [...(cmd.aliases ?? []), ...(cmd.subcommands?.map(sub => sub.name) ?? [])],
+			for (const cmd of BUILTIN_SLASH_COMMAND_DEFS) {
+				if (seen.has(cmd.name)) continue;
+				seen.add(cmd.name);
+				items.push({
+					id: `slash:${cmd.name}`,
+					label: `/${cmd.name}`,
+					category: "Slash",
+					description: cmd.description,
+					keywords: [...(cmd.aliases ?? []), ...(cmd.subcommands?.map(sub => sub.name) ?? [])],
+				});
+			}
+
+			const combos = await listCombos({ cwd }).catch(() => []);
+			for (const { combo, source } of combos) {
+				const comboId = `combo:${combo.name}`;
+				if (seen.has(comboId)) continue;
+				seen.add(comboId);
+				const summary = formatComboSummaryTag(combo);
+				items.push({
+					id: comboId,
+					label: `/combo use ${combo.name}`,
+					category: "combo",
+					description: summary ? `[combo] ${summary} — ${combo.description}` : `[combo] ${combo.description}`,
+					keywords: [combo.name, source, summary, ...(combo.tags ?? [])].filter(Boolean),
+				});
+			}
+
+			for (const skill of this.ctx.session.skills ?? []) {
+				const slashName = getSkillSlashCommandName(skill);
+				if (seen.has(slashName)) continue;
+				seen.add(slashName);
+				items.push({
+					id: `skill:${skill.name}`,
+					label: `/${slashName}`,
+					category: "Skill",
+					description: skill.description || `Run ${skill.name} skill`,
+					keywords: [skill.name],
+				});
+			}
+
+			for (const custom of this.ctx.session.customCommands ?? []) {
+				const name = custom.command.name;
+				if (seen.has(name)) continue;
+				seen.add(name);
+				items.push({
+					id: `custom:${name}`,
+					label: `/${name}`,
+					category: custom.path?.startsWith("mcp:") ? "MCP" : "Custom",
+					description: custom.command.description,
+				});
+			}
+
+			const allowArgsMap = new Map(
+				BUILTIN_SLASH_COMMAND_DEFS.map(cmd => [`/${cmd.name}`, cmd.allowArgs === true && !cmd.subcommandOptional]),
+			);
+
+			this.showSelector(done => {
+				const palette = new CommandPaletteComponent(items, {
+					onSelect: item => {
+						done();
+						const isCombo = item.id.startsWith("combo:");
+						const needsArgs =
+							!isCombo && (allowArgsMap.get(item.label) === true || !item.id.startsWith("slash:"));
+						if (!needsArgs && onRunCommand) {
+							onRunCommand(item.label);
+						} else {
+							this.ctx.editor.setText(`${item.label} `);
+						}
+						this.ctx.ui.requestRender();
+					},
+					onCancel: () => {
+						done();
+						this.ctx.ui.requestRender();
+					},
+				});
+				return { component: palette, focus: palette };
 			});
-		}
+		})();
+	}
 
-		for (const skill of this.ctx.session.skills ?? []) {
-			const slashName = getSkillSlashCommandName(skill);
-			if (seen.has(slashName)) continue;
-			seen.add(slashName);
-			items.push({
-				id: `skill:${skill.name}`,
-				label: `/${slashName}`,
-				category: "Skill",
-				description: skill.description || `Run ${skill.name} skill`,
-				keywords: [skill.name],
+	/**
+	 * Show the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`).
+	 */
+	showComboLauncher(options?: {
+		initialMode?: "list" | "create";
+		onRunCommand?: (commandText: string) => void;
+	}): void {
+		const cwd = this.ctx.sessionManager.getCwd();
+		const onRunCommand = options?.onRunCommand;
+		void (async () => {
+			const resolved = await listCombos({ cwd });
+			const items: ComboLauncherItem[] = resolved.map(entry => ({
+				name: entry.combo.name,
+				source: entry.source,
+				description: entry.combo.description,
+				summary: formatComboSummaryTag(entry.combo),
+				tags: entry.combo.tags,
+				previewLines: formatComboPreviewLines(entry),
+			}));
+
+			const registry = this.ctx.session.modelRegistry;
+			const rawModels = registry.getAvailable();
+			const sourceModels = rawModels.length > 0 ? rawModels : registry.getAll();
+			const activeModel = this.ctx.session.model;
+			const availableModels: ComboModelChoice[] = sourceModels
+				.map(model => ({
+					selector: `${model.provider}/${model.id}`,
+					label: model.name || model.id,
+					provider: model.provider,
+					active: Boolean(activeModel && model.provider === activeModel.provider && model.id === activeModel.id),
+				}))
+				.sort((left, right) => {
+					if (left.active !== right.active) return left.active ? -1 : 1;
+					return left.selector.localeCompare(right.selector);
+				});
+
+			this.showSelector(done => {
+				const launcher = new ComboLauncherComponent({
+					items,
+					availableModels,
+					initialMode: options?.initialMode,
+					onRun: (item, runOptions) => {
+						done();
+						const cmd = runOptions.dryRun ? `/combo use ${item.name} --dry-run` : `/combo use ${item.name}`;
+						if (onRunCommand) {
+							onRunCommand(cmd);
+						} else {
+							this.ctx.editor.setText(cmd);
+						}
+						this.ctx.ui.requestRender();
+					},
+					onCreate: async draft => {
+						const combo = buildModelComboFromSelectors(draft.name, [draft.primary, ...draft.fallbacks]);
+						await saveCombo({ cwd }, combo, draft.scope);
+						this.ctx.showStatus(`Saved model combo "${combo.name}" (${draft.scope}).`);
+						this.ctx.ui.requestRender();
+						return {
+							name: combo.name,
+							source: draft.scope,
+							description: combo.description,
+							summary: formatComboSummaryTag(combo),
+							tags: combo.tags,
+							previewLines: formatComboPreviewLines({ combo, source: draft.scope }),
+						};
+					},
+					onRename: async (item, newName) => {
+						const renamed = await renameCombo({ cwd }, item.name, newName, item.source);
+						if (!renamed) return null;
+						this.ctx.showStatus(
+							`Renamed model combo "${item.name}" -> "${renamed.combo.name}" (${item.source}).`,
+						);
+						this.ctx.ui.requestRender();
+						return {
+							name: renamed.combo.name,
+							source: renamed.source,
+							description: renamed.combo.description,
+							summary: formatComboSummaryTag(renamed.combo),
+							tags: renamed.combo.tags,
+							previewLines: formatComboPreviewLines(renamed),
+						};
+					},
+					onDelete: item => {
+						void deleteCombo({ cwd }, item.name, item.source).then(res => {
+							if (res.deleted) {
+								this.ctx.showStatus(`Deleted model combo "${item.name}" from ${item.source} store.`);
+							}
+						});
+						return true;
+					},
+					onClose: () => {
+						done();
+						this.ctx.ui.requestRender();
+					},
+				});
+				return { component: launcher, focus: launcher };
 			});
-		}
-
-		for (const custom of this.ctx.session.customCommands ?? []) {
-			const name = custom.command.name;
-			if (seen.has(name)) continue;
-			seen.add(name);
-			items.push({
-				id: `custom:${name}`,
-				label: `/${name}`,
-				category: custom.path?.startsWith("mcp:") ? "MCP" : "Custom",
-				description: custom.command.description,
-			});
-		}
-
-		const allowArgsMap = new Map(
-			BUILTIN_SLASH_COMMAND_DEFS.map(cmd => [`/${cmd.name}`, cmd.allowArgs === true && !cmd.subcommandOptional]),
-		);
-
-		this.showSelector(done => {
-			const palette = new CommandPaletteComponent(items, {
-				onSelect: item => {
-					done();
-					const needsArgs = allowArgsMap.get(item.label) === true || !item.id.startsWith("slash:");
-					if (!needsArgs && onRunCommand) {
-						onRunCommand(item.label);
-					} else {
-						this.ctx.editor.setText(`${item.label} `);
-					}
-					this.ctx.ui.requestRender();
-				},
-				onCancel: () => {
-					done();
-					this.ctx.ui.requestRender();
-				},
-			});
-			return { component: palette, focus: palette };
-		});
+		})();
 	}
 
 	/**
@@ -864,6 +1000,67 @@ export class SelectorController {
 		await switchAfterCompaction(outcome);
 	}
 
+	#loadModelSelectorCombos(): ModelSelectorComboOption[] {
+		const cwd = this.ctx.sessionManager.getCwd();
+		return listCombosSync({ cwd }).map(entry => ({
+			name: entry.combo.name,
+			description: entry.combo.description,
+			summary: formatComboSummaryTag(entry.combo) || undefined,
+			source: entry.source,
+		}));
+	}
+
+	/**
+	 * Shared Model Combo activation path used by `/combo use`, Combo Launcher
+	 * `Enter`/`Activate`, `Alt+K` Command Palette, `/model`, and `Alt+P`.
+	 * Applies role/thinking/fallback settings, switches the live session model
+	 * to `modelRoles.default`, invalidates the status line, and surfaces an
+	 * actionable error if the target model is not available.
+	 */
+	async activateCombo(resolved: ResolvedCombo): Promise<void> {
+		const result = applyModelCombo(resolved.combo, this.ctx.settings);
+		const defaultRole = resolved.combo.modelRoles.default;
+		let switchedSelector: string | undefined;
+
+		if (defaultRole) {
+			const available = this.ctx.session.modelRegistry.getAvailable();
+			const match = resolveModelRoleValue(defaultRole, available, { settings: this.ctx.settings });
+			if (!match.model) {
+				this.ctx.statusLine.invalidate();
+				this.ctx.showError(
+					`Combo "${resolved.combo.name}": model "${defaultRole}" is not available (no credentials? Run /login or check provider API key).`,
+				);
+				this.ctx.ui.requestRender();
+				return;
+			}
+			const configuredThinking =
+				match.thinkingLevel ??
+				(result.appliedThinkingLevel ? parseConfiguredThinkingLevel(result.appliedThinkingLevel) : undefined);
+			await this.switchSessionModel(match.model, configuredThinking);
+			switchedSelector = `${match.model.provider}/${match.model.id}`;
+		}
+
+		this.ctx.statusLine.invalidate();
+		const chainsCount = Object.keys(result.appliedFallbackChains).length;
+		const suffixParts: string[] = [];
+		if (result.appliedThinkingLevel) suffixParts.push(`thinking=${result.appliedThinkingLevel}`);
+		if (chainsCount > 0) suffixParts.push(`${chainsCount} fallback chain${chainsCount === 1 ? "" : "s"}`);
+		const extra = suffixParts.length > 0 ? ` (${suffixParts.join(" · ")})` : "";
+		const targetLabel = switchedSelector ? ` -> ${switchedSelector}` : "";
+		this.ctx.showStatus(`Activated model combo "${resolved.combo.name}"${targetLabel}${extra}`);
+		this.ctx.ui.requestRender();
+	}
+
+	async #activateComboByName(name: string): Promise<void> {
+		const cwd = this.ctx.sessionManager.getCwd();
+		const resolved = await getCombo({ cwd }, name);
+		if (!resolved) {
+			this.ctx.showError(`Model combo "${name}" not found.`);
+			return;
+		}
+		await this.activateCombo(resolved);
+	}
+
 	/**
 	 * Compact session-only model picker (alt+p / `/switch`): a floating
 	 * bottom-anchored overlay over the transcript. The current model is
@@ -941,11 +1138,17 @@ export class SelectorController {
 					this.ctx.statusLine.invalidate();
 					this.ctx.updateEditorBorderColor();
 				},
+				onSelectCombo: async comboName => {
+					if (!isCurrent()) return;
+					done();
+					await this.#activateComboByName(comboName);
+				},
 				onCancel: done,
 			},
 			{
 				currentContextTokens,
 				currentSelector,
+				combos: this.#loadModelSelectorCombos(),
 				taskModeKeys: this.ctx.keybindings.getKeys("app.model.selectTemporary"),
 				taskSelector,
 				quickRoles: quickRoleCycle?.models,
@@ -1256,10 +1459,15 @@ export class SelectorController {
 						hub?.refreshAfterExternalMutation();
 					}
 				},
+				onSelectCombo: async comboName => {
+					done();
+					await this.#activateComboByName(comboName);
+				},
 				onCancel: () => done(),
 			},
 			{
 				initialProviderId: hubOptions.initialProviderId,
+				combos: this.#loadModelSelectorCombos(),
 				currentSelector: this.ctx.session.model
 					? `${this.ctx.session.model.provider}/${this.ctx.session.model.id}`
 					: undefined,

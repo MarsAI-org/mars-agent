@@ -3312,10 +3312,12 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 		const bandCap = layout === "band" && capsVisible ? theme.sep.powerlineCapLeft : "";
 		const bandCapWidth = bandCap ? separators.bandCapWidth : 0;
 
+		const compactNarrow = topFillWidth > 0 && topFillWidth < 60;
+		const sepPadding = compactNarrow ? 0 : 2;
 		const groupWidth = (widths: number[], capWidth: number, sepWidth: number): number => {
 			if (widths.length === 0) return 0;
 			const partsWidth = widths.reduce((sum, partWidth) => sum + partWidth, 0);
-			const sepTotal = (widths.length - 1) * (sepWidth + 2);
+			const sepTotal = (widths.length - 1) * (sepWidth + sepPadding);
 			return partsWidth + sepTotal + 2 + capWidth;
 		};
 
@@ -3359,11 +3361,28 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 					rightWidths[nameIdx] = nameWidth;
 				}
 			}
+			const rightOverflowDropIndex = (): number => {
+				const prefixCount = right.length - rightSegIds.length;
+				// Drop lower-priority right segments before critical context_pct telemetry.
+				const dropOrder: readonly StatusLineSegmentId[] = ["session_name", "time", "time_spent", "cost"];
+				for (const candidate of dropOrder) {
+					const segIdx = rightSegIds.indexOf(candidate);
+					if (segIdx >= 0) return prefixCount + segIdx;
+				}
+				for (let i = rightSegIds.length - 1; i >= 0; i--) {
+					if (rightSegIds[i] !== "context_pct") return prefixCount + i;
+				}
+				return right.length - 1;
+			};
+
 			while (totalWidth() > topFillWidth && right.length > 0) {
-				const removedWidth = rightWidths[right.length - 1];
-				right.pop();
-				rightWidths.pop();
-				rightWidth = right.length > 0 ? rightWidth - removedWidth - rightSepWidth - 2 : 0;
+				const dropIdx = rightOverflowDropIndex();
+				const prefixCount = right.length - rightSegIds.length;
+				const removedWidth = rightWidths[dropIdx];
+				right.splice(dropIdx, 1);
+				rightWidths.splice(dropIdx, 1);
+				if (dropIdx >= prefixCount) rightSegIds.splice(dropIdx - prefixCount, 1);
+				rightWidth = right.length > 0 ? rightWidth - removedWidth - rightSepWidth - sepPadding : 0;
 			}
 			// Shrink path before dropping left segments — path is the only elastic segment
 			const pathIdx = leftSegIds.indexOf("path");
@@ -3418,7 +3437,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 				left.splice(dropIdx, 1);
 				leftWidths.splice(dropIdx, 1);
 				leftSegIds.splice(dropIdx, 1);
-				leftWidth = left.length > 0 ? leftWidth - removedWidth - leftSepWidth - 2 : 0;
+				leftWidth = left.length > 0 ? leftWidth - removedWidth - leftSepWidth - sepPadding : 0;
 			}
 		}
 
@@ -3438,8 +3457,9 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 					? `${capPrefix}${this.#focusedAgentId ? "\x1b[22m" : ""}${bandCap}\x1b[0m`
 					: "";
 
+			const joiner = compactNarrow ? `${sepAnsi}${sep}${fgAnsi}` : ` ${sepAnsi}${sep}${fgAnsi} `;
 			let content = bgAnsi + fgAnsi;
-			content += ` ${parts.join(` ${sepAnsi}${sep}${fgAnsi} `)} `;
+			content += ` ${parts.join(joiner)} `;
 			content += "\x1b[0m";
 
 			if (direction === "right") return capText + content;

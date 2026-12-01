@@ -103,6 +103,14 @@
 			"types": "./src/cli/commands/*.ts",
 			"import": "./src/cli/commands/*.ts"
 		},
+		"./combos": {
+			"types": "./src/combos/index.ts",
+			"import": "./src/combos/index.ts"
+		},
+		"./combos/*": {
+			"types": "./src/combos/*.ts",
+			"import": "./src/combos/*.ts"
+		},
 		"./commands/*": {
 			"types": "./src/commands/*.ts",
 			"import": "./src/commands/*.ts"

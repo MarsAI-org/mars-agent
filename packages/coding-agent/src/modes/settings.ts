@@ -20,7 +20,7 @@ import { applyHyperlinkSetting } from "@marsai-org/tui/render/hyperlink";
 import { setInlineImageMaxColumns, setInlineImageMaxRows } from "@marsai-org/tui/render/render-utils";
 import { setShimmerMode } from "@marsai-org/tui/theme/shimmer";
 import { setAutoThemeMapping, setColorBlindMode, setSymbolPreset } from "@marsai-org/tui/theme/theme";
-import { DEFAULT_MAX_FPS, parseMaxFps, setMaxFps } from "@marsai-org/tui/frame-rate";
+import { parseMaxFps, setMaxFps } from "@marsai-org/tui/frame-rate";
 import { setMotionEffects } from "@marsai-org/tui/motion-effects";
 import { parseSpinnerInterval, setSpinnerInterval } from "@marsai-org/tui/spinner-clock";
 
@@ -611,7 +611,7 @@ export const cfgTuiSpinnerInterval = register({
 export const cfgTuiMaxFps = register({
 	id: "tui.maxFps",
 	type: "number",
-	default: DEFAULT_MAX_FPS,
+	default: 60,
 	env: "PI_MAX_FPS",
 	validate: raw => {
 		if (raw !== undefined && raw !== null) parseMaxFps(raw);
@@ -622,9 +622,10 @@ export const cfgTuiMaxFps = register({
 		group: "Display",
 		label: "Max Frames Per Second",
 		description:
-			"Ceiling on how often the TUI repaints, streaming text included. Keystroke echo keeps 30 fps, so the pane you type in stays responsive",
+			"Ceiling on how often the TUI repaints, streaming text included. Keystroke echo stays responsive even at lower ceilings",
 		options: [
-			{ value: "30", label: "30 fps", description: "Default" },
+			{ value: "60", label: "60 fps", description: "Default (smooth)" },
+			{ value: "30", label: "30 fps" },
 			{ value: "15", label: "15 fps" },
 			{ value: "4", label: "4 fps", description: "Quiet, for many panes" },
 			{ value: "1", label: "1 fps", description: "Minimum" },

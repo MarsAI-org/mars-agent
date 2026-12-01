@@ -5,6 +5,7 @@ import type { AutocompleteItem } from "@marsai-org/tui";
 import { getMCPConfigPath, getProjectDir, logger, sanitizeText } from "@marsai-org/utils";
 import { formatModelRoleAlias, getKnownRoleIds } from "../config/model-roles";
 import { cfgCycleOrder } from "../config/model-settings";
+import { formatComboSummaryTag, listCombos } from "../combos";
 import { readMCPConfigFile } from "../mcp/config-writer";
 import { collectMcpServerNames } from "../modes/controllers/mcp-command-controller";
 import { InternalUrlRouter } from "../internal-urls";
@@ -45,47 +46,122 @@ export function buildArgumentCompletions(
 	options: SubcommandCompletionOptions = {},
 ): (prefix: string) => AutocompleteItem[] | null {
 	return (argumentPrefix: string) => {
-		if (argumentPrefix.includes(" ")) return null; // past the subcommand
-		if (options.optional && argumentPrefix.length === 0) return null;
-		const lower = argumentPrefix.toLowerCase();
-		const matches = subcommands
-			.filter(s => s.name.startsWith(lower))
-			.map(s => ({
-				value: `${s.name} `,
-				label: s.name,
-				description: s.description,
-				hint: subcommandRemainderHint(s, lower),
-			}));
+		const trimmed = argumentPrefix.trimStart();
+		if (trimmed.includes(" ")) return null; // past the subcommand
+		if (options.optional && trimmed.length === 0) return null;
+		const lower = trimmed.toLowerCase();
+		const prefixMatches = subcommands.filter(s => s.name.startsWith(lower));
+		const matched = prefixMatches.length > 0 ? prefixMatches : subcommands.filter(s => s.name.includes(lower));
+		const matches = matched.map(s => ({
+			value: `${s.name} `,
+			label: s.name,
+			description: s.description,
+			hint: s.name.startsWith(lower) ? subcommandRemainderHint(s, lower) : undefined,
+		}));
 		return matches.length > 0 ? matches : null;
 	};
 }
 
 /**
  * Build getArgumentCompletions for `/theme`: completes subcommands (`preview`,
- * `set`, `list`) first, then installed theme names after `preview ` or `set `.
+ * `set`, `list`) first, then installed theme names after `preview ` or `set `
+ * (ranking prefix matches ahead of substring matches so `obsidian` finds `mars-obsidian`).
  */
 export function buildThemeArgumentCompletions(
 	subcommands: SubcommandDef[],
 ): (prefix: string) => AutocompleteItem[] | null | Promise<AutocompleteItem[] | null> {
 	const completeSubcommands = buildArgumentCompletions(subcommands);
 	return async (argumentPrefix: string) => {
-		if (!argumentPrefix.includes(" ")) {
-			return completeSubcommands(argumentPrefix);
+		const trimmed = argumentPrefix.trimStart();
+		if (!trimmed.includes(" ")) {
+			return completeSubcommands(trimmed);
 		}
-		const match = /^(preview|set)\s+(\S*)$/i.exec(argumentPrefix);
+		const match = /^(preview|set)\s+(\S*)$/i.exec(trimmed);
 		if (!match) return null;
 		const subcommand = match[1]!.toLowerCase();
 		const prefix = match[2]!.toLowerCase();
 		const current = getCurrentThemeName();
 		const themes = await getAvailableThemes();
-		const matches = themes
-			.filter(name => name.toLowerCase().startsWith(prefix))
-			.map(name => ({
-				value: `${subcommand} ${name}`,
-				label: name,
-				description: name === current ? "Current theme" : undefined,
-			}));
+		const prefixMatches = themes.filter(name => name.toLowerCase().startsWith(prefix));
+		const substringMatches =
+			prefix.length > 0
+				? themes.filter(name => !name.toLowerCase().startsWith(prefix) && name.toLowerCase().includes(prefix))
+				: [];
+		const matches = [...prefixMatches, ...substringMatches].map(name => ({
+			value: `${subcommand} ${name}`,
+			label: name,
+			description: name === current ? "Current theme" : undefined,
+		}));
 		return matches.length > 0 ? matches : null;
+	};
+}
+
+/**
+ * Build getArgumentCompletions for `/combo`: completes subcommands first,
+ * saved model combo names after `use`/`run`/`show`/`inspect`/`delete`/`rm`,
+ * and available model selectors after `create <name> ...`.
+ */
+export function buildComboArgumentCompletions(
+	subcommands: SubcommandDef[],
+	runtime?: TuiSlashCommandRuntime,
+	options: SubcommandCompletionOptions = {},
+): (argumentPrefix: string) => AutocompleteItem[] | null | Promise<AutocompleteItem[] | null> {
+	const completeSubcommands = buildArgumentCompletions(subcommands, options);
+	const modelCompletions = runtime ? buildModelSelectorCompletions(runtime) : undefined;
+	return async (argumentPrefix: string) => {
+		const trimmed = argumentPrefix.trimStart();
+		if (!trimmed.includes(" ")) {
+			return completeSubcommands(trimmed);
+		}
+		const match = /^(\S+)\s+(.*)$/.exec(trimmed);
+		if (!match) return null;
+		const verb = match[1]!.toLowerCase();
+		const rest = match[2] ?? "";
+		if (
+			verb === "use" ||
+			verb === "run" ||
+			verb === "show" ||
+			verb === "inspect" ||
+			verb === "rename" ||
+			verb === "mv" ||
+			verb === "delete" ||
+			verb === "rm"
+		) {
+			const cleanRest = rest.trimStart();
+			if (cleanRest.includes(" ")) return null;
+			const lower = cleanRest.toLowerCase();
+			const cwd = runtime ? runtime.ctx.sessionManager.getCwd() : process.cwd();
+			const combos = await listCombos({ cwd }).catch(() => []);
+			const prefixMatches = combos.filter(entry => entry.combo.name.toLowerCase().startsWith(lower));
+			const substringMatches =
+				lower.length > 0
+					? combos.filter(
+							entry =>
+								!entry.combo.name.toLowerCase().startsWith(lower) &&
+								entry.combo.name.toLowerCase().includes(lower),
+						)
+					: [];
+			const items = [...prefixMatches, ...substringMatches].map(entry => ({
+				value: `${verb} ${entry.combo.name} `,
+				label: entry.combo.name,
+				description: formatComboSummaryTag(entry.combo) || entry.combo.description,
+			}));
+			return items.length > 0 ? items : null;
+		}
+		if (verb === "create" && modelCompletions) {
+			const spaceIdx = rest.lastIndexOf(" ");
+			if (spaceIdx === -1) return null;
+			const before = rest.slice(0, spaceIdx + 1);
+			const currentToken = rest.slice(spaceIdx + 1);
+			if (currentToken.startsWith("-")) return null;
+			const candidates = modelCompletions(currentToken);
+			if (!candidates || candidates.length === 0) return null;
+			return candidates.map(item => ({
+				...item,
+				value: `create ${before}${item.value.trim()} `,
+			}));
+		}
+		return null;
 	};
 }
 

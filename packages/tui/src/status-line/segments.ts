@@ -876,6 +876,18 @@ const costSegment: StatusLineSegment = {
 	},
 };
 
+/** Render a compact 5-cell context micro-meter (`▰▰▱▱▱` or `[##---]` in ASCII). */
+function renderContextMicroMeter(pct: number): string {
+	const clamped = Math.min(100, Math.max(0, pct));
+	const filled = Math.round(clamped / 20);
+	const empty = 5 - filled;
+	const fillTone: ThemeColor = clamped >= 85 ? "error" : clamped >= 65 ? "warning" : "accent";
+	if (theme.getSymbolPreset() === "ascii") {
+		return `${theme.fg("dim", "[")}${theme.fg(fillTone, "#".repeat(filled))}${theme.fg("dim", `${"-".repeat(empty)}]`)}`;
+	}
+	return `${theme.fg(fillTone, "▰".repeat(filled))}${theme.fg("dim", "▱".repeat(empty))}`;
+}
+
 const contextPctSegment: StatusLineSegment = {
 	id: "context_pct",
 	render(ctx) {
@@ -904,7 +916,10 @@ const contextPctSegment: StatusLineSegment = {
 			color,
 			pct === null && window > 0 ? formatNumber(window) : formatContextUsage(pct, window, ctx.contextTokens),
 		);
-		const content = withIcon(theme.icon.context, `${text}${autoIcon}`);
+		const content =
+			pct !== null && ctx.width >= 60
+				? `${renderContextMicroMeter(pct)} ${text}${autoIcon}`
+				: withIcon(theme.icon.context, `${text}${autoIcon}`);
 
 		return { content, visible: true };
 	},

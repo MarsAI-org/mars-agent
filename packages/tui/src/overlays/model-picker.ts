@@ -23,6 +23,7 @@ import {
 import type { ModelBrowserRegistry, ModelBrowserSource } from "./model-browser";
 import { AUTO_THINKING, type ConfiguredThinkingLevel } from "../thinking";
 import type { ScopedModelItem } from "./model-hub";
+import type { ModelSelectorComboOption } from "./model-selector";
 import { bottomBorder, row, topBorder } from "../chrome/overlay-box";
 import { resolveSegmentPalette } from "../chrome/segment-track";
 import { formatKeyHint } from "../app-keybindings";
@@ -32,6 +33,8 @@ import type { DescribeContext, NativeNode, NativeUiEvent } from "../native/node"
 import { CLOSE_ACTION, picker, pickerAction, pickerEvent } from "../native/picker";
 import type { TspPickerLevel, TspPickerScope } from "@marsai-org/wire";
 import { actionHint, hintsRow, type NativeHint } from "../native/overlay";
+
+export type { ModelSelectorComboOption } from "./model-selector";
 
 /** Configured role resolved to a concrete model. */
 export interface ResolvedRoleModel {
@@ -71,11 +74,15 @@ export interface ModelPickerCallbacks {
 	 * (clamped to that model) as the session's thinking level. {@link onCancel} follows.
 	 */
 	onKeepThinking?: (level: ConfiguredThinkingLevel) => void;
+	/** A saved Model Combo was chosen in session mode. */
+	onSelectCombo?: (name: string) => void | Promise<void>;
 	/** The picker was dismissed. */
 	onCancel: () => void;
 }
 
 export interface ModelPickerOptions {
+	/** Saved Model Combos surfaced alongside models in session mode. */
+	combos?: readonly ModelSelectorComboOption[];
 	/** Session token count; models with smaller context windows are grayed and compact-first on pick. */
 	currentContextTokens?: number;
 	/** `provider/id` of the session's active model; highlighted and preselected. */
@@ -216,6 +223,8 @@ export class ModelPickerComponent implements Component {
 	#currentSelector: string | undefined;
 	#currentQuickRoleSelector: string | undefined;
 	#modelItems: ModelBrowserItem[] = [];
+	#comboItems: ModelBrowserItem[] = [];
+	#combos = new Map<string, ModelSelectorComboOption>();
 	#quickRoleItems: ModelBrowserItem[] = [];
 	#quickRoles = new Map<string, ResolvedRoleModel>();
 	#roleMode = false;
@@ -263,6 +272,7 @@ export class ModelPickerComponent implements Component {
 			this.#taskModeKey = options.taskModeKeys?.[0];
 			for (const key of options.taskModeKeys ?? []) addKeyAliases(this.#taskMatchKeys, key);
 		}
+		this.#comboItems = this.#buildComboItems(options.combos ?? []);
 		this.#quickRoleItems = this.#buildQuickRoleItems(
 			options.quickRoles ?? [],
 			options.quickRoleOrder ?? options.quickRoles?.map(entry => entry.role) ?? [],
@@ -279,6 +289,11 @@ export class ModelPickerComponent implements Component {
 		// The rail's logos name each row's provider: the rows show the model id alone.
 		this.#browser.setPickerProvider(false);
 		this.#browser.onActivate = item => {
+			const combo = this.#combos.get(item.selector);
+			if (combo) {
+				void callbacks.onSelectCombo?.(combo.name);
+				return;
+			}
 			const quickRole = this.#quickRoles.get(item.selector);
 			if (quickRole) {
 				callbacks.onPickRole?.(quickRole);
@@ -346,6 +361,36 @@ export class ModelPickerComponent implements Component {
 		this.#syncItemsForQuery(this.#browser.query, true);
 	}
 
+	/** Build virtual `combo:<name>` rows for saved Model Combos in session mode. */
+	#buildComboItems(combos: readonly ModelSelectorComboOption[]): ModelBrowserItem[] {
+		this.#combos.clear();
+		return combos.map(combo => {
+			const selector = `combo:${combo.name}`;
+			this.#combos.set(selector, combo);
+			const syntheticModel: Model = {
+				id: combo.name,
+				name: combo.summary ? `${combo.name} · ${combo.summary}` : combo.name,
+				api: "openai-completions",
+				provider: "combo",
+				baseUrl: "",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: Number.MAX_SAFE_INTEGER,
+				maxTokens: 0,
+				identity: { class: "combo" },
+				compat: undefined,
+			};
+			return {
+				provider: "combo",
+				id: combo.summary ? `${combo.name} (${combo.summary})` : combo.name,
+				model: syntheticModel,
+				selector,
+				labelColor: "accent",
+			};
+		});
+	}
+
 	/** Build virtual `@role` rows, colored by their ctrl+p segment position. */
 	#buildQuickRoleItems(
 		quickRoles: ReadonlyArray<ResolvedRoleModel>,
@@ -397,7 +442,9 @@ export class ModelPickerComponent implements Component {
 	/** The model rows of the active scope; a provider scope that lost its models falls back to All. */
 	#scopedModelItems(): ModelBrowserItem[] {
 		const source = this.#modelItems;
-		if (this.#scope === ALL_SCOPE) return source;
+		if (this.#scope === ALL_SCOPE) {
+			return !this.#taskMode && this.#comboItems.length > 0 ? [...this.#comboItems, ...source] : source;
+		}
 		const memo = this.#scopeItems;
 		if (memo?.source === source && memo.scope === this.#scope) return memo.items;
 		const provider = this.#scope.slice(PROVIDER_SCOPE.length);
@@ -456,8 +503,9 @@ export class ModelPickerComponent implements Component {
 	#slider(): ThinkingSlider | undefined {
 		const levelFor = this.#thinkingLevelFor;
 		if (!levelFor || this.#mode() !== "session" || this.#browser.pickerSelected === null) return undefined;
-		const model = this.#browser.getSelected()?.model;
-		if (!model) return undefined;
+		const selected = this.#browser.getSelected();
+		if (!selected || this.#combos.has(selected.selector)) return undefined;
+		const model = selected.model;
 		return thinkingSlider(model, this.#thinking ?? levelFor(model));
 	}
 

@@ -1,6 +1,6 @@
 import { type SelectItem, SelectList, type SgrMouseEvent } from "../index";
-import { getSelectListTheme } from "../theme/theme";
-import { OverlayPanel } from "../chrome/overlay-box";
+import { getSelectListTheme, theme } from "../theme/theme";
+import { OverlayPanel, PanelDivider, PanelRows } from "../chrome/overlay-box";
 import { routeSelectListMouseWithTopBorder } from "../chrome/select-list-mouse-routing";
 import type { DescribeContext, NativeNode, NativeUiEvent } from "../native/node";
 import { type SelectPickerOptions, SelectListSheet } from "../native/picker";
@@ -38,7 +38,9 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		onCancel: () => void,
 		onPreview: (themeName: string) => void,
 	) {
-		super("Theme", "omp.overlay.theme");
+		const ascii = theme.getSymbolPreset() === "ascii";
+		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
+		super(`${marsMark} Theme`, "omp.overlay.theme");
 		this.#onPreview = onPreview;
 
 		const marsPriority: Record<string, number> = {
@@ -60,9 +62,9 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		const themeItems: SelectItem[] = orderedThemes.map(name => {
 			const marsTag =
 				name === "mars-obsidian" || name === "dark"
-					? "Mars dark · Obsidian"
+					? `${marsMark} Mars dark · Obsidian`
 					: name === "mars-alabaster" || name === "light"
-						? "Mars light · Alabaster"
+						? `${marsMark} Mars light · Alabaster`
 						: undefined;
 			const description =
 				name === currentTheme
@@ -79,8 +81,13 @@ export class ThemeSelectorComponent extends OverlayPanel {
 			};
 		});
 
-		// Create selector
-		this.#selectList = new SelectList(themeItems, 10, getSelectListTheme());
+		// Create selector with Mars terracotta left focus rail on the selected row
+		const baseTheme = getSelectListTheme();
+		const focusRail = ascii ? "| " : "▎ ";
+		this.#selectList = new SelectList(themeItems, 10, {
+			...baseTheme,
+			selectedPrefix: () => theme.bold(theme.fg("accent", focusRail)),
+		});
 
 		// Preselect current theme
 		const currentIndex = orderedThemes.indexOf(currentTheme);
@@ -101,6 +108,17 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		};
 
 		this.addChild(this.#selectList);
+		this.addChild(new PanelDivider());
+		const footer = new PanelRows();
+		footer.setHeight(1);
+		const sep = theme.fg("borderMuted", ascii ? " | " : " · ");
+		const hint = [
+			`${theme.bold(theme.fg("text", ascii ? "Up/Dn" : "↑↓"))} ${theme.fg("dim", "preview")}`,
+			`${theme.bold(theme.fg("text", "Enter"))} ${theme.fg("dim", "apply")}`,
+			`${theme.bold(theme.fg("text", "Esc"))} ${theme.fg("dim", "cancel")}`,
+		].join(sep);
+		footer.setLines([hint]);
+		this.addChild(footer);
 		// The picker checks the current theme, so its "(current)" text stays in the terminal list.
 		const options = themePickerOptions("Theme", currentTheme);
 		this.#sheet = new SelectListSheet(this.#selectList, {

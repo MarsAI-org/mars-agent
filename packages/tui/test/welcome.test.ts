@@ -168,12 +168,14 @@ describe("WelcomeComponent", () => {
 		expect(narrow.join("\n")).not.toContain("palette");
 	});
 
-	it("renders a centered Mars shortcut hint line below the tip at >= 50 columns", () => {
-		const wide = new WelcomeComponent("1.0.0").render(80).map(row => Bun.stripANSI(row));
+	it("renders a centered Mars subtitle and keycap shortcut pills at >= 50 columns", () => {
+		const wide = new WelcomeComponent("1.0.0").render(100).map(row => Bun.stripANSI(row));
+		expect(wide.some(row => row.includes("MARS") && row.includes("TERMINAL INSTRUMENT"))).toBe(true);
 		const hintRow = wide.at(-1) ?? "";
 		expect(hintRow).toContain("palette");
 		expect(hintRow).toContain("swarm");
+		expect(hintRow).toContain("/usage");
 		expect(hintRow).toContain("/theme");
-		expect(visibleWidth(hintRow)).toBeLessThanOrEqual(80);
+		expect(visibleWidth(hintRow)).toBeLessThanOrEqual(100);
 	});
 });

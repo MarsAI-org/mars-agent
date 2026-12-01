@@ -5,9 +5,9 @@ import { LRUCache } from "@marsai-org/utils/lru";
 import { formatThinkingForDisplay, hasDisplayableThinking } from "@marsai-org/tui/chat/thinking-display";
 import type { AssistantMessageComponent } from "@marsai-org/tui/chat/assistant-message";
 
-export const STREAMING_REVEAL_FRAME_MS = 1000 / 30;
+export const STREAMING_REVEAL_FRAME_MS = 1000 / 60;
 export const MIN_STEP = 3;
-export const CATCHUP_FRAMES = 8;
+export const CATCHUP_FRAMES = 6;
 
 type AssistantContentBlock = AssistantMessage["content"][number];
 type DisplayThinkingContentBlock = Extract<AssistantContentBlock, { type: "thinking" }> & { rawThinking?: string };

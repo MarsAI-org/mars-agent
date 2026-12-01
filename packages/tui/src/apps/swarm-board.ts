@@ -627,16 +627,20 @@ export class SwarmBoardComponent implements Component {
 			statsParts.push(`${bar} ${paint("text", `${doneTasks}/${tasks.length}`)} ${paint("dim", "tasks")}`);
 		}
 		statsParts.push(paint("muted", `${workers.length} ${workers.length === 1 ? "worker" : "workers"}`));
-		statsParts.push(working > 0 ? paint("accent", `${working} working`) : paint("dim", "0 working"));
+		statsParts.push(
+			working > 0
+				? paintBold("accent", `${ascii ? "*" : "●"} ${working} working`)
+				: paint("dim", `${ascii ? "-" : "○"} 0 working`),
+		);
 		if (stalled > 0) {
-			statsParts.push(paintBold("warning", `${stalled} stalled`));
+			statsParts.push(paintBold("warning", `${ascii ? "!" : "⚠"} ${stalled} stalled`));
 		}
-		statsParts.push(paint("muted", `${waiting} waiting`));
+		statsParts.push(paint("muted", `${ascii ? "o" : "○"} ${waiting} waiting`));
 		statsParts.push(paint("dim", `#${posts} ${posts === 1 ? "post" : "posts"}`));
 
-		const right = statsParts.join(paint("dim", " · "));
+		const right = statsParts.join(paint("borderMuted", ascii ? " | " : " · "));
 		const marsGlyph = ascii ? "*" : "◉";
-		const prefix = ` ${paintBold("accent", `${marsGlyph} swarm`)} ${paint("dim", "·")} `;
+		const prefix = ` ${paintBold("accent", `${marsGlyph} SWARM BOARD`)} ${paint("borderMuted", ascii ? "|" : "·")} `;
 		const titleText = cleanText(this.#snapshot.title || this.#snapshot.swarmId || "live session");
 		const rightW = visibleWidth(right);
 		const prefixW = visibleWidth(prefix);
@@ -667,29 +671,32 @@ export class SwarmBoardComponent implements Component {
 			selected.workspace === "worktree" &&
 			selected.state !== "killed",
 		);
+		const ascii = isAsciiPreset();
+		const keycap = (key: string, action: string): string => `${paintBold("text", key)} ${paint("dim", action)}`;
 		const parts: string[] = [
-			`${formatKeyHint("tab")} focus (${this.#focus})`,
-			`${formatKeyHints(["up", "down"])} ${this.#focus === "roster" ? "select" : "scroll"}`,
+			keycap(formatKeyHint("tab"), `focus (${this.#focus})`),
+			keycap(formatKeyHints(["up", "down"]), this.#focus === "roster" ? "select" : "scroll"),
 		];
 		if (this.#focus !== "roster") {
-			parts.push(`${formatKeyHints(["pageUp", "pageDown"])} page`);
-			parts.push("g/G top/end");
+			parts.push(keycap(formatKeyHints(["pageUp", "pageDown"]), "page"));
+			parts.push(keycap("g/G", "top/end"));
 		}
-		parts.push(`f ${this.#filterBySelected ? "all msgs" : "filter"}`);
+		parts.push(keycap("f", this.#filterBySelected ? "all msgs" : "filter"));
 		if (this.#callbacks.postMessage) {
-			parts.push("m post");
+			parts.push(keycap("m", "message"));
 		}
 		if (canLand) {
-			parts.push(`l land ${cleanText(selected?.name)}`);
+			parts.push(keycap("l", `land ${cleanText(selected?.name)}`));
 		}
 		if (canKill) {
-			parts.push(`${this.#focus === "roster" ? "k" : "K"} kill ${cleanText(selected?.name)}`);
+			parts.push(keycap(this.#focus === "roster" ? "k" : "K", `kill ${cleanText(selected?.name)}`));
 		}
 		if (this.#callbacks.stopAll) {
-			parts.push(`${formatKeyHint("ctrl+x")} stop all`);
+			parts.push(keycap(formatKeyHint("ctrl+x"), "stop all"));
 		}
-		parts.push(`${formatKeyHints(["q", "escape"])} close`);
-		return truncateToWidth(paint("dim", ` ${parts.join(" · ")}`), width, "");
+		parts.push(keycap(formatKeyHints(["q", "escape"]), "close"));
+		const sep = paint("borderMuted", ascii ? " | " : " · ");
+		return truncateToWidth(` ${parts.join(sep)}`, width, "");
 	}
 
 	#renderWideBody(width: number, bodyHeight: number): string[] {
@@ -758,7 +765,7 @@ export class SwarmBoardComponent implements Component {
 			const actualIndex = startIndex + i;
 			const isSelected = actualIndex === this.#selectedIndex;
 			const badge = memberBadge(member.state, this.#spinnerIndex);
-			const cursor = isSelected ? paintBold("accent", ascii ? ">" : "❯") : " ";
+			const cursor = isSelected ? paintBold("accent", ascii ? ">" : "▎") : " ";
 			const name = cleanText(member.name);
 			const paintedName = isSelected
 				? paintBold("accent", name)

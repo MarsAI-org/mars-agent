@@ -305,6 +305,11 @@ export interface AutocompleteProvider {
 	 */
 	trySyncSlashCompletion?(textBeforeCursor: string): { items: AutocompleteItem[]; prefix: string } | null;
 	/**
+	 * True when `textBeforeCursor` is inside arguments of a registered slash command
+	 * that declares `getArgumentCompletions` (and allows arguments).
+	 */
+	hasSlashArgumentCompletions?(textBeforeCursor: string): boolean;
+	/**
 	 * Synchronously list `^` model mention completions for the token at the cursor, so a
 	 * shown mention popup never lags the typed text.
 	 */
@@ -754,6 +759,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 					command.getArgumentCompletions
 				) {
 					const argumentSuggestions = await command.getArgumentCompletions(argumentText);
+					if (signal?.aborted) return null;
 					if (Array.isArray(argumentSuggestions) && argumentSuggestions.length > 0) {
 						return {
 							items: argumentSuggestions,
@@ -1354,6 +1360,22 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 		return command.getInlineHint(argumentText);
 	}
+	hasSlashArgumentCompletions(textBeforeCursor: string): boolean {
+		const slashStart = findLeadingSlashCommandStart(textBeforeCursor);
+		if (slashStart === null) return false;
+		const commandText = textBeforeCursor.slice(slashStart);
+		const spaceIndex = commandText.indexOf(" ");
+		if (spaceIndex === -1) return false;
+		const commandName = commandText.slice(1, spaceIndex);
+		const command = this.#commands.find(cmd => commandMatchesNameOrAlias(cmd, commandName));
+		return Boolean(
+			command &&
+			(!("allowArgs" in command) || command.allowArgs !== false) &&
+			"getArgumentCompletions" in command &&
+			command.getArgumentCompletions,
+		);
+	}
+
 	trySyncSlashCompletion(textBeforeCursor: string): { items: AutocompleteItem[]; prefix: string } | null {
 		const slashStart = findLeadingSlashCommandStart(textBeforeCursor);
 		if (slashStart === null) return null;

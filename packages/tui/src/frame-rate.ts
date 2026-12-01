@@ -4,8 +4,8 @@
  * flag table imports it during CLI bootstrap.
  */
 
-/** Default ceiling, in frames per second (the historical scheduler cadence). */
-export const DEFAULT_MAX_FPS = 30;
+/** Default ceiling, in frames per second (smooth 60fps cadence on modern terminals). */
+export const DEFAULT_MAX_FPS = 60;
 const MIN_MAX_FPS = 1;
 const MAX_MAX_FPS = 120;
 

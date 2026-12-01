@@ -3,9 +3,9 @@ import { isEnoent } from "@marsai-org/utils/fs-error";
 import { isRecord } from "@marsai-org/utils/type-guards";
 
 /** Build-time specifier resolved to bundled legacy Pi module namespaces. */
-export const LEGACY_PI_MODULES_SPECIFIER = "omp-legacy-pi-modules";
+export const LEGACY_PI_MODULES_SPECIFIER = "mars-legacy-pi-modules";
 
-const VIRTUAL_NAMESPACE = "omp-legacy-pi-modules-build";
+const VIRTUAL_NAMESPACE = "mars-legacy-pi-modules-build";
 
 /**
  * Where the bundled Pi packages live. The monorepo keeps them under
@@ -289,9 +289,9 @@ export async function createLegacyPiVirtualModulePlugin(
 	const source = __renderLegacyPiVirtualModule(await collectBundledPiEntries(layout));
 	const virtualPath = path.join(layout.packageDir, LEGACY_PI_MODULES_SPECIFIER);
 	return {
-		name: "omp:legacy-pi-modules",
+		name: "mars:legacy-pi-modules",
 		setup(build) {
-			build.onResolve({ filter: /^omp-legacy-pi-modules$/ }, () => ({
+			build.onResolve({ filter: /^mars-legacy-pi-modules$/ }, () => ({
 				path: virtualPath,
 				namespace: VIRTUAL_NAMESPACE,
 			}));

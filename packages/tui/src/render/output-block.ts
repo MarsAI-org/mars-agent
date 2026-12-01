@@ -78,7 +78,9 @@ export function renderOutputBlock(options: OutputBlockOptions, theme: Theme): st
 	const { header, headerMeta, state, sections = [], width, applyBg = true } = options;
 	const h = theme.boxRound.horizontal;
 	const v = theme.boxRound.vertical;
-	const cap = h.repeat(3);
+	const isActiveState = state === "running" || state === "pending";
+	const capChar = isActiveState ? (theme.getSymbolPreset() === "ascii" ? "=" : "━") : h;
+	const cap = capChar.repeat(3);
 	const lineWidth = Math.max(0, width);
 	// Border colors: running/pending use borderAccent (terracotta), settled blocks use
 	// borderMuted for architectural hairline unity with message frames and overlays.

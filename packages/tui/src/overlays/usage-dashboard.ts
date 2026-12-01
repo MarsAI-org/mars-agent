@@ -52,6 +52,25 @@ export interface DailyActivityPoint {
 	requests: number;
 }
 
+/** Current-session token, context window, and cost snapshot rendered in `/usage`. */
+export interface SessionUsageSnapshot {
+	model?: string;
+	provider?: string;
+	contextTokens?: number;
+	contextWindow?: number;
+	contextPercent?: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	totalTokens: number;
+	cost: number;
+	userMessages: number;
+	assistantMessages: number;
+	toolCalls: number;
+	premiumRequests?: number;
+}
+
 // =============================================================================
 // Subscriptions grid model
 // =============================================================================
@@ -650,6 +669,8 @@ function formatActivityTotals(layout: HeatmapLayout): string {
 export interface UsageDashboardOptions {
 	reports: UsageReport[];
 	unavailableAccounts?: readonly UnavailableUsageAccount[];
+	/** Current-session token, context window, and cost telemetry shown above provider quotas. */
+	sessionUsage?: SessionUsageSnapshot;
 	/**
 	 * Full classic `/usage` report of `reports` (the latest refresh) for the
 	 * expanded detail view; re-invoked per terminal width.
@@ -696,6 +717,37 @@ interface CardRowLayout {
 	barWidth: number;
 	stacked: boolean;
 	labelHeights: number[];
+}
+
+function formatCompactTokenCount(count: number): string {
+	if (!Number.isFinite(count) || count <= 0) return "0";
+	if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
+	if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+	return String(Math.round(count));
+}
+
+function formatSessionCost(cost: number): string {
+	if (!Number.isFinite(cost) || cost <= 0) return "$0.00";
+	if (cost < 0.01) return `$${cost.toFixed(4)}`;
+	return `$${cost.toFixed(2)}`;
+}
+
+function renderSessionMeterBar(percent: number, barWidth: number): string {
+	const clamped = Math.max(0, Math.min(100, percent));
+	const width = Math.max(8, Math.trunc(barWidth));
+	const filled = Math.round((clamped / 100) * width);
+	const empty = Math.max(0, width - filled);
+	const tone = clamped >= 85 ? "error" : clamped >= 65 ? "warning" : "accent";
+	const ascii = theme.getSymbolPreset() === "ascii";
+	const filledGlyph = ascii ? "#" : "█";
+	const emptyGlyph = ascii ? "-" : "░";
+	return `${theme.fg(tone, filledGlyph.repeat(filled))}${theme.fg("dim", emptyGlyph.repeat(empty))}`;
+}
+
+function formatUsageKeycaps(entries: ReadonlyArray<readonly [string, string]>): string {
+	const ascii = theme.getSymbolPreset() === "ascii";
+	const sep = theme.fg("borderMuted", ascii ? " | " : " · ");
+	return entries.map(([key, action]) => `${theme.bold(theme.fg("text", key))} ${theme.fg("dim", action)}`).join(sep);
 }
 
 export class UsageDashboardComponent implements Component {
@@ -895,8 +947,79 @@ export class UsageDashboardComponent implements Component {
 		return lines;
 	}
 
+	#renderSessionUsage(innerWidth: number): string[] {
+		const session = this.#options.sessionUsage;
+		if (!session) return [];
+		const lines: string[] = [];
+		const ascii = theme.getSymbolPreset() === "ascii";
+		const icon = ascii ? "*" : theme.symbol("icon.mars") || "◉";
+		const heading = theme.bold(theme.fg("accent", `${icon} SESSION USAGE`));
+		const modelLabel =
+			session.provider && session.model
+				? `${session.provider}/${session.model}`
+				: (session.model ?? session.provider ?? "No active model");
+		const safeModel = sanitizeDisplayLine(modelLabel);
+		const headerGap = Math.max(2, innerWidth - visibleWidth(heading) - visibleWidth(safeModel));
+		if (visibleWidth(heading) + 2 + visibleWidth(safeModel) <= innerWidth) {
+			lines.push(`${heading}${" ".repeat(headerGap)}${theme.fg("muted", safeModel)}`);
+		} else {
+			lines.push(truncateToWidth(`${heading}  ${theme.fg("muted", safeModel)}`, innerWidth));
+		}
+
+		if (
+			session.contextWindow !== undefined &&
+			session.contextWindow > 0 &&
+			session.contextTokens !== undefined &&
+			session.contextPercent !== undefined
+		) {
+			const pct = Math.max(0, Math.min(100, Math.round(session.contextPercent)));
+			const pctTone = pct >= 90 ? "error" : pct >= 70 ? "warning" : "text";
+			const rightText = `${theme.bold(theme.fg(pctTone, `${pct}%`))} ${theme.fg("dim", `(${formatCompactTokenCount(session.contextTokens)} / ${formatCompactTokenCount(session.contextWindow)})`)}`;
+			const prefix = `${theme.fg("muted", "Context")}  `;
+			const barWidth = Math.max(10, Math.min(28, innerWidth - visibleWidth(prefix) - visibleWidth(rightText) - 2));
+			lines.push(truncateToWidth(`${prefix}${renderSessionMeterBar(pct, barWidth)}  ${rightText}`, innerWidth));
+		}
+
+		const cacheParts: string[] = [];
+		if (session.cacheReadTokens > 0) cacheParts.push(`R ${formatCompactTokenCount(session.cacheReadTokens)}`);
+		if (session.cacheWriteTokens > 0) cacheParts.push(`W ${formatCompactTokenCount(session.cacheWriteTokens)}`);
+		const tokenParts = [
+			`in ${formatCompactTokenCount(session.inputTokens)}`,
+			`out ${formatCompactTokenCount(session.outputTokens)}`,
+			...(cacheParts.length > 0 ? [`cache ${cacheParts.join(" / ")}`] : []),
+			`total ${formatCompactTokenCount(session.totalTokens)}`,
+		];
+		lines.push(
+			truncateToWidth(`${theme.fg("muted", "Tokens ")}  ${theme.fg("text", tokenParts.join(" · "))}`, innerWidth),
+		);
+
+		const turns = Math.max(session.userMessages, session.assistantMessages);
+		const metaParts = [
+			`cost ${formatSessionCost(session.cost)}`,
+			`${turns} turn${turns === 1 ? "" : "s"}`,
+			`${session.toolCalls} tool${session.toolCalls === 1 ? "" : "s"}`,
+			...(session.premiumRequests && session.premiumRequests > 0 ? [`${session.premiumRequests} premium`] : []),
+		];
+		lines.push(
+			truncateToWidth(`${theme.fg("muted", "Session")}  ${theme.fg("dim", metaParts.join(" · "))}`, innerWidth),
+		);
+
+		const rule = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(Math.max(1, innerWidth)));
+		lines.push(rule);
+		return lines;
+	}
+
 	#renderCardsGrid(innerWidth: number): string[] {
-		if (this.#cards.length === 0) return [theme.fg("dim", "No usage data available.")];
+		if (this.#cards.length === 0) {
+			return [
+				theme.fg(
+					"dim",
+					this.#options.sessionUsage
+						? "No provider subscription quotas configured (API-key / local billing)."
+						: "No usage data available.",
+				),
+			];
+		}
 		const active = this.#cards.filter(card => !card.idle);
 		const idle = this.#cards.filter(card => card.idle);
 		const columns = Math.max(1, Math.floor((innerWidth + CARD_GUTTER) / (CARD_MIN_WIDTH + CARD_GUTTER)));
@@ -1056,6 +1179,11 @@ export class UsageDashboardComponent implements Component {
 		const cached = this.#overviewCache;
 		if (cached?.revision === this.#revision && cached.width === innerWidth) return cached.lines;
 		const lines: string[] = [];
+		const sessionLines = this.#renderSessionUsage(innerWidth);
+		if (sessionLines.length > 0) {
+			lines.push(...sessionLines);
+			lines.push("");
+		}
 		lines.push(...this.#renderCardsGrid(innerWidth));
 		lines.push("");
 		lines.push(...this.#renderHeatmap(innerWidth));
@@ -1092,18 +1220,20 @@ export class UsageDashboardComponent implements Component {
 				: "";
 		const title = this.#view === "detail" ? "Usage · Details" : "Usage";
 
-		const scrollHint = maxScroll > 0 ? `${editorKeys("tui.select.up", "tui.select.down")} scroll · ` : "";
 		const cancel = editorKey("tui.select.cancel");
-		const refreshHint = this.#options.refresh ? "r refresh · " : "";
-		const hint =
-			this.#view === "detail"
-				? `${scrollHint}${refreshHint}${formatKeyHint("tab")} overview · ${cancel} back`
-				: `${scrollHint}${refreshHint}${formatKeyHint("enter")} details · ${cancel} close`;
+		const hintEntries: Array<readonly [string, string]> = [];
+		if (maxScroll > 0) hintEntries.push([editorKeys("tui.select.up", "tui.select.down"), "scroll"]);
+		if (this.#options.refresh) hintEntries.push(["r", "refresh"]);
+		if (this.#view === "detail") {
+			hintEntries.push([formatKeyHint("tab"), "overview"], [cancel, "back"]);
+		} else {
+			hintEntries.push([formatKeyHint("enter"), "details"], [cancel, "close"]);
+		}
 		this.#panel.title = title;
 		this.#header.setLines([checkedText ? theme.fg("dim", checkedText) : ""]);
 		this.#body.setLines(contentSource.slice(this.#scroll, this.#scroll + contentRows));
 		this.#body.setHeight(contentRows);
-		this.#footer.setLines([theme.fg("dim", hint)]);
+		this.#footer.setLines([truncateToWidth(formatUsageKeycaps(hintEntries), innerWidth)]);
 		return this.#panel.render(width);
 	}
 

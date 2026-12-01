@@ -1,6 +1,7 @@
 import { bottomBorder, divider, row, topBorder } from "../chrome/overlay-box";
 import { fuzzyFilter } from "../fuzzy";
 import { matchesKey } from "../keys";
+import { padToWidth } from "../render/utils";
 import { theme } from "../theme/index";
 import type { Component } from "../tui";
 import { replaceTabs, truncateToWidth, visibleWidth } from "../utils";
@@ -152,15 +153,27 @@ export class CommandPaletteComponent implements Component {
 		}
 	}
 
+	#formatKeycapHint(entries: ReadonlyArray<readonly [string, string]>, ascii: boolean): string {
+		const sep = theme.fg("borderMuted", ascii ? " | " : " · ");
+		return entries
+			.map(([key, action]) => `${theme.bold(theme.fg("text", key))} ${theme.fg("dim", action)}`)
+			.join(sep);
+	}
+
 	render(width: number): string[] {
 		const safeWidth = Math.max(20, Math.trunc(width));
 		const innerWidth = Math.max(1, safeWidth - 4);
+		const ascii = theme.getSymbolPreset() === "ascii";
+		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
+		const focusRail = ascii ? "| " : "▎ ";
 		const lines: string[] = [];
 
 		const countLabel = `${this.#filtered.length}/${this.#items.length}`;
-		lines.push(topBorder(safeWidth, `${this.#title} · ${countLabel}`, "borderAccent"));
+		const titleText =
+			this.#title === "Command Palette" ? `${marsMark} COMMAND PALETTE` : `${marsMark} ${this.#title}`;
+		lines.push(topBorder(safeWidth, `${titleText} · ${countLabel}`, "borderAccent"));
 
-		const promptPrefix = theme.fg("accent", "› ");
+		const promptPrefix = theme.bold(theme.fg("accent", ascii ? "> " : "› "));
 		const queryText = this.#query
 			? theme.fg("text", replaceTabs(this.#query))
 			: theme.fg("dim", replaceTabs(this.#placeholder));
@@ -174,10 +187,12 @@ export class CommandPaletteComponent implements Component {
 			for (let i = this.#scrollOffset; i < visibleEnd; i++) {
 				const item = this.#filtered[i]!;
 				const isSelected = i === this.#selectedIndex;
-				const pointer = isSelected ? theme.fg("accent", "▸ ") : "  ";
+				const pointer = isSelected ? theme.fg("accent", focusRail) : "  ";
 				const labelRaw = replaceTabs(item.label);
 				const labelText = isSelected ? theme.bold(theme.fg("accent", labelRaw)) : theme.fg("text", labelRaw);
-				const categoryBadge = theme.fg("muted", `[${replaceTabs(item.category)}]`);
+				const categoryBadge = isSelected
+					? theme.fg("accent", `[${replaceTabs(item.category)}]`)
+					: theme.fg("muted", `[${replaceTabs(item.category)}]`);
 				const shortcutText = item.shortcut ? theme.fg("dim", replaceTabs(item.shortcut)) : "";
 				const descRaw = item.description ? replaceTabs(item.description) : "";
 
@@ -194,12 +209,21 @@ export class CommandPaletteComponent implements Component {
 					const gap = Math.max(1, innerWidth - visibleWidth(line) - visibleWidth(shortcutText));
 					line = `${line}${" ".repeat(gap)}${shortcutText}`;
 				}
-				lines.push(row(truncateToWidth(line, innerWidth), safeWidth));
+				const clipped = truncateToWidth(line, innerWidth);
+				lines.push(row(isSelected ? theme.bg("selectedBg", padToWidth(clipped, innerWidth)) : clipped, safeWidth));
 			}
 		}
 
 		lines.push(divider(safeWidth));
-		const footer = theme.fg("dim", "↑/↓ navigate · Enter run · Ctrl+U clear · Esc close");
+		const footer = this.#formatKeycapHint(
+			[
+				[ascii ? "Up/Dn" : "↑↓", "move"],
+				["Enter", "run"],
+				["Ctrl+U", "clear"],
+				["Esc", "close"],
+			],
+			ascii,
+		);
 		lines.push(row(truncateToWidth(footer, innerWidth), safeWidth));
 		lines.push(bottomBorder(safeWidth, "borderAccent"));
 

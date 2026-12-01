@@ -1,4 +1,10 @@
-import { parseModelString, splitUpstreamRouting, formatModelSelectorValue } from "./model-selector";
+import {
+	parseModelString,
+	splitUpstreamRouting,
+	formatModelSelectorValue,
+	type ModelSelectorComboOption,
+} from "./model-selector";
+export type { ModelSelectorComboOption } from "./model-selector";
 /**
  * Fullscreen /models hub, shown on the alternate screen like /settings.
  *
@@ -194,6 +200,8 @@ export interface ModelHubCallbacks {
 	 * typing; undefined for input that does not parse or fit.
 	 */
 	previewCompactionPoint?: (model: Model, input: string) => string | undefined;
+	/** Activate a saved Model Combo from the Combos view. */
+	onSelectCombo?: (name: string) => void | Promise<void>;
 	onCancel: () => void;
 }
 
@@ -201,13 +209,15 @@ export interface ModelHubCallbacks {
 export type CompactionPointChangeResult = { kind: "error"; message: string } | { kind: "confirm"; message: string };
 
 export interface ModelHubOptions {
+	/** Saved Model Combos surfaced in the dedicated Combos sidebar view. */
+	combos?: readonly ModelSelectorComboOption[];
 	/** Preselect this provider's sidebar entry (e.g. when reopening after /login). */
 	initialProviderId?: string;
 	/** `provider/id` of the session's model, marked current in the native picker. */
 	currentSelector?: string;
 }
 
-interface SidebarEntry extends HubSidebarEntry<"recent" | "roles" | "all" | "separator" | "provider"> {
+interface SidebarEntry extends HubSidebarEntry<"recent" | "roles" | "combos" | "all" | "separator" | "provider"> {
 	providerId?: string;
 	locked?: boolean;
 	oauth?: boolean;
@@ -471,6 +481,8 @@ export class ModelHubComponent implements Component {
 		const entry = this.#activeEntry();
 		if (entry.kind === "roles" && this.#assigning === null) {
 			lines.push(...this.#renderRolesView(width, rows - 1));
+		} else if (entry.kind === "combos" && this.#assigning === null) {
+			lines.push(...this.#renderCombosView(width, rows - 1));
 		} else if (entry.kind === "provider" && entry.locked && this.#assigning === null) {
 			lines.push(...this.#renderLockedView(entry, width, rows - 1));
 		} else {
@@ -495,6 +507,8 @@ export class ModelHubComponent implements Component {
 	#nativeVersion = 0;
 	#nativeCache: { version: number; picker: boolean; node: NativeNode } | undefined;
 	#currentSelector: string | undefined;
+	#combos: readonly ModelSelectorComboOption[] = [];
+	#comboSelectedIndex = 0;
 	/** The opening online catalog refresh is still in flight (an empty scope then shows as loading). */
 	#catalogRefreshing = false;
 	#kindTabsMemo: { candidates: readonly ModelBrowserItem[]; tabs: TspPickerProps["tabs"] } | undefined;
@@ -525,6 +539,7 @@ export class ModelHubComponent implements Component {
 		this.#scopedModels = scopedModels;
 		this.#callbacks = callbacks;
 		this.#currentSelector = options.currentSelector;
+		this.#combos = options.combos ?? [];
 
 		this.#browser = new ModelBrowser(settings, {
 			emptyText: () => this.#emptyStateMessage(),
@@ -741,6 +756,16 @@ export class ModelHubComponent implements Component {
 				label: "Roles",
 				annotation: `${assignedCount}/${visibleRoles.length}`,
 			},
+			...(this.#combos.length > 0
+				? [
+						{
+							id: "combos",
+							kind: "combos" as const,
+							label: "Combos",
+							annotation: String(this.#combos.length),
+						},
+					]
+				: []),
 			{ id: "all", kind: "all", label: "All models", annotation: String(availableModels.length) },
 		];
 
@@ -868,6 +893,9 @@ export class ModelHubComponent implements Component {
 			}
 			case "roles":
 				this.#roleIndex = Math.min(this.#roleIndex, Math.max(0, this.#rolesRowCount - 1));
+				break;
+			case "combos":
+				this.#comboSelectedIndex = Math.min(this.#comboSelectedIndex, Math.max(0, this.#combos.length - 1));
 				break;
 			default:
 				this.#browser.setShowProvider(true);
@@ -1056,7 +1084,7 @@ export class ModelHubComponent implements Component {
 	#isHopSkipped(entry: SidebarEntry): boolean {
 		if (entry.kind === "separator") return true;
 		if (!this.#searchCounts) return false;
-		if (entry.kind === "roles") return true;
+		if (entry.kind === "roles" || entry.kind === "combos") return true;
 		if (entry.kind === "recent") return this.#recentSearchCount === 0;
 		if (entry.kind === "provider") {
 			if (entry.locked) return true;
@@ -1993,6 +2021,7 @@ export class ModelHubComponent implements Component {
 
 		const entry = this.#activeEntry();
 		const rolesView = entry.kind === "roles" && this.#assigning === null;
+		const combosView = entry.kind === "combos" && this.#assigning === null;
 		const lockedView = entry.kind === "provider" && entry.locked && this.#assigning === null;
 
 		if (matchesKey(data, "tab") || matchesKey(data, "shift+tab")) {
@@ -2034,7 +2063,7 @@ export class ModelHubComponent implements Component {
 		}
 		if (matchesKey(data, "right")) {
 			// Only views with rows can take list focus (not the locked pane).
-			if (rolesView || this.#isBrowserView(entry)) {
+			if (rolesView || combosView || this.#isBrowserView(entry)) {
 				this.#focus = "list";
 			}
 			return;
@@ -2067,6 +2096,36 @@ export class ModelHubComponent implements Component {
 				return;
 			}
 			this.#handleRolesViewInput(data);
+			return;
+		}
+		if (combosView) {
+			const printable = extractPrintableText(data);
+			if (this.#focus === "scope" && printable !== undefined && printable.trim().length > 0) {
+				this.#setActiveEntry("all");
+				this.#focus = "list";
+				this.#browser.handleInput(data);
+				return;
+			}
+			if (this.#focus === "scope" && (matchesKey(data, "enter") || matchesKey(data, "return") || data === "\n")) {
+				this.#focus = "list";
+				return;
+			}
+			if (this.#combos.length === 0) return;
+			if (matchesSelectUp(data)) {
+				this.#comboSelectedIndex = Math.max(0, this.#comboSelectedIndex - 1);
+				return;
+			}
+			if (matchesSelectDown(data)) {
+				this.#comboSelectedIndex = Math.min(this.#combos.length - 1, this.#comboSelectedIndex + 1);
+				return;
+			}
+			if (matchesKey(data, "enter") || matchesKey(data, "return") || data === "\n") {
+				const selected = this.#combos[this.#comboSelectedIndex];
+				if (selected) {
+					void this.#callbacks.onSelectCombo?.(selected.name);
+					this.#callbacks.onCancel();
+				}
+			}
 			return;
 		}
 		if (lockedView) {
@@ -2460,12 +2519,15 @@ export class ModelHubComponent implements Component {
 			}
 		}
 		// Search-ineligible entries gray out, but keep their place in the viewport.
-		const muted = entry.locked || matchCount === 0 || (searching && entry.kind === "roles");
+		const muted =
+			entry.locked || matchCount === 0 || (searching && (entry.kind === "roles" || entry.kind === "combos"));
 		let icon: string;
 		if (entry.kind === "recent") {
 			icon = theme.icon.time;
 		} else if (entry.kind === "roles") {
 			icon = theme.icon.extensionSkill;
+		} else if (entry.kind === "combos") {
+			icon = theme.icon.model;
 		} else if (entry.kind === "all") {
 			icon = theme.icon.model;
 		} else {
@@ -2558,6 +2620,9 @@ export class ModelHubComponent implements Component {
 			case "roles":
 				text = `Model roles — ${formatKeyHint("f")} adds a retry fallback, cleared roles fall back to auto-selection`;
 				break;
+			case "combos":
+				text = "Saved Model Combos — press Enter to activate";
+				break;
 			case "provider":
 				if (entry.locked) {
 					text = `${entry.label} · not configured`;
@@ -2587,6 +2652,37 @@ export class ModelHubComponent implements Component {
 			return theme.bg("selectedBg", out);
 		}
 		return out;
+	}
+
+	#renderCombosView(width: number, rows: number): string[] {
+		const lines: string[] = [];
+		const listFocused = this.#focus === "list";
+		if (this.#combos.length === 0) {
+			lines.push(
+				truncateToWidth(theme.fg("muted", "  No saved Model Combos yet. Use /combo to create one."), width),
+			);
+			return lines;
+		}
+		const maxVisible = Math.max(1, Math.floor(Math.max(2, rows) / 2));
+		const start = Math.max(
+			0,
+			Math.min(this.#comboSelectedIndex - Math.floor(maxVisible / 2), Math.max(0, this.#combos.length - maxVisible)),
+		);
+		const end = Math.min(this.#combos.length, start + maxVisible);
+		for (let index = start; index < end; index++) {
+			const combo = this.#combos[index];
+			if (!combo) continue;
+			const selected = index === this.#comboSelectedIndex;
+			const rail = selected ? theme.fg("accent", listFocused ? "▎" : "│") : " ";
+			const nameText = selected ? theme.bold(theme.fg("accent", combo.name)) : theme.fg("text", combo.name);
+			const sourceTag = theme.fg("dim", `[${combo.source}]`);
+			const summaryText = combo.summary ? ` ${theme.fg("muted", combo.summary)}` : "";
+			const headerLine = `${rail} ${nameText} ${sourceTag}${summaryText}`;
+			lines.push(truncateToWidth(headerLine, width));
+			const descLine = `${selected && listFocused ? theme.fg("accent", "▎") : " "}   ${theme.fg("muted", combo.description)}`;
+			lines.push(truncateToWidth(descLine, width));
+		}
+		return lines.slice(0, rows);
 	}
 
 	#renderRolesView(width: number, rows: number): string[] {
@@ -2847,6 +2943,12 @@ export class ModelHubComponent implements Component {
 			const savePreset = this.#callbacks.onSavePreset ? ` · ${formatKeyHint("s")} save preset` : "";
 			const switchPreset = this.#presets().names.length > 0 ? ` · ${formatKeyHints(["p", "shift+p"])} preset` : "";
 			return `${upDown} rows · ${enter} pick · ${formatKeyHint("f")} fallback · ${formatKeyHint("x")} clear${thinking}${compaction} · ${formatKeyHint("c")} cycle · [/] reorder · ${formatKeyHint("n")} new${savePreset}${switchPreset}`;
+		}
+		if (entry.kind === "combos") {
+			if (this.#focus !== "list") {
+				return `${upDown} sidebar · ${enterRight} combos · ${cancel} close`;
+			}
+			return `${upDown} combos · ${enter} activate · ${left} sidebar · ${cancel} close`;
 		}
 		if (entry.kind === "provider" && entry.locked) {
 			return entry.oauth
@@ -4195,6 +4297,12 @@ export class ModelHubComponent implements Component {
 				this.#callbacks.onSavePreset ? keys("save preset", "s") : undefined,
 				this.#presets().names.length > 0 ? keys("preset", "ctrl+left", "ctrl+right", "p", "shift+p") : undefined,
 			];
+		}
+		if (entry.kind === "combos") {
+			if (this.#focus !== "list") {
+				return [upDown("sidebar"), keys("combos", "enter", "right"), cancel("close")];
+			}
+			return [upDown("combos"), keys("activate", "enter"), keys("sidebar", "left"), cancel("close")];
 		}
 		if (entry.kind === "provider" && entry.locked) {
 			return entry.oauth

@@ -118,7 +118,10 @@ export const PREVIEW_LIMITS = {
 } as const;
 
 /** Default number of terminal output rows shown before expansion. */
-export const DEFAULT_TERMINAL_PREVIEW_LINES = 10;
+export const DEFAULT_TERMINAL_PREVIEW_LINES = 3;
+
+/** Default number of command lines shown inside a collapsed shell card. */
+export const BASH_COLLAPSED_COMMAND_LINES = 3;
 
 /** Match a Markdown fenced-code opener and capture its indentation and marker. */
 export const FENCE_RE = /^( {0,3})([`~]{3,})/;

@@ -43,7 +43,7 @@ export function renderStatusLine(options: StatusLineOptions, theme: Theme): stri
 
 	if (options.badge) {
 		const { label, color } = options.badge;
-		line += ` ${theme.fg(color, `${theme.format.bracketLeft}${flattenForHeader(label)}${theme.format.bracketRight}`)}`;
+		line += ` ${theme.bold(theme.fg(color, `${theme.format.bracketLeft}${flattenForHeader(label)}${theme.format.bracketRight}`))}`;
 	}
 
 	const meta = options.meta?.map(flattenForHeader).filter(value => value.trim().length > 0) ?? [];

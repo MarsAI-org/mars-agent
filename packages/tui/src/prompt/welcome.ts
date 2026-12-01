@@ -375,10 +375,12 @@ export class WelcomeComponent implements Component {
 		const tip = termWidth >= TIP_MIN_COLUMNS ? this.#renderTip(room) : [];
 		if (tip.length > 0) {
 			const ruleWidth = Math.min(room, Math.max(lockupWidth, Math.min(TIP_MEASURE, 48)));
+			const subtitle = renderWelcomeSubtitle(room);
 			const rule = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(ruleWidth));
 			const shortcuts = renderWelcomeShortcuts(room);
 			lines.push(
 				"",
+				...(subtitle ? centerBlock([subtitle], termWidth) : []),
 				...centerBlock([rule], termWidth),
 				...tip.flatMap(line => centerBlock([line], termWidth)),
 				...(shortcuts ? centerBlock([shortcuts], termWidth) : []),
@@ -493,19 +495,41 @@ const TIP_MEASURE = 72;
 /** Narrowest terminal that still shows the tip; below it the banner is the logo alone. */
 const TIP_MIN_COLUMNS = 50;
 
+/** Subtle editorial subtitle rendered between the Mars lockup and hairline rule. */
+export function renderWelcomeSubtitle(room: number): string | undefined {
+	const ascii = theme.getSymbolPreset() === "ascii";
+	const dot = ascii ? " | " : " · ";
+	const full = `${theme.fg("muted", "MARS")}${theme.fg("dim", `${dot}TERMINAL INSTRUMENT`)}`;
+	if (visibleWidth(full) <= room) return full;
+	const compact = theme.fg("dim", "TERMINAL INSTRUMENT");
+	return visibleWidth(compact) <= room ? compact : undefined;
+}
+
 /**
- * Subtle single-line Mars shortcut hint rendered beneath the welcome tip on
- * terminals >= {@link TIP_MIN_COLUMNS}. Drops trailing items if `room` is
- * tight, returning `undefined` when nothing fits cleanly.
+ * Styled Mars keycap shortcut pills rendered beneath the welcome tip on
+ * terminals >= {@link TIP_MIN_COLUMNS}. Gracefully compacts on narrower widths
+ * and returns `undefined` when nothing fits cleanly.
  */
 export function renderWelcomeShortcuts(room: number): string | undefined {
-	const sep = theme.fg("dim", theme.getSymbolPreset() === "ascii" ? " | " : " · ");
+	const ascii = theme.getSymbolPreset() === "ascii";
+	const sep = theme.fg("dim", ascii ? " | " : " · ");
+	const keycap = (key: string): string =>
+		ascii
+			? theme.bold(theme.fg("accent", `[${key}]`))
+			: theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${key} `)));
 	const item = (key: string, label?: string): string =>
-		label ? `${theme.fg("accent", key)} ${theme.fg("dim", label)}` : theme.fg("accent", key);
-	const full = [item(formatKeyHint("alt+k"), "palette"), item(formatKeyHint("alt+s"), "swarm"), item("/theme")].join(
+		label ? `${keycap(key)} ${theme.fg("dim", label)}` : keycap(key);
+	const full = [
+		item(formatKeyHint("alt+k"), "palette"),
+		item(formatKeyHint("alt+s"), "swarm"),
+		item("/usage", "telemetry"),
+		item("/theme", "themes"),
+	].join(sep);
+	if (visibleWidth(full) <= room) return full;
+	const medium = [item(formatKeyHint("alt+k"), "palette"), item(formatKeyHint("alt+s"), "swarm"), item("/theme")].join(
 		sep,
 	);
-	if (visibleWidth(full) <= room) return full;
+	if (visibleWidth(medium) <= room) return medium;
 	const compact = [item(formatKeyHint("alt+k"), "palette"), item("/theme")].join(sep);
 	if (visibleWidth(compact) <= room) return compact;
 	return undefined;

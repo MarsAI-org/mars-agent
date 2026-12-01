@@ -41,7 +41,7 @@ import {
 } from "./helpers/stats-dashboard";
 import { StatsNotice } from "@marsai-org/tui/overlays/stats-notice";
 import { handleTodoAcp } from "./helpers/todo";
-import { buildUsageReportText } from "./helpers/usage-report";
+import { buildSessionUsageSnapshot, buildUsageReportText, formatSessionUsageText } from "./helpers/usage-report";
 import type { SlashCommandRuntime, SlashCommandSpec } from "./types";
 
 async function handleUsageResetCommand(
@@ -459,34 +459,46 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 	{
 		name: "usage",
 		icon: "gauge",
-		description: "Show provider usage and limits",
-		acpDescription: "Show token usage",
-		acpInputHint: "[show|reset [provider/credential-id|provider/active]]",
+		description: "Show session usage, context meter, and provider quotas",
+		acpDescription: "Show session and provider token usage",
+		acpInputHint: "[show|session|refresh|reset [provider/credential-id|provider/active]]",
 		subcommands: [
-			{ name: "show", description: "Show provider usage and limits" },
+			{ name: "show", description: "Open Mars usage dashboard (session + provider quotas)" },
+			{ name: "session", description: "Print concise current-session token, context, and cost summary" },
+			{ name: "refresh", description: "Re-fetch provider quota reports and open usage view" },
 			{
 				name: "reset",
 				description: "Spend a saved provider rate-limit reset",
 				usage: "[provider/credential-id|provider/active]",
 			},
 		],
+		subcommandOptional: true,
 		allowArgs: true,
 		handle: async (command, runtime) => {
 			const { verb, rest } = parseSubcommand(command.args);
-			if (!verb || (verb === "show" && !rest)) {
+			if (!verb || ((verb === "show" || verb === "refresh") && !rest)) {
 				await runtime.output(await buildUsageReportText(runtime));
+				return commandConsumed();
+			}
+			if (verb === "session" && !rest) {
+				await runtime.output(formatSessionUsageText(buildSessionUsageSnapshot(runtime.session)));
 				return commandConsumed();
 			}
 			if (verb === "reset") {
 				await handleUsageResetCommand(rest, runtime.session, runtime.output);
 				return commandConsumed();
 			}
-			return usage("Usage: /usage [show|reset [provider/credential-id|provider/active]]", runtime);
+			return usage("Usage: /usage [show|session|refresh|reset [provider/credential-id|provider/active]]", runtime);
 		},
 		handleTui: async (command, runtime) => {
 			const { verb, rest } = parseSubcommand(command.args);
-			if (!verb || (verb === "show" && !rest)) {
+			if (!verb || ((verb === "show" || verb === "refresh") && !rest)) {
 				await runtime.ctx.handleUsageCommand();
+				clearSubmittedText(runtime);
+				return;
+			}
+			if (verb === "session" && !rest) {
+				runtime.ctx.showStatus(formatSessionUsageText(buildSessionUsageSnapshot(runtime.ctx.session)));
 				clearSubmittedText(runtime);
 				return;
 			}
@@ -499,7 +511,7 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				clearSubmittedText(runtime);
 				return;
 			}
-			runtime.ctx.showStatus("Usage: /usage [show|reset [provider/credential-id|provider/active]]");
+			runtime.ctx.showStatus("Usage: /usage [show|session|refresh|reset [provider/credential-id|provider/active]]");
 			clearSubmittedText(runtime);
 		},
 	},

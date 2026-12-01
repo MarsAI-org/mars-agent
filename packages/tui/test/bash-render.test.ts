@@ -518,4 +518,54 @@ describe("bashToolRenderer", () => {
 			home.mockRestore();
 		}
 	});
+
+	it("keeps collapsed bash commands and successful output compact, omits empty Output, and keeps error tails legible", () => {
+		const multiCmd = ["echo 1", "echo 2", "echo 3", "echo 4", "echo 5"].join("\n");
+		const silent = Bun.stripANSI(
+			bashToolRenderer
+				.renderResult(
+					{ content: [{ type: "text", text: "" }], details: {}, isError: false },
+					{ expanded: false, isPartial: false },
+					uiTheme,
+					{ command: multiCmd },
+				)
+				.render(100)
+				.join("\n"),
+		);
+		expect(silent).toContain("earlier line");
+		expect(silent).not.toContain("echo 1");
+		expect(silent).toContain("echo 5");
+		expect(silent).not.toContain("Output");
+
+		const tenLines = Array.from({ length: 10 }, (_, i) => `out_${i}`).join("\n");
+		const okResult = Bun.stripANSI(
+			bashToolRenderer
+				.renderResult(
+					{ content: [{ type: "text", text: tenLines }], details: {}, isError: false },
+					{ expanded: false, isPartial: false },
+					uiTheme,
+					{ command: "seq 10" },
+				)
+				.render(100)
+				.join("\n"),
+		);
+		expect(okResult).toContain("out_9");
+		expect(okResult).not.toContain("out_0");
+		expect(okResult).not.toContain("out_5");
+
+		const errResult = Bun.stripANSI(
+			bashToolRenderer
+				.renderResult(
+					{ content: [{ type: "text", text: tenLines }], details: { exitCode: 1 }, isError: true },
+					{ expanded: false, isPartial: false },
+					uiTheme,
+					{ command: "fail" },
+				)
+				.render(100)
+				.join("\n"),
+		);
+		expect(errResult).toContain("out_9");
+		expect(errResult).toContain("out_5");
+		expect(errResult).not.toContain("out_0");
+	});
 });

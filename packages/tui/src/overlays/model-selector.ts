@@ -7,6 +7,14 @@ export interface ThinkingSuffixOptions {
 	allowAutoAlias?: boolean;
 }
 
+/** Saved Model Combo option surfaced in `/model` and `Alt+P` model pickers. */
+export interface ModelSelectorComboOption {
+	readonly name: string;
+	readonly description: string;
+	readonly summary?: string;
+	readonly source: "global" | "project";
+}
+
 /** Selector parsing options with authoritative literal-model lookup. */
 export interface ModelStringParseOptions extends ThinkingSuffixOptions {
 	isLiteralModelId?: (provider: string, id: string) => boolean;

@@ -4,17 +4,17 @@
  * Mars accent rail (`▎`), paired with a full bottom telemetry status line.
  */
 import { theme } from "../../theme/theme";
-import { padding } from "../../utils";
+import { padding, visibleWidth } from "../../utils";
 import type { ComposerChromeContext, ComposerRowContext, ComposerStyle } from "./types";
 
 const ACCENT_RAIL = "▎";
-const TOP_NOTCH_CELLS = 3;
+const WIDE_NOTCH_MIN_COLS = 60;
 
 function isAsciiChrome(boxVertical: string): boolean {
 	return boxVertical === "|" || (typeof theme !== "undefined" && theme.getSymbolPreset() === "ascii");
 }
 
-/** Mars signature composer: hairline top rule + filled plate + left accent rail. */
+/** Mars signature composer: instrument-deck top rule + filled plate + left accent rail. */
 export const marsComposerStyle: ComposerStyle = {
 	id: "mars",
 	filledSurface: true,
@@ -36,10 +36,18 @@ export const marsComposerStyle: ComposerStyle = {
 	renderTop(ctx: ComposerChromeContext): string {
 		const width = Math.max(0, ctx.width);
 		if (width === 0) return "";
+		const ascii = isAsciiChrome(ctx.box.vertical);
 		const h = ctx.box.horizontal;
-		const notch = Math.min(TOP_NOTCH_CELLS, width);
+		if (width >= WIDE_NOTCH_MIN_COLS) {
+			const badge = ascii ? "-- * mars " : "━━ ◉ mars ";
+			const badgeWidth = visibleWidth(badge);
+			const rest = Math.max(0, width - badgeWidth);
+			return ctx.accentColor(badge) + (rest > 0 ? ctx.borderColor(h.repeat(rest)) : "");
+		}
+		const notchChar = ascii ? "-" : "━";
+		const notch = Math.min(2, width);
 		const rest = width - notch;
-		return ctx.accentColor(h.repeat(notch)) + (rest > 0 ? ctx.borderColor(h.repeat(rest)) : "");
+		return ctx.accentColor(notchChar.repeat(notch)) + (rest > 0 ? ctx.borderColor(h.repeat(rest)) : "");
 	},
 
 	renderRow(ctx: ComposerRowContext): string[] {

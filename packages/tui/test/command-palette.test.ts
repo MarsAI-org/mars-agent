@@ -105,5 +105,7 @@ describe("CommandPaletteComponent", () => {
 			expect(stripTerminalSequences(line)).not.toContain("\t");
 		}
 		expect(lines.map(stripTerminalSequences).join("\n")).toContain("/tabbed");
+		expect(lines.map(stripTerminalSequences).join("\n")).toContain("COMMAND PALETTE");
+		expect(lines.map(stripTerminalSequences).join("\n")).toContain("▎");
 	});
 });

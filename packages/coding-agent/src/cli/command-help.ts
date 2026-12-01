@@ -43,6 +43,10 @@ export const collabHelp = {
 		"List active local Collab host metadata without URLs; use collab link <instanceId|pid> to retrieve a control link (--view for view-only)",
 } satisfies CommandMetadata;
 
+export const comboHelp = {
+	description: "List, inspect, validate, or activate saved Mars model combos (roles, thinking, fallbacks)",
+} satisfies CommandMetadata;
+
 export const clipHelp = {
 	// TODO(rebrand): Mars does not operate a clip host. The default server is
 	// still the upstream one (`stream.serverUrl`); do not present it as Mars's.

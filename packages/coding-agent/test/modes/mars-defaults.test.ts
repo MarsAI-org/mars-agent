@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
 import { cfgComposerShape, cfgStatusLinePreset } from "../../src/modes/settings";
+import { cfgHideThinkingBlock } from "../../src/session/settings";
+import { BASH_COLLAPSED_COMMAND_LINES, DEFAULT_TERMINAL_PREVIEW_LINES } from "@marsai-org/tui/render/render-utils";
 import { STATUS_LINE_PRESETS } from "@marsai-org/tui/status-line/presets";
 import { renderSegment } from "@marsai-org/tui/status-line/segments";
 import type { SegmentContext } from "@marsai-org/tui/status-line/types";
@@ -79,6 +81,9 @@ describe("Mars TUI defaults and live swarm statusline pill", () => {
 		expect(Array.isArray(uiOptions)).toBe(true);
 		expect(Array.isArray(uiOptions) && uiOptions.some(opt => opt.value === "mars")).toBe(true);
 		expect(STATUS_LINE_PRESETS.mars.separator).toBe("pipe");
+		expect(cfgHideThinkingBlock.default).toBe(true);
+		expect(DEFAULT_TERMINAL_PREVIEW_LINES).toBe(3);
+		expect(BASH_COLLAPSED_COMMAND_LINES).toBe(3);
 	});
 
 	it("renders live swarm progress and stalled warnings in the subagents segment", () => {

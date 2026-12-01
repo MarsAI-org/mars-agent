@@ -659,6 +659,54 @@ describe("UsageDashboardComponent", () => {
 			}
 		}
 	});
+
+	it("renders Mars Session Usage block with context meter and API-key empty-quota note without width overflow", () => {
+		const component = new UsageDashboardComponent({
+			reports: [],
+			sessionUsage: {
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				contextTokens: 84_000,
+				contextWindow: 200_000,
+				contextPercent: 42,
+				inputTokens: 12_400,
+				outputTokens: 3_100,
+				cacheReadTokens: 68_500,
+				cacheWriteTokens: 4_200,
+				totalTokens: 88_200,
+				cost: 0.142,
+				userMessages: 6,
+				assistantMessages: 6,
+				toolCalls: 14,
+			},
+			renderDetail: () => "",
+			loadActivity: async () => {},
+			requestRender: () => {},
+			onClose: () => {},
+		});
+		try {
+			for (const width of [80, 120]) {
+				const lines = component.render(width);
+				for (const line of lines) {
+					expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+				}
+				const plain = Bun.stripANSI(lines.join("\n"));
+				expect(plain).toContain("SESSION USAGE");
+				expect(plain).toContain("anthropic/claude-sonnet-4-6");
+				expect(plain).toContain("42%");
+				expect(plain).toContain("84.0k / 200.0k");
+				expect(plain).toContain("in 12.4k");
+				expect(plain).toContain("out 3.1k");
+				expect(plain).toContain("cache R 68.5k / W 4.2k");
+				expect(plain).toContain("cost $0.14");
+				expect(plain).toContain("6 turns");
+				expect(plain).toContain("14 tools");
+				expect(plain).toContain("No provider subscription quotas configured");
+			}
+		} finally {
+			component.dispose();
+		}
+	});
 });
 
 describe("formatActivityErrorDetail", () => {

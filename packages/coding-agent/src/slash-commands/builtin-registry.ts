@@ -2,9 +2,11 @@ import { clearSubmittedText, restoreDetachedDraft } from "./helpers/draft";
 import type { AutocompleteItem } from "@marsai-org/tui";
 import { COLLAB_GUEST_ALLOWED_COMMANDS } from "../collab/guest";
 import { BUILTIN_COLLABORATION_SLASH_COMMANDS } from "./builtin-collaboration";
+import { BUILTIN_COMBO_SLASH_COMMANDS } from "./builtin-combos";
 import { BUILTIN_COMMIT_SLASH_COMMANDS } from "./builtin-commit";
 import {
 	buildArgumentCompletions,
+	buildComboArgumentCompletions,
 	buildDirectoryArgumentCompletions,
 	buildEffortArgumentCompletions,
 	buildEffortInlineHint,
@@ -48,6 +50,7 @@ const BUILTIN_SLASH_COMMAND_GROUPS: ReadonlyArray<{
 	readonly commands: ReadonlyArray<SlashCommandSpec>;
 }> = [
 	{ title: "Modes & Models", commands: BUILTIN_MODE_SLASH_COMMANDS },
+	{ title: "Combos", commands: BUILTIN_COMBO_SLASH_COMMANDS },
 	{ title: "Collaboration & Export", commands: BUILTIN_COLLABORATION_SLASH_COMMANDS },
 	{ title: "Session & Diagnostics", commands: BUILTIN_SESSION_SLASH_COMMANDS },
 	{ title: "Git & Commit", commands: BUILTIN_COMMIT_SLASH_COMMANDS },
@@ -131,6 +134,7 @@ const HELP_SLASH_COMMAND: SlashCommandSpec = {
 
 const BUILTIN_SLASH_COMMAND_REGISTRY: ReadonlyArray<SlashCommandSpec> = [
 	...BUILTIN_MODE_SLASH_COMMANDS,
+	...BUILTIN_COMBO_SLASH_COMMANDS,
 	...BUILTIN_COLLABORATION_SLASH_COMMANDS,
 	...BUILTIN_SESSION_SLASH_COMMANDS,
 	...BUILTIN_COMMIT_SLASH_COMMANDS,
@@ -188,6 +192,10 @@ function materializeTuiBuiltinSlashCommand(
 		} else if (cmd.name === "theme") {
 			materialized.getArgumentCompletions = buildThemeArgumentCompletions(subcommands);
 			materialized.getInlineHint = buildSubcommandInlineHint(subcommands);
+		} else if (cmd.name === "combo") {
+			const options = { optional: cmd.subcommandOptional };
+			materialized.getArgumentCompletions = buildComboArgumentCompletions(subcommands, runtime, options);
+			materialized.getInlineHint = buildSubcommandInlineHint(subcommands, options);
 		} else {
 			const options = { optional: cmd.subcommandOptional };
 			materialized.getArgumentCompletions = buildArgumentCompletions(subcommands, options);
@@ -215,9 +223,19 @@ function materializeTuiBuiltinSlashCommand(
 		if (cmd.inlineHint) materialized.getInlineHint = buildStaticInlineHint(cmd.inlineHint);
 	} else if (cmd.name === "help") {
 		materialized.getArgumentCompletions = (argumentPrefix: string) => {
-			if (argumentPrefix.includes(" ")) return null;
-			const lower = argumentPrefix.trim().replace(/^\//, "").toLowerCase();
-			const matches = BUILTIN_SLASH_COMMAND_REGISTRY.filter(c => c.name.startsWith(lower)).map(c => ({
+			const trimmed = argumentPrefix.trimStart();
+			if (trimmed.includes(" ")) return null;
+			const lower = trimmed.replace(/^\//, "").toLowerCase();
+			const prefixMatches = BUILTIN_SLASH_COMMAND_REGISTRY.filter(c => c.name.startsWith(lower));
+			const aliasOrSubMatches =
+				lower.length > 0
+					? BUILTIN_SLASH_COMMAND_REGISTRY.filter(
+							c =>
+								!c.name.startsWith(lower) &&
+								(c.name.includes(lower) || (c.aliases?.some(alias => alias.includes(lower)) ?? false)),
+						)
+					: [];
+			const matches = [...prefixMatches, ...aliasOrSubMatches].map(c => ({
 				value: `${c.name} `,
 				label: c.name,
 				description: c.description,

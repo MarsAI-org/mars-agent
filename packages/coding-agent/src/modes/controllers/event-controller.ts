@@ -385,7 +385,7 @@ export class EventController {
 	// keeps working — the WeakSet makes the coalesced path speak each delta exactly
 	// once instead of twice.
 	#vocalizedMessageUpdates = new WeakSet<object>();
-	static readonly #MESSAGE_UPDATE_COALESCE_MS = 33;
+	static readonly #MESSAGE_UPDATE_COALESCE_MS = 16;
 
 	constructor(private ctx: InteractiveModeContext) {
 		// Enhanced speech (`speech.enhanced`) rewrites blocks through the
@@ -464,11 +464,11 @@ export class EventController {
 			// The cache details show a refresh in flight; its hit moves the entry's expiry, a miss turns it cold.
 			cache_warming_start: async () => {
 				this.ctx.statusLine.invalidate();
-				this.ctx.ui.requestRender();
+				this.ctx.ui.requestComponentRender(this.ctx.statusLine);
 			},
 			cache_warming_end: async () => {
 				this.ctx.statusLine.invalidate();
-				this.ctx.ui.requestRender();
+				this.ctx.ui.requestComponentRender(this.ctx.statusLine);
 			},
 			retry_fallback_applied: e => this.#handleRetryFallbackApplied(e),
 			retry_fallback_succeeded: e => this.#handleRetryFallbackSucceeded(e),
@@ -487,13 +487,13 @@ export class EventController {
 			config_warnings_changed: async () => {},
 			advisor_cost_changed: async () => {
 				this.ctx.statusLine.invalidate();
-				this.ctx.ui.requestRender();
+				this.ctx.ui.requestComponentRender(this.ctx.statusLine);
 			},
 			advisor_yielded: async () => {
 				// The advisor finished reviewing the yielded primary turn (no more
 				// comments coming) — repaint so the closed-eye state lands.
 				this.ctx.statusLine.invalidate();
-				this.ctx.ui.requestRender();
+				this.ctx.ui.requestComponentRender(this.ctx.statusLine);
 			},
 			thinking_level_changed: async () => {
 				this.ctx.statusLine.invalidate();
@@ -1436,7 +1436,7 @@ export class EventController {
 			if (!event.message.synthetic) {
 				this.ctx.updatePendingMessagesDisplay();
 			}
-			this.ctx.ui.requestRender(true);
+			this.ctx.ui.requestRender();
 		} else if (event.message.role === "developer") {
 			// A run-initiating synthetic developer prompt (auto-continue, or a
 			// queued follow-up drained inside the current run — plan approval, /goal)

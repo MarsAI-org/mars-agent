@@ -982,11 +982,11 @@ export class TUI extends Container {
 	 */
 	#lastFrameCostMs = 0;
 	/**
-	 * Cadence of frames a keystroke is waiting on. Pinned at the historical 30 fps regardless of
+	 * Cadence of frames a keystroke is waiting on. Pinned at 60 fps regardless of
 	 * the `tui.maxFps` ceiling (see {@link minFrameIntervalMs}): the ceiling exists to quiet panes
-	 * nobody is typing in, and the one being typed in must echo within a frame.
+	 * nobody is typing in, and the one being typed in must echo within a single 60Hz frame.
 	 */
-	static readonly #INPUT_FRAME_INTERVAL_MS = 1000 / 30;
+	static readonly #INPUT_FRAME_INTERVAL_MS = 1000 / 60;
 	static readonly #INPUT_RENDER_GRACE_MS = TUI.#INPUT_FRAME_INTERVAL_MS;
 	/**
 	 * Set when the pending render was requested by terminal input, so `#scheduleRender` paces it
@@ -1014,7 +1014,7 @@ export class TUI extends Container {
 	 */
 	static readonly #MAX_PENDING_OUTPUT_BYTES = STDOUT_BACKLOG_CLEAR_BYTES;
 	/** Quiet window before restoring the normal buffer after resize. */
-	static readonly #RESIZE_VIEWPORT_SETTLE_MS = 120;
+	static readonly #RESIZE_VIEWPORT_SETTLE_MS = 60;
 	/** Longest wait for a CPR reply before the settled repaint falls back. */
 	static readonly #RESIZE_PROBE_TIMEOUT_MS = 200;
 	/**

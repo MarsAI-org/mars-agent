@@ -7,6 +7,7 @@ import type { StatusNotice, StatusNoticeAction } from "@marsai-org/tui/chrome/st
 import type { CollabController } from "../collab/controller";
 import type { CollabGuestLink } from "../collab/guest";
 import type { CollabHost } from "../collab/host";
+import type { ResolvedCombo } from "../combos";
 import type { KeybindingsManager } from "@marsai-org/tui/app-keybindings";
 import type { TrackSegment } from "@marsai-org/tui/chrome/segment-track";
 import type { Settings } from "../config/settings";
@@ -665,6 +666,10 @@ export interface InteractiveModeContext {
 	showHistorySearch(): void;
 	/** Open the fuzzy command palette over slash commands, skills, and custom commands. */
 	showCommandPalette?: () => void;
+	/** Open the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`). */
+	showComboLauncher?: (options?: { initialMode?: "list" | "create" }) => void;
+	/** Apply a saved model combo and switch the live session model + status line. */
+	activateCombo?: (resolved: ResolvedCombo) => Promise<void>;
 	showExtensionsDashboard(): void;
 	showAgentsDashboard(): void;
 	/** Open the fullscreen git UI, optionally pinned to a revision (`/git <rev>`). */

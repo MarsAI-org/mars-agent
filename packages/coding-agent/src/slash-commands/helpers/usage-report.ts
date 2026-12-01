@@ -2,6 +2,8 @@ import type { UsageLimit, UsageReport } from "@marsai-org/ai";
 import { sanitizeText } from "@marsai-org/utils";
 import type { OAuthAccountIdentity } from "../../session/auth-storage";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "@marsai-org/tui/overlays/usage-display";
+import type { SessionUsageSnapshot } from "@marsai-org/tui/overlays/usage-dashboard";
+import type { AgentSession } from "../../session/agent-session";
 import type { SlashCommandRuntime } from "../types";
 import { formatCodexUsageReportLabel, reportMatchesActiveAccount } from "./active-oauth-account";
 import { formatCoarseDuration, formatProviderName, renderAsciiBar } from "@marsai-org/tui/chrome/format";
@@ -159,12 +161,93 @@ function renderUsageReports(
 	return ["```", ...lines, "```"].join("\n");
 }
 
+function formatTokenShort(count: number): string {
+	if (!Number.isFinite(count) || count <= 0) return "0";
+	if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
+	if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+	return String(Math.round(count));
+}
+
+function formatCostShort(cost: number): string {
+	if (!Number.isFinite(cost) || cost <= 0) return "$0.00";
+	if (cost < 0.01) return `$${cost.toFixed(4)}`;
+	return `$${cost.toFixed(2)}`;
+}
+
 /**
- * Build the `/usage` ACP-mode text. Prefers provider-reported limits when the
- * session exposes `fetchUsageReports`; otherwise falls back to the local
- * session-manager tallies.
+ * Extract a defensive current-session usage snapshot from an `AgentSession`
+ * (or partial mock session in tests).
+ */
+export function buildSessionUsageSnapshot(
+	session: Pick<AgentSession, "model" | "sessionManager"> &
+		Partial<Pick<AgentSession, "getSessionStats" | "getContextUsage">>,
+): SessionUsageSnapshot {
+	const stats = typeof session.getSessionStats === "function" ? session.getSessionStats() : undefined;
+	const fallbackStats = !stats && session.sessionManager ? session.sessionManager.getUsageStatistics() : undefined;
+	const contextUsage = typeof session.getContextUsage === "function" ? session.getContextUsage() : undefined;
+
+	return {
+		model: session.model?.id,
+		provider: session.model?.provider,
+		contextTokens: contextUsage?.tokens ?? undefined,
+		contextWindow: contextUsage?.contextWindow ?? session.model?.contextWindow ?? undefined,
+		contextPercent: contextUsage?.percent ?? undefined,
+		inputTokens: stats?.tokens.input ?? fallbackStats?.input ?? 0,
+		outputTokens: stats?.tokens.output ?? fallbackStats?.output ?? 0,
+		cacheReadTokens: stats?.tokens.cacheRead ?? fallbackStats?.cacheRead ?? 0,
+		cacheWriteTokens: stats?.tokens.cacheWrite ?? fallbackStats?.cacheWrite ?? 0,
+		totalTokens: stats?.tokens.total ?? fallbackStats?.totalTokens ?? 0,
+		cost: stats?.cost ?? fallbackStats?.cost ?? 0,
+		userMessages: stats?.userMessages ?? 0,
+		assistantMessages: stats?.assistantMessages ?? 0,
+		toolCalls: stats?.toolCalls ?? 0,
+		premiumRequests: stats?.premiumRequests ?? fallbackStats?.premiumRequests ?? 0,
+	};
+}
+
+/** Render a concise, terminal-safe plain-text Session Usage summary for `/usage session` and ACP output. */
+export function formatSessionUsageText(snapshot: SessionUsageSnapshot): string {
+	const modelText =
+		snapshot.provider && snapshot.model
+			? `${snapshot.provider}/${snapshot.model}`
+			: (snapshot.model ?? snapshot.provider ?? "No active model");
+	const lines: string[] = [`Session Usage · ${sanitizeText(modelText)}`];
+
+	if (
+		snapshot.contextWindow !== undefined &&
+		snapshot.contextWindow > 0 &&
+		snapshot.contextTokens !== undefined &&
+		snapshot.contextPercent !== undefined
+	) {
+		const fraction = Math.max(0, Math.min(1, snapshot.contextPercent / 100));
+		lines.push(
+			`  Context: ${renderAsciiBar(fraction)} ${Math.round(snapshot.contextPercent)}% (${formatTokenShort(snapshot.contextTokens)} / ${formatTokenShort(snapshot.contextWindow)})`,
+		);
+	}
+
+	const cacheText =
+		snapshot.cacheReadTokens > 0 || snapshot.cacheWriteTokens > 0
+			? ` · cache R ${formatTokenShort(snapshot.cacheReadTokens)} / W ${formatTokenShort(snapshot.cacheWriteTokens)}`
+			: "";
+	lines.push(
+		`  Tokens:  in ${formatTokenShort(snapshot.inputTokens)} · out ${formatTokenShort(snapshot.outputTokens)}${cacheText} · total ${formatTokenShort(snapshot.totalTokens)}`,
+	);
+
+	const turns = Math.max(snapshot.userMessages, snapshot.assistantMessages);
+	const premium =
+		snapshot.premiumRequests && snapshot.premiumRequests > 0 ? ` · ${snapshot.premiumRequests} premium` : "";
+	lines.push(
+		`  Session: cost ${formatCostShort(snapshot.cost)} · ${turns} turn${turns === 1 ? "" : "s"} · ${snapshot.toolCalls} tool${snapshot.toolCalls === 1 ? "" : "s"}${premium}`,
+	);
+	return lines.join("\n");
+}
+
+/**
+ * Build the `/usage` ACP-mode text. Always includes the current-session usage
+ * summary, followed by provider-reported quota limits when available.
  */
 export async function buildUsageReportText(runtime: SlashCommandRuntime): Promise<string> {
+	const sessionBlock = formatSessionUsageText(buildSessionUsageSnapshot(runtime.session));
 	const provider = runtime.session as SlashCommandRuntime["session"] & {
 		fetchUsageReports?: () => Promise<UsageReport[] | null>;
 		getUsageReportingModelSelectors?: (reports: readonly UsageReport[]) => string[];
@@ -177,26 +260,15 @@ export async function buildUsageReportText(runtime: SlashCommandRuntime): Promis
 				? runtime.session.modelRegistry.authStorage.oauth.identity(currentProvider, runtime.session.sessionId)
 				: undefined;
 			const usageModelSelectors = provider.getUsageReportingModelSelectors?.(reports) ?? [];
-			return renderUsageReports(
+			const quotaBlock = renderUsageReports(
 				reports,
 				Date.now(),
 				providerId => (providerId === currentProvider ? activeAccount : undefined),
 				usageModelSelectors,
 			);
+			return `${sessionBlock}\n\n${quotaBlock}`;
 		}
 	}
 
-	const stats = runtime.session.sessionManager.getUsageStatistics();
-	const orchestrationTokens = stats.orchestrationInput + stats.orchestrationOutput + stats.orchestrationCacheRead;
-	return [
-		"Usage",
-		`Input tokens: ${stats.input}`,
-		`Output tokens: ${stats.output}`,
-		`Cache read tokens: ${stats.cacheRead}`,
-		`Cache write tokens: ${stats.cacheWrite}`,
-		`Total tokens: ${stats.totalTokens}`,
-		...(orchestrationTokens > 0 ? [`Orchestration tokens: ${orchestrationTokens}`] : []),
-		`Premium requests: ${stats.premiumRequests}`,
-		`Cost: $${stats.cost.toFixed(6)}`,
-	].join("\n");
+	return `${sessionBlock}\n\nProvider Quotas: none configured (API-key / local billing).`;
 }

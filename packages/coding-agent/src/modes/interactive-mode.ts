@@ -8,6 +8,7 @@ import { type Agent, AgentBusyError, type AgentMessage, agentPauseGate, Thinking
 import type { CompactionOutcome } from "@marsai-org/agent-core/compaction";
 import type { AssistantMessage, ImageContent, Model, Usage, UsageReport } from "@marsai-org/ai";
 import { modelsAreEqual } from "@marsai-org/catalog/models";
+import type { ResolvedCombo } from "../combos";
 import { execReplace } from "@marsai-org/natives";
 import type {
 	AutocompleteProvider,
@@ -2485,17 +2486,19 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#applyVimMode(this.editor);
 		this.editor.viewportRowsProvider = () => this.ui.terminal.rows;
 		this.editor.onAutocompleteCancel = () => {
-			this.ui.requestRender(true);
+			this.ui.requestRender();
 		};
 		this.editor.onAutocompleteUpdate = () => {
 			this.ui.requestRender();
 		};
 		this.editor.setShimmerRepaintHandler(() => this.ui.requestComponentRender(this.editor));
 		this.#syncEditorMaxHeight();
-		// Sync editor geometry only. TUI owns the alternate-buffer drag paint and
-		// settled normal-buffer repaint for each SIGWINCH.
+		// Sync editor geometry and invalidate width-responsive chrome caches on resize
+		// so breakpoints and borders reflow immediately alongside TUI's SIGWINCH repaint.
 		this.#resizeHandler = () => {
 			this.#syncEditorMaxHeight();
+			this.statusLine.invalidate();
+			this.editor.invalidate();
 		};
 		process.stdout.on("resize", this.#resizeHandler);
 		setWordPredictionHost(textPredictionBackend);
@@ -7594,7 +7597,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#swarmUnsubscribe = runtime.subscribe(() => {
 			this.statusLine.setSwarmStatus(runtime.statusSummary());
 			this.statusLine.invalidate();
-			this.ui.requestRender();
+			this.ui.requestComponentRender(this.statusLine);
 		});
 		setActiveSwarmSession(runtime);
 		this.session.setSwarmCoordinatorState({ enabled: true, swarmId: runtime.swarmId });
@@ -9982,6 +9985,19 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#selectorController.showCommandPalette(commandText => {
 			this.editor.onSubmit?.(commandText);
 		});
+	}
+
+	showComboLauncher(options?: { initialMode?: "list" | "create" }): void {
+		this.#selectorController.showComboLauncher({
+			initialMode: options?.initialMode,
+			onRunCommand: commandText => {
+				this.editor.onSubmit?.(commandText);
+			},
+		});
+	}
+
+	async activateCombo(resolved: ResolvedCombo): Promise<void> {
+		await this.#selectorController.activateCombo(resolved);
 	}
 
 	showExtensionsDashboard(): void {

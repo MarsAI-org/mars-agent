@@ -5,6 +5,7 @@ import { renderStatusLine } from "../render/status-line";
 import { framedToolCard, type ToolCardSnapshot } from "../render/tool-card";
 import { formatOutputPaneLines } from "../render/output-pane";
 import {
+	BASH_COLLAPSED_COMMAND_LINES,
 	capPreviewLines,
 	DEFAULT_TERMINAL_PREVIEW_LINES,
 	formatDuration,
@@ -693,7 +694,14 @@ export function createShellRenderer<TArgs>(config: ShellRendererConfig<TArgs>) {
 							elapsedMs === undefined || elapsedMs < 1000
 								? undefined
 								: uiTheme.fg("dim", `elapsed ${formatDuration(Math.floor(elapsedMs / 1000) * 1000)}`),
-						sections: [{ content: capPreviewLines(commandLines, uiTheme, { expanded: options.expanded }) }],
+						sections: [
+							{
+								content: capPreviewLines(commandLines, uiTheme, {
+									expanded: options.expanded,
+									max: Math.min(BASH_COLLAPSED_COMMAND_LINES, previewWindowRows()),
+								}),
+							},
+						],
 					};
 				},
 				{ onInvalidate: dropCommandCache, onReleaseRenderCaches: dropCommandCache },
@@ -851,11 +859,12 @@ export function createShellRenderer<TArgs>(config: ShellRendererConfig<TArgs>) {
 					// box never overflows the viewport now). Sixel payload rows stay
 					// unstyled and uncapped via uncapSixel.
 					const hasOutput = displayOutput.trim().length > 0;
+					const effectivePreviewLines = isError && !isTimeout ? Math.max(previewLines, 6) : previewLines;
 					const formatted = formatOutputPaneLines(
 						{
 							lines: hasOutput ? displayOutput.split("\n") : [],
 							expanded,
-							collapsedMaxLines: Math.min(previewLines, previewWindow),
+							collapsedMaxLines: Math.min(effectivePreviewLines, previewWindow),
 							edge: "tail",
 							visual: true,
 							width: contentWidth,
@@ -897,7 +906,7 @@ export function createShellRenderer<TArgs>(config: ShellRendererConfig<TArgs>) {
 						footerMeta,
 						sections: [
 							{
-								// Viewport-sized tail window in every state — streaming and final
+								// Compact tail window in every state — streaming and final
 								// render identically; only ctrl+o uncaps.
 								content: capPreviewLines(
 									presentation
@@ -906,11 +915,11 @@ export function createShellRenderer<TArgs>(config: ShellRendererConfig<TArgs>) {
 											? (cmdLines ??= formatBashCommandLines(renderArgs, uiTheme))
 											: [],
 									uiTheme,
-									{ expanded },
+									{ expanded, max: Math.min(BASH_COLLAPSED_COMMAND_LINES, previewWindow) },
 								),
 							},
 							...(commandCards ? [{ content: commandCards }] : []),
-							...(toolCommands.sole && outputLines.length === 0
+							...(outputLines.length === 0
 								? []
 								: [{ label: uiTheme.fg("toolTitle", "Output"), content: outputLines }]),
 						],
