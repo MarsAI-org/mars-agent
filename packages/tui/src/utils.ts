@@ -809,14 +809,15 @@ export function applyBackgroundToLine(line: string, width: number, bgFn: (text: 
 
 	// Apply background to content + padding
 	let withPadding = line + padding(paddingNeeded);
-	// Nested background resets (e.g. inline color chips closing with \x1b[49m)
-	// would terminate a plain open…close background wrapper early; re-open the
-	// line background after each one (same trick as Theme.bgFill).
-	if (line.includes("\x1b[49m")) {
+	// Nested background/full resets (e.g. inline color chips closing with \x1b[49m,
+	// syntax highlighters or truncateToWidth emitting \x1b[0m or \x1b[m) would
+	// terminate a plain open…close background wrapper early; re-open the line
+	// background after each one (same trick as Theme.bgFill).
+	if (line.includes("\x1b[")) {
 		const probe = bgFn("\x01");
 		const probeIdx = probe.indexOf("\x01");
 		const open = probeIdx > 0 ? probe.slice(0, probeIdx) : "";
-		if (open) withPadding = withPadding.replaceAll("\x1b[49m", `\x1b[49m${open}`);
+		if (open) withPadding = withPadding.replace(/\x1b\[(?:0?|49)m/g, `$&${open}`);
 	}
 	return bgFn(withPadding);
 }

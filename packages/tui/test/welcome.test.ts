@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
-import { pickWeightedTip, WelcomeComponent } from "@marsai-org/tui/prompt/welcome";
+import { gradientEscape, pickWeightedTip, WelcomeComponent } from "@marsai-org/tui/prompt/welcome";
 import { initTheme, theme } from "@marsai-org/tui/theme";
 import { visibleWidth } from "@marsai-org/tui";
 
@@ -40,27 +40,33 @@ describe("WelcomeComponent", () => {
 		expect(version).toContain('"t":" 42%"');
 	});
 
-	it("selects standard tip when preset is not unicode", () => {
-		vi.spyOn(theme, "getSymbolPreset").mockReturnValue("nerd");
-
-		const welcome = new WelcomeComponent("1.0.0");
-		expect(welcome.tip).not.toBe("Please use nerdfont 😭.");
-		expect(welcome.tip).toBeDefined();
+	it("always selects a real tip from the pool across symbol presets", () => {
+		for (const preset of ["unicode", "nerd", "ascii"] as const) {
+			vi.spyOn(theme, "getSymbolPreset").mockReturnValue(preset);
+			vi.spyOn(Math, "random").mockReturnValue(0.01);
+			const welcome = new WelcomeComponent("1.0.0");
+			expect(welcome.tip).toBeDefined();
+			expect(welcome.tip).not.toContain("Please use nerdfont");
+		}
 	});
 
-	it("selects nerdfont tip with 10% probability under unicode preset", () => {
-		vi.spyOn(theme, "getSymbolPreset").mockReturnValue("unicode");
+	it("clears the intro animation timer on dispose()", () => {
+		const welcome = new WelcomeComponent("1.0.0");
+		const clearSpy = vi.spyOn(globalThis, "clearInterval");
+		welcome.playIntro(() => {});
+		expect(welcome.isTranscriptBlockFinalized()).toBe(false);
+		welcome.dispose();
+		expect(clearSpy).toHaveBeenCalledTimes(1);
+		expect(welcome.isTranscriptBlockFinalized()).toBe(true);
+	});
 
-		// 9% chance => selects special tip
-		vi.spyOn(Math, "random").mockReturnValue(0.09);
-		const welcomeSpecial = new WelcomeComponent("1.0.0");
-		expect(welcomeSpecial.tip).toBe("Please use nerdfont 😭.");
-
-		// 10% chance => selects regular tip
-		vi.spyOn(Math, "random").mockReturnValue(0.1);
-		const welcomeRegular = new WelcomeComponent("1.0.0");
-		expect(welcomeRegular.tip).not.toBe("Please use nerdfont 😭.");
-		expect(welcomeRegular.tip).toBeDefined();
+	it("renders Mars terracotta/ember gradient escapes that adapt to light and dark themes", () => {
+		const darkStart = gradientEscape(0);
+		const darkEnd = gradientEscape(1);
+		expect(darkStart).not.toBe(darkEnd);
+		// Must not emit the legacy pink/cyan gradient
+		expect(darkStart).not.toBe("\x1b[38;2;248;79;204m");
+		expect(darkEnd).not.toBe("\x1b[38;2;0;219;228m");
 	});
 
 	it("weights [NEW] tips above ordinary tips in selection", () => {

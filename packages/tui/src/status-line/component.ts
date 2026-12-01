@@ -427,8 +427,8 @@ interface ContextUsageMemo {
 	/** The session reported `percent: null`: usage is unknown, so no percent is shown. */
 	percentUnknown: boolean;
 	systemPromptRef: readonly string[] | undefined;
-	toolsRef: readonly any[] | undefined;
-	skillsRef: readonly any[] | undefined;
+	toolsRef: readonly unknown[] | undefined;
+	skillsRef: readonly unknown[] | undefined;
 }
 
 /**

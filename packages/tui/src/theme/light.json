@@ -97,7 +97,8 @@
 		"statusLineCost": "marsDeep",
 		"statusLineSubagents": "marsDeep",
 		"pythonMode": "yellow",
-		"btwMode": "teal"
+		"btwMode": "marsDeep",
+		"link": "marsDeep"
 	},
 	"export": {
 		"pageBg": "#faf8f5",

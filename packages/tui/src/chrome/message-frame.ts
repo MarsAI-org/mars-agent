@@ -70,7 +70,7 @@ export class FramedMessageComponent<M extends FramedMessage> extends Container {
 	constructor(options: FramedMessageOptions<M>) {
 		super();
 		this.#options = options;
-		this.#box = new Box(1, 1, text => theme.bg("customMessageBg", text));
+		this.#box = new Box(1, 1, text => theme.bgFill("customMessageBg", text));
 		this.#box.setIgnoreTight(true);
 		this.#rebuild();
 	}

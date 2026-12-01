@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { type AgentMessage, ThinkingLevel } from "@marsai-org/agent-core";
+import { ThinkingLevel } from "@marsai-org/agent-core";
 import * as vcs from "@marsai-org/natives/vcs";
 import { chatTranscriptDisplayPreferences, type LayoutDensity } from "../chat/display-preferences";
 import { type Component, Ellipsis, padding, replaceTabs, sliceByColumn, truncateToWidth, visibleWidth } from "../index";
@@ -19,22 +19,6 @@ import {
 import type { TspProps, TspSpan } from "@marsai-org/wire";
 import type { NativeNode } from "../native/node";
 import { col, node, span } from "../native/describe";
-
-interface UsageTotals {
-	totalInput: number;
-	totalOutput: number;
-	totalCacheRead: number;
-	totalCacheWrite: number;
-	totalCost: number;
-	totalPremiumRequests: number;
-}
-
-interface UsagePrefixMemo {
-	entriesRef: readonly { type: string; message?: AgentMessage }[];
-	prefixLength: number;
-	firstEntry: { type: string; message?: AgentMessage } | undefined;
-	totals: UsageTotals;
-}
 
 /**
  * Footer component that shows pwd, token stats, and context usage

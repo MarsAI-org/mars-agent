@@ -137,8 +137,8 @@ const LANG_BRAND_COLORS: Partial<Record<SymbolKey, string>> = {
 	"lang.julia": "#9558b2",
 };
 
-const BACKGROUND_RESET_PATTERN = /\x1b\[(?:0|49)m/g;
-const FOREGROUND_RESET_PATTERN = /\x1b\[(?:0|39)m/g;
+const BACKGROUND_RESET_PATTERN = /\x1b\[(?:0?|49)m/g;
+const FOREGROUND_RESET_PATTERN = /\x1b\[(?:0?|39)m/g;
 
 /**
  * Color `text` with the foreground `ansi`, restoring it after every nested reset so the rest of `text`

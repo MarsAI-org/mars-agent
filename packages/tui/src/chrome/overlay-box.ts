@@ -20,9 +20,12 @@ function paint(s: string, color: ThemeColor = "border"): string {
 
 /** Top border with an optional title inset into the rule. `color` recolors border and title (default border/accent). */
 export function topBorder(width: number, title: string, color?: ThemeColor): string {
+	const safeWidth = Math.max(0, Math.trunc(width));
+	if (safeWidth === 0) return "";
 	const box = theme.boxRound;
-	const inner = Math.max(0, width - 2);
-	if (!title) return paint(box.topLeft + box.horizontal.repeat(inner) + box.topRight, color);
+	if (safeWidth === 1) return paint(box.horizontal, color);
+	const inner = safeWidth - 2;
+	if (!title || inner < 3) return paint(box.topLeft + box.horizontal.repeat(inner) + box.topRight, color);
 	const shown = truncateToWidth(` ${title} `, Math.max(0, inner - 2));
 	const fillWidth = Math.max(0, inner - 1 - visibleWidth(shown));
 	return (
@@ -34,19 +37,30 @@ export function topBorder(width: number, title: string, color?: ThemeColor): str
 
 /** A horizontal rule with left/right tees, splitting overlay sections. */
 export function divider(width: number): string {
+	const safeWidth = Math.max(0, Math.trunc(width));
+	if (safeWidth === 0) return "";
 	const box = theme.boxRound;
-	return paint(box.teeRight + box.horizontal.repeat(Math.max(0, width - 2)) + box.teeLeft);
+	if (safeWidth === 1) return paint(box.horizontal);
+	return paint(box.teeRight + box.horizontal.repeat(safeWidth - 2) + box.teeLeft);
 }
 
 export function bottomBorder(width: number, color?: ThemeColor): string {
+	const safeWidth = Math.max(0, Math.trunc(width));
+	if (safeWidth === 0) return "";
 	const box = theme.boxRound;
-	return paint(box.bottomLeft + box.horizontal.repeat(Math.max(0, width - 2)) + box.bottomRight, color);
+	if (safeWidth === 1) return paint(box.horizontal, color);
+	return paint(box.bottomLeft + box.horizontal.repeat(safeWidth - 2) + box.bottomRight, color);
 }
 
 /** Wrap pre-styled content in vertical borders with single-column insets. */
 export function row(content: string, width: number, color?: ThemeColor): string {
+	const safeWidth = Math.max(0, Math.trunc(width));
+	if (safeWidth === 0) return "";
 	const box = theme.boxRound;
-	return `${paint(box.vertical, color)} ${width > 4 ? padToWidth(content, width - 4) : ""} ${paint(box.vertical, color)}`;
+	if (safeWidth === 1) return paint(box.vertical, color);
+	if (safeWidth === 2) return paint(box.vertical + box.vertical, color);
+	if (safeWidth === 3) return `${paint(box.vertical, color)} ${paint(box.vertical, color)}`;
+	return `${paint(box.vertical, color)} ${safeWidth > 4 ? padToWidth(content, safeWidth - 4) : ""} ${paint(box.vertical, color)}`;
 }
 
 /** Clamp sidebar content width so the 7-column split chrome always fits within `width`. */

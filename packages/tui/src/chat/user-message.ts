@@ -6,7 +6,7 @@ import { Markdown } from "../components/markdown";
 import { formatBytes, sanitizeText } from "@marsai-org/utils";
 import type { ImageContent } from "@marsai-org/ai";
 import type { TspSpan } from "@marsai-org/wire";
-import { ensureThemeSync, getMarkdownTheme, theme } from "../theme";
+import { ensureThemeSync, getMarkdownTheme, getThemeEpoch, theme } from "../theme";
 import {
 	attachmentSgr,
 	collapseImageMarkers,
@@ -147,6 +147,7 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 	#zoneSource: readonly string[] | undefined;
 	#zoneLines: string[] | undefined;
 	#zoneMarked = false;
+	#zoneThemeEpoch = -1;
 	readonly #bgColor: (value: string) => string;
 	readonly #liveSteered: boolean;
 	readonly #synthetic: boolean;
@@ -177,7 +178,7 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 			mentionLabels.push(label);
 			return label;
 		});
-		const bgColor = (value: string) => theme.bg("userMessageBg", value);
+		const bgColor = (value: string) => theme.bgFill("userMessageBg", value);
 		this.#bgColor = bgColor;
 		this.#liveSteered = options.liveSteered === true;
 		this.#synthetic = options.synthetic === true;
@@ -322,15 +323,23 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 		else if (this.#timestamp !== undefined) runTurnAction(event.act, { role: "user", at: this.#timestamp });
 	}
 
+	/** Left-edge Mars accent rail painted inside the bubble's tinted surface. */
+	#railPrefix(): string {
+		const glyph = theme.getSymbolPreset() === "ascii" ? "|" : "▎";
+		return this.#bgColor(theme.fg(this.#synthetic ? "borderMuted" : "borderAccent", glyph));
+	}
+
 	/**
 	 * The top padding row: the live-steering marker left-aligned and the reaction
 	 * badge right-aligned, both inside the horizontal padding.
 	 */
-	#badgeRow(width: number): string {
+	#badgeRow(width: number, hasRail: boolean): string {
+		const innerWidth = hasRail ? width - 1 : width;
 		const marker = this.#liveSteered ? theme.fg("accent", "*") : "";
 		const emoji = this.#reaction ?? "";
-		const gap = Math.max(0, width - 2 - visibleWidth(marker) - visibleWidth(emoji));
-		return applyBackgroundToLine(` ${marker}${padding(gap)}${emoji}`, width, this.#bgColor);
+		const gap = Math.max(0, innerWidth - 2 - visibleWidth(marker) - visibleWidth(emoji));
+		const body = applyBackgroundToLine(` ${marker}${padding(gap)}${emoji}`, innerWidth, this.#bgColor);
+		return hasRail ? this.#railPrefix() + body : body;
 	}
 
 	/** Apply the transcript allocator's current viewport reservation. */
@@ -349,7 +358,9 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 	 * viewport does not leave stale prompt marks on lines it no longer occupies.
 	 */
 	renderTranscriptBlockEmergencyRow(width: number): string | undefined {
-		return this.#selectEmergencyRow(super.render(width));
+		const hasRail = width >= 4;
+		const row = this.#selectEmergencyRow(super.render(hasRail ? width - 1 : width));
+		return row !== undefined && hasRail ? this.#railPrefix() + row : row;
 	}
 
 	#selectEmergencyRow(lines: readonly string[]): string | undefined {
@@ -366,19 +377,27 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 	}
 
 	override render(width: number): readonly string[] {
-		const lines = super.render(width);
+		const hasRail = width >= 4;
+		const lines = super.render(hasRail ? width - 1 : width);
 		if (lines.length === 0) {
 			return lines;
 		}
 		if (this.#allocation === 1) {
 			const emergency = this.#selectEmergencyRow(lines);
-			if (emergency !== undefined) return [emergency];
+			if (emergency !== undefined) return [hasRail ? this.#railPrefix() + emergency : emergency];
 		}
-		if (this.#zoneSource === lines && this.#zoneLines !== undefined && this.#zoneMarked === promptZonesEnabled) {
+		const themeEpoch = getThemeEpoch();
+		if (
+			this.#zoneSource === lines &&
+			this.#zoneLines !== undefined &&
+			this.#zoneMarked === promptZonesEnabled &&
+			this.#zoneThemeEpoch === themeEpoch
+		) {
 			return this.#zoneLines;
 		}
-		const wrapped = lines.slice();
-		if (this.#reaction !== undefined || this.#liveSteered) wrapped[0] = this.#badgeRow(width);
+		const rail = hasRail ? this.#railPrefix() : "";
+		const wrapped = hasRail ? lines.map(line => rail + line) : lines.slice();
+		if (this.#reaction !== undefined || this.#liveSteered) wrapped[0] = this.#badgeRow(width, hasRail);
 		if (promptZonesEnabled) {
 			wrapped[0] = OSC133_ZONE_START + wrapped[0];
 			wrapped[wrapped.length - 1] = wrapped[wrapped.length - 1] + OSC133_ZONE_CLOSE;
@@ -386,6 +405,7 @@ export class UserMessageComponent extends Container implements ReactionTarget, T
 		this.#zoneSource = lines;
 		this.#zoneLines = wrapped;
 		this.#zoneMarked = promptZonesEnabled;
+		this.#zoneThemeEpoch = themeEpoch;
 		return wrapped;
 	}
 }

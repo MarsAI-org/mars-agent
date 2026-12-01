@@ -364,7 +364,7 @@ export interface Component {
 	/**
 	 * Optional hook to set whether this component ignores tight layout mode.
 	 */
-	setIgnoreTight?(ignore: boolean): any;
+	setIgnoreTight?(ignore: boolean): unknown;
 
 	/**
 	 * Optional teardown. Called when the component is permanently removed from

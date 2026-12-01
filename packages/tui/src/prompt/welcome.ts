@@ -10,7 +10,7 @@ import { isNativeRendering } from "../native/state";
 import { renderProgressBar } from "../components/progress-bar";
 import { isHyperlinkEnabled, urlHyperlink, urlLinkSpan } from "../render/hyperlink";
 import { TERMINAL } from "../terminal-capabilities";
-import { theme } from "../theme/theme";
+import { getThemeEpoch, theme } from "../theme/theme";
 import type { Component } from "../tui";
 import { padding, replaceTabs, visibleWidth, wrapTextWithAnsi } from "../utils";
 import tipsText from "./tips.txt" with { type: "text" };
@@ -213,34 +213,33 @@ export class WelcomeComponent implements Component {
 	#animStart: number | null = null;
 	#animTimer: Timer | null = null;
 	#requestRender: (() => void) | null = null;
-	// Tip randomness is latched once so the tip is stable across renders, but
-	// the nerdfont-nag gate re-reads the live preset and the pool re-reads the
-	// live TSP state: the startup prepaint can run under the default "unicode"
-	// preset before settings resolve the real one, and an optimistic Tern start
-	// falls back to the classic renderer when `hello` never confirms.
-	#nagRoll: number | undefined;
+	// Tip randomness is latched once so the tip is stable across renders, while
+	// the pool re-reads the live TSP state so an optimistic Tern start falls back
+	// to the classic renderer when `hello` never confirms.
 	#tipRoll: number | undefined;
 	// Render cache: the welcome box is the first transcript-area component, so
 	// returning a stable array reference keeps the whole frame prefix stable.
-	// Bypassed while the intro animation runs (every frame differs).
+	// Bypassed while the intro animation runs (every frame differs) or on theme switches.
 	#cachedWidth = -1;
+	#cachedThemeEpoch = -1;
 	#cachedLines: string[] | undefined;
 	#native: { tip: string | undefined; node: NativeNode } | undefined;
 
 	constructor(private version: string) {}
 	get tip(): string | undefined {
-		this.#nagRoll ??= Math.random();
 		this.#tipRoll ??= Math.random();
-		if (theme.getSymbolPreset() === "unicode" && this.#nagRoll < 0.1) {
-			return "Please use nerdfont 😭.";
-		}
 		return pickWeightedTip(isNativeRendering() ? TSP_TIPS : TIPS, this.#tipRoll) || undefined;
 	}
 
 	invalidate(): void {
 		this.#cachedWidth = -1;
+		this.#cachedThemeEpoch = -1;
 		this.#cachedLines = undefined;
 		this.#native = undefined;
+	}
+
+	dispose(): void {
+		this.#stopAnimation();
 	}
 
 	/**
@@ -344,16 +343,19 @@ export class WelcomeComponent implements Component {
 
 	render(termWidth: number): readonly string[] {
 		const animating = this.#animStart != null;
-		if (!animating && this.#cachedLines && this.#cachedWidth === termWidth) {
+		const themeEpoch = getThemeEpoch();
+		if (!animating && this.#cachedLines && this.#cachedWidth === termWidth && this.#cachedThemeEpoch === themeEpoch) {
 			return this.#cachedLines;
 		}
 		const lines = this.#renderLines(termWidth);
 		if (animating) {
 			this.#cachedLines = undefined;
 			this.#cachedWidth = -1;
+			this.#cachedThemeEpoch = -1;
 		} else {
 			this.#cachedLines = lines;
 			this.#cachedWidth = termWidth;
+			this.#cachedThemeEpoch = themeEpoch;
 		}
 		return lines;
 	}
@@ -393,9 +395,9 @@ export class WelcomeComponent implements Component {
 
 	/** Pick the logo frame for the current intro phase, or the resting frame. */
 	#currentLogoFrame(): readonly string[] {
-		if (this.#animStart == null) return REST_FRAME;
+		if (this.#animStart == null) return getRestFrame();
 		const elapsed = performance.now() - this.#animStart;
-		if (elapsed >= INTRO_MS) return REST_FRAME;
+		if (elapsed >= INTRO_MS) return getRestFrame();
 		return introLogoFrame(elapsed / INTRO_MS);
 	}
 }
@@ -565,15 +567,27 @@ function centerBlock(lines: readonly string[], width: number): string[] {
 	return lines.map(line => indent + line);
 }
 
-/** Multi-stop palette for the diagonal gradient. */
-const GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-	[248, 79, 204], // oklch(0.7 0.24 340)
-	[147, 98, 244], // oklch(0.62 0.21 295)
-	[0, 219, 228], // oklch(0.81 0.14 200)
+/** Multi-stop Mars terracotta/ember diagonal gradient for dark themes (Obsidian ground). */
+const DARK_GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
+	[180, 54, 24], // Mars Deep (#b43618)
+	[214, 74, 39], // Mars Orange (#d64a27)
+	[255, 130, 92], // Mars Ember (#ff825c)
+	[255, 160, 130], // Mars Glow (#ffa082)
+	[255, 210, 190], // Mars Flare (#ffd2be)
 ];
 
-/** 256-color ramp fallback when truecolor isn't available. */
-const GRADIENT_RAMP_256 = [206, 170, 134, 99, 69, 74, 44];
+/** Multi-stop Mars oxide/terracotta diagonal gradient for light themes (Alabaster ground). */
+const LIGHT_GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
+	[124, 38, 20], // Mars Oxide (#7c2614)
+	[155, 50, 32], // Mars Crater (#9b3220)
+	[180, 54, 24], // Mars Deep (#b43618)
+	[214, 74, 39], // Mars Orange (#d64a27)
+	[232, 106, 63], // Warm Ember (#e86a3f)
+];
+
+/** 256-color Mars ramps when truecolor isn't available. */
+const DARK_GRADIENT_RAMP_256 = [166, 202, 208, 209, 215, 216, 223];
+const LIGHT_GRADIENT_RAMP_256 = [88, 124, 130, 166, 167, 202, 208];
 
 /** Half-width of the shine highlight band, expressed in gradient-t units. */
 const SHINE_HALF_WIDTH = 0.18;
@@ -589,15 +603,15 @@ export interface ShineConfig {
  * Resolve the gradient SGR foreground escape for a normalized position `t`
  * (0..1) along the diagonal, compositing the optional sliding shine highlight.
  * Shared by {@link gradientLogo} and the setup splash so both stay
- * color-identical (truecolor when available, 256-color ramp otherwise).
+ * color-identical (truecolor when available, 256-color ramp otherwise) and
+ * adapt cleanly to dark and light Mars themes.
  */
 export function gradientEscape(t: number, shine?: ShineConfig): string {
 	const shineStrength = shine && shine.strength > 0 ? shine.strength : 0;
 	const shinePos = shine ? shine.pos : 0;
+	const isLight = typeof theme !== "undefined" && theme.isLight;
 	if (TERMINAL.trueColor) {
-		// 5-stop palette widens the visible color range and avoids the
-		// deep-blue valley a naive HSL lerp falls into.
-		const stops = GRADIENT_STOPS;
+		const stops = isLight ? LIGHT_GRADIENT_STOPS : DARK_GRADIENT_STOPS;
 		const seg = t * (stops.length - 1);
 		const i = Math.min(stops.length - 2, Math.floor(seg));
 		const f = seg - i;
@@ -610,14 +624,15 @@ export function gradientEscape(t: number, shine?: ShineConfig): string {
 			const dist = Math.abs(t - shinePos);
 			const intensity = Math.max(0, 1 - dist / SHINE_HALF_WIDTH) * shineStrength;
 			if (intensity > 0) {
-				r += (255 - r) * intensity;
-				g += (255 - g) * intensity;
-				bl += (255 - bl) * intensity;
+				const target = isLight ? 255 : 255;
+				r += (target - r) * intensity * (isLight ? 0.55 : 1);
+				g += (target - g) * intensity * (isLight ? 0.55 : 1);
+				bl += (target - bl) * intensity * (isLight ? 0.55 : 1);
 			}
 		}
 		return `\x1b[38;2;${Math.round(r)};${Math.round(g)};${Math.round(bl)}m`;
 	}
-	const ramp = GRADIENT_RAMP_256;
+	const ramp = isLight ? LIGHT_GRADIENT_RAMP_256 : DARK_GRADIENT_RAMP_256;
 	let idx = Math.min(ramp.length - 1, Math.max(0, Math.floor(t * (ramp.length - 1) + 0.5)));
 	if (shineStrength > 0) {
 		const dist = Math.abs(t - shinePos);
@@ -689,5 +704,14 @@ function introLogoFrame(progress: number): string[] {
 	});
 }
 
-/** Resting gradient frame, cached for re-renders outside of the intro. */
-const REST_FRAME = gradientLogo(MARS_LOGO, 0);
+/** Resting Mars gradient frame, cached per light/dark mode and terminal color depth. */
+let restFrameCache: { key: string; frame: string[] } | undefined;
+
+function getRestFrame(): readonly string[] {
+	const isLight = typeof theme !== "undefined" && theme.isLight;
+	const key = `${isLight ? "light" : "dark"}:${TERMINAL.trueColor ? "tc" : "256"}`;
+	if (restFrameCache?.key !== key) {
+		restFrameCache = { key, frame: gradientLogo(MARS_LOGO, 0) };
+	}
+	return restFrameCache.frame;
+}
