@@ -2,8 +2,9 @@ import type { UsageLimit, UsageReport } from "@marsai-org/ai";
 import { sanitizeText } from "@marsai-org/utils";
 import type { OAuthAccountIdentity } from "../../session/auth-storage";
 import { collapseSharedUsageReports, summarizeUsageResetCredits } from "@marsai-org/tui/overlays/usage-display";
-import type { SessionUsageSnapshot } from "@marsai-org/tui/overlays/usage-dashboard";
+import type { SessionUsageSnapshot, SwarmUsageSnapshot } from "@marsai-org/tui/overlays/usage-dashboard";
 import type { AgentSession } from "../../session/agent-session";
+import { getActiveSwarmSession } from "../../swarm";
 import type { SlashCommandRuntime } from "../types";
 import { formatCodexUsageReportLabel, reportMatchesActiveAccount } from "./active-oauth-account";
 import { formatCoarseDuration, formatProviderName, renderAsciiBar } from "@marsai-org/tui/chrome/format";
@@ -205,8 +206,8 @@ export function buildSessionUsageSnapshot(
 	};
 }
 
-/** Render a concise, terminal-safe plain-text Session Usage summary for `/usage session` and ACP output. */
-export function formatSessionUsageText(snapshot: SessionUsageSnapshot): string {
+/** Render a concise, terminal-safe plain-text Session Usage (and optional Swarm Usage) summary for `/usage session` and ACP output. */
+export function formatSessionUsageText(snapshot: SessionUsageSnapshot, swarmUsage?: SwarmUsageSnapshot | null): string {
 	const modelText =
 		snapshot.provider && snapshot.model
 			? `${snapshot.provider}/${snapshot.model}`
@@ -239,15 +240,47 @@ export function formatSessionUsageText(snapshot: SessionUsageSnapshot): string {
 	lines.push(
 		`  Session: cost ${formatCostShort(snapshot.cost)} · ${turns} turn${turns === 1 ? "" : "s"} · ${snapshot.toolCalls} tool${snapshot.toolCalls === 1 ? "" : "s"}${premium}`,
 	);
+
+	if (swarmUsage && swarmUsage.workerCount > 0) {
+		const swarmTitle = sanitizeText(swarmUsage.title || "Swarm");
+		const swarmCacheText =
+			swarmUsage.totalCacheReadTokens > 0 || swarmUsage.totalCacheWriteTokens > 0
+				? ` · cache R ${formatTokenShort(swarmUsage.totalCacheReadTokens)} / W ${formatTokenShort(swarmUsage.totalCacheWriteTokens)}`
+				: "";
+		const combinedCost = snapshot.cost + swarmUsage.totalCost;
+		lines.push("");
+		lines.push(`Swarm Usage · ${swarmTitle} (${swarmUsage.activeWorkers}/${swarmUsage.workerCount} active)`);
+		lines.push(
+			`  Tokens:  in ${formatTokenShort(swarmUsage.totalInputTokens)} · out ${formatTokenShort(swarmUsage.totalOutputTokens)}${swarmCacheText} · total ${formatTokenShort(swarmUsage.totalTokens)}`,
+		);
+		lines.push(
+			`  Swarm:   cost ${formatCostShort(swarmUsage.totalCost)} · ${swarmUsage.totalTurns} turn${swarmUsage.totalTurns === 1 ? "" : "s"} · ${swarmUsage.totalToolCalls} tool${swarmUsage.totalToolCalls === 1 ? "" : "s"} · combined ${formatCostShort(combinedCost)}`,
+		);
+		for (const worker of swarmUsage.workers) {
+			const modelSuffix = worker.model ? ` (${sanitizeText(worker.model)})` : "";
+			lines.push(
+				`  - ${sanitizeText(worker.name)} [${worker.state}]${modelSuffix} · ${formatTokenShort(worker.totalTokens)} tok · ${formatCostShort(worker.cost)}`,
+			);
+		}
+	}
+
 	return lines.join("\n");
 }
 
 /**
  * Build the `/usage` ACP-mode text. Always includes the current-session usage
- * summary, followed by provider-reported quota limits when available.
+ * summary (and active swarm usage when present), followed by provider-reported
+ * quota limits when available.
  */
-export async function buildUsageReportText(runtime: SlashCommandRuntime): Promise<string> {
-	const sessionBlock = formatSessionUsageText(buildSessionUsageSnapshot(runtime.session));
+export async function buildUsageReportText(
+	runtime: SlashCommandRuntime,
+	options?: { swarmUsage?: SwarmUsageSnapshot | null },
+): Promise<string> {
+	const swarmUsage =
+		options?.swarmUsage !== undefined
+			? options.swarmUsage
+			: (getActiveSwarmSession()?.getSwarmUsageSummary() ?? null);
+	const sessionBlock = formatSessionUsageText(buildSessionUsageSnapshot(runtime.session), swarmUsage);
 	const provider = runtime.session as SlashCommandRuntime["session"] & {
 		fetchUsageReports?: () => Promise<UsageReport[] | null>;
 		getUsageReportingModelSelectors?: (reports: readonly UsageReport[]) => string[];

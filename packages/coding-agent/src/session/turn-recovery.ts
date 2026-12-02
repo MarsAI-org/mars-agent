@@ -1622,7 +1622,7 @@ export class TurnRecovery {
 		if (
 			this.#requestBodyReadTimeoutRecoveryPromptSequence === promptSequence ||
 			!retrySettings.enabled ||
-			retrySettings.maxRetries <= this.#retryAttempt ||
+			(retrySettings.maxRetries >= 0 && retrySettings.maxRetries <= this.#retryAttempt) ||
 			this.#host.isDisposed() ||
 			this.#host.abortInProgress() ||
 			this.#host.isCompacting() ||
@@ -2815,11 +2815,15 @@ export class TurnRecovery {
 		// (every rotation sets switchedCredential and skips it), so without
 		// this last resort a provider-wide usage cap never fails over to the
 		// configured chain.
+		const configuredMaxRetries = retrySettings.maxRetries;
+		const unlimitedRetries = configuredMaxRetries < 0;
 		const maxRetries = this.#isBoundedThinkingStreamClose(message)
-			? Math.min(retrySettings.maxRetries, 1)
-			: retrySettings.maxRetries;
+			? unlimitedRetries
+				? 1
+				: Math.min(configuredMaxRetries, 1)
+			: configuredMaxRetries;
 		const retryBudgetExhausted =
-			this.#retryAttempt > maxRetries || this.#genericAbortStreak > GENERIC_ABORT_MAX_RETRIES;
+			(maxRetries >= 0 && this.#retryAttempt > maxRetries) || this.#genericAbortStreak > GENERIC_ABORT_MAX_RETRIES;
 
 		const errorMessage = message.errorMessage || "Unknown error";
 		const id = this.#classifyRetryMessage(message);
@@ -2906,7 +2910,7 @@ export class TurnRecovery {
 							restored = true;
 							break;
 						}
-						if (result.retryAfterMs === undefined || attempt >= maxRetries) break;
+						if (result.retryAfterMs === undefined || (maxRetries >= 0 && attempt >= maxRetries)) break;
 						// Only retry the safe eligibility read, never the reset mutation or
 						// model request. Respect provider pacing within the configured wait cap.
 						const readDelayMs = Math.max(
@@ -3511,7 +3515,7 @@ export class TurnRecovery {
 		if (preserveFailedTurn || switchedModel) return;
 		const reminder = prompt.render(malformedFunctionCallRetryTemplate, {
 			retryCount: this.#retryAttempt,
-			maxRetries,
+			maxRetries: maxRetries < 0 ? "unlimited" : maxRetries,
 		});
 		this.#host.agent.appendMessage({
 			role: "developer",

@@ -186,8 +186,8 @@ export function planAdvisorUsageLimitWait(args: {
 	} = args;
 	if (!retry.enabled) return undefined;
 	// A direct compare keeps maxRetries=0 meaning "no retries" (latch immediately),
-	// matching the primary retry path's exhausted-budget semantics.
-	if (attempt >= retry.maxRetries) return undefined;
+	// while maxRetries<0 (-1) means unlimited retries.
+	if (retry.maxRetries >= 0 && attempt >= retry.maxRetries) return undefined;
 	// Retry as soon as either the just-blocked credential frees or a temporarily
 	// blocked sibling does. The sibling's post-deadline buffer makes selection
 	// see an expired block, but does not extend the provider wait budget.

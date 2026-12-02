@@ -666,8 +666,8 @@ export interface InteractiveModeContext {
 	showHistorySearch(): void;
 	/** Open the fuzzy command palette over slash commands, skills, and custom commands. */
 	showCommandPalette?: () => void;
-	/** Open the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`). */
-	showComboLauncher?: (options?: { initialMode?: "list" | "create" }) => void;
+	/** Open the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`, `/combo edit`). */
+	showComboLauncher?: (options?: { initialMode?: "list" | "create" | "edit"; initialEditName?: string }) => void;
 	/** Apply a saved model combo and switch the live session model + status line. */
 	activateCombo?: (resolved: ResolvedCombo) => Promise<void>;
 	showExtensionsDashboard(): void;

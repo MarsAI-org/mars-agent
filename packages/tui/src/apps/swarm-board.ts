@@ -639,8 +639,7 @@ export class SwarmBoardComponent implements Component {
 		statsParts.push(paint("dim", `#${posts} ${posts === 1 ? "post" : "posts"}`));
 
 		const right = statsParts.join(paint("borderMuted", ascii ? " | " : " · "));
-		const marsGlyph = ascii ? "*" : "◉";
-		const prefix = ` ${paintBold("accent", `${marsGlyph} SWARM BOARD`)} ${paint("borderMuted", ascii ? "|" : "·")} `;
+		const prefix = ` ${paintBold("accent", "Swarm Board")} ${paint("borderMuted", ascii ? "|" : "·")} `;
 		const titleText = cleanText(this.#snapshot.title || this.#snapshot.swarmId || "live session");
 		const rightW = visibleWidth(right);
 		const prefixW = visibleWidth(prefix);

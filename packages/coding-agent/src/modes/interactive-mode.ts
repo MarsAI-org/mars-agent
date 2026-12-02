@@ -9987,9 +9987,10 @@ export class InteractiveMode implements InteractiveModeContext {
 		});
 	}
 
-	showComboLauncher(options?: { initialMode?: "list" | "create" }): void {
+	showComboLauncher(options?: { initialMode?: "list" | "create" | "edit"; initialEditName?: string }): void {
 		this.#selectorController.showComboLauncher({
 			initialMode: options?.initialMode,
+			initialEditName: options?.initialEditName,
 			onRunCommand: commandText => {
 				this.editor.onSubmit?.(commandText);
 			},

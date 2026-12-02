@@ -148,7 +148,7 @@ export class HubFrame {
 	readonly #footer = new PanelRows();
 	readonly #bottom = new PanelRows();
 	readonly #stack: Stack;
-	readonly #title: string;
+	readonly #title: string | (() => string);
 	readonly #sidebarBounds: { min: number; max: number };
 	/** Whether narrow layouts may reduce the body floor to keep the sidebar usable. */
 	readonly #preserveSidebar: boolean;
@@ -157,7 +157,7 @@ export class HubFrame {
 
 	/** Compose hub-specific sidebar and body renderers into a persistent frame. */
 	constructor(
-		title: string,
+		title: string | (() => string),
 		sidebarBounds: { min: number; max: number },
 		renderSidebar: (width: number, rows: number) => string[],
 		renderBody: (width: number, height: number | undefined) => readonly string[],
@@ -250,7 +250,9 @@ export class HubFrame {
 				continue;
 			}
 			const active = entry.id === selection.id;
-			const cursor = active && selection.focused ? theme.fg("accent", theme.nav.cursor) : " ";
+			const ascii = theme.getSymbolPreset() === "ascii";
+			const railGlyph = active ? (selection.focused ? (ascii ? "|" : "▎") : ascii ? "|" : "│") : " ";
+			const cursor = active ? theme.fg("accent", railGlyph) : " ";
 			const decoration = style(entry, i);
 			const label = decoration.muted
 				? theme.fg("dim", entry.label)
@@ -265,12 +267,12 @@ export class HubFrame {
 				line = `${left}${" ".repeat(width - leftWidth - annWidth)}${decoration.annotation}`;
 			} else {
 				line = truncateToWidth(left, width);
-				if (decoration.padTruncated) {
+				if (decoration.padTruncated || (active && selection.focused)) {
 					const lineWidth = visibleWidth(line);
 					if (lineWidth < width) line += " ".repeat(width - lineWidth);
 				}
 			}
-			if (decoration.hovered) line = theme.bg("selectedBg", line);
+			if (decoration.hovered || (active && selection.focused)) line = theme.bg("selectedBg", line);
 			lines.push(line);
 		}
 		return lines;
@@ -336,8 +338,14 @@ export class HubFrame {
 		};
 	}
 
-	/** Paint a complete fullscreen hub with its title, width bounds, and contextual footer. */
-	render(width: number, height: number, entries: readonly SidebarEntry<string>[], footer: string): readonly string[] {
+	/** Paint a complete fullscreen hub with its title, width bounds, contextual footer, and optional header telemetry. */
+	render(
+		width: number,
+		height: number,
+		entries: readonly SidebarEntry<string>[],
+		footer: string,
+		rightTelemetry?: string,
+	): readonly string[] {
 		const contentRows = Math.max(10, height - 4);
 		const sidebarWidth = this.sidebarWidth(entries);
 		this.#split.setLeftSize({
@@ -351,7 +359,8 @@ export class HubFrame {
 			this.#split.setRightMinWidth(rightMinWidth);
 		}
 		const leftWidth = this.#split.measure(width).left?.width ?? 0;
-		this.#top.setLines([topBorderSplit(width, this.#title, leftWidth)]);
+		const titleText = typeof this.#title === "function" ? this.#title() : this.#title;
+		this.#top.setLines([topBorderSplit(width, titleText, leftWidth, rightTelemetry)]);
 		this.#divider.setLines([dividerSplit(width, leftWidth)]);
 		this.#footer.setLines([row(footer, width)]);
 		this.#bottom.setLines([bottomBorder(width)]);

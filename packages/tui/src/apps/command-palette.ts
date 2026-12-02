@@ -164,14 +164,11 @@ export class CommandPaletteComponent implements Component {
 		const safeWidth = Math.max(20, Math.trunc(width));
 		const innerWidth = Math.max(1, safeWidth - 4);
 		const ascii = theme.getSymbolPreset() === "ascii";
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
 		const focusRail = ascii ? "| " : "▎ ";
 		const lines: string[] = [];
 
 		const countLabel = `${this.#filtered.length}/${this.#items.length}`;
-		const titleText =
-			this.#title === "Command Palette" ? `${marsMark} COMMAND PALETTE` : `${marsMark} ${this.#title}`;
-		lines.push(topBorder(safeWidth, `${titleText} · ${countLabel}`, "borderAccent"));
+		lines.push(topBorder(safeWidth, `${this.#title} · ${countLabel}`, "borderAccent"));
 
 		const promptPrefix = theme.bold(theme.fg("accent", ascii ? "> " : "› "));
 		const queryText = this.#query

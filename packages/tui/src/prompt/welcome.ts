@@ -375,12 +375,10 @@ export class WelcomeComponent implements Component {
 		const tip = termWidth >= TIP_MIN_COLUMNS ? this.#renderTip(room) : [];
 		if (tip.length > 0) {
 			const ruleWidth = Math.min(room, Math.max(lockupWidth, Math.min(TIP_MEASURE, 48)));
-			const subtitle = renderWelcomeSubtitle(room);
 			const rule = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(ruleWidth));
 			const shortcuts = renderWelcomeShortcuts(room);
 			lines.push(
 				"",
-				...(subtitle ? centerBlock([subtitle], termWidth) : []),
 				...centerBlock([rule], termWidth),
 				...tip.flatMap(line => centerBlock([line], termWidth)),
 				...(shortcuts ? centerBlock([shortcuts], termWidth) : []),
@@ -506,23 +504,19 @@ export function renderWelcomeSubtitle(room: number): string | undefined {
 }
 
 /**
- * Styled Mars keycap shortcut pills rendered beneath the welcome tip on
- * terminals >= {@link TIP_MIN_COLUMNS}. Gracefully compacts on narrower widths
- * and returns `undefined` when nothing fits cleanly.
+ * Calm muted shortcut hints rendered beneath the welcome tip on terminals >=
+ * {@link TIP_MIN_COLUMNS}. Gracefully compacts on narrower widths and returns
+ * `undefined` when nothing fits cleanly.
  */
 export function renderWelcomeShortcuts(room: number): string | undefined {
 	const ascii = theme.getSymbolPreset() === "ascii";
 	const sep = theme.fg("dim", ascii ? " | " : " · ");
-	const keycap = (key: string): string =>
-		ascii
-			? theme.bold(theme.fg("accent", `[${key}]`))
-			: theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${key} `)));
 	const item = (key: string, label?: string): string =>
-		label ? `${keycap(key)} ${theme.fg("dim", label)}` : keycap(key);
+		label ? `${theme.fg("muted", key)} ${theme.fg("dim", label)}` : theme.fg("muted", key);
 	const full = [
 		item(formatKeyHint("alt+k"), "palette"),
 		item(formatKeyHint("alt+s"), "swarm"),
-		item("/usage", "telemetry"),
+		item("/usage", "usage"),
 		item("/theme", "themes"),
 	].join(sep);
 	if (visibleWidth(full) <= room) return full;

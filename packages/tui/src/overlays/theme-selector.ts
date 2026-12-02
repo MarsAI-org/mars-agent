@@ -38,9 +38,8 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		onCancel: () => void,
 		onPreview: (themeName: string) => void,
 	) {
+		super("Theme", "omp.overlay.theme");
 		const ascii = theme.getSymbolPreset() === "ascii";
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
-		super(`${marsMark} Theme`, "omp.overlay.theme");
 		this.#onPreview = onPreview;
 
 		const marsPriority: Record<string, number> = {
@@ -62,9 +61,9 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		const themeItems: SelectItem[] = orderedThemes.map(name => {
 			const marsTag =
 				name === "mars-obsidian" || name === "dark"
-					? `${marsMark} Mars dark · Obsidian`
+					? "Mars dark · Obsidian"
 					: name === "mars-alabaster" || name === "light"
-						? `${marsMark} Mars light · Alabaster`
+						? "Mars light · Alabaster"
 						: undefined;
 			const description =
 				name === currentTheme

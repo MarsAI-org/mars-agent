@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Model } from "@marsai-org/ai";
 import {
 	applyModelCombo,
 	BUILTIN_COMBOS,
@@ -17,16 +18,23 @@ import {
 	listCombos,
 	listCombosSync,
 	type ModelCombo,
+	parseComboMaxRetries,
 	renameCombo,
 	saveCombo,
 	snapshotCurrentModelCombo,
+	testModelCombo,
 	validateComboDefinition,
 	validateComboFile,
 	validateComboFiles,
 } from "@marsai-org/coding-agent/combos";
 import { cfgModelRoles } from "@marsai-org/coding-agent/config/model-settings";
 import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
-import { cfgDefaultThinkingLevel, cfgRetryFallbackChains } from "@marsai-org/coding-agent/session/settings";
+import { planAdvisorUsageLimitWait } from "@marsai-org/coding-agent/session/session-advisors";
+import {
+	cfgDefaultThinkingLevel,
+	cfgRetryFallbackChains,
+	cfgRetryMaxRetries,
+} from "@marsai-org/coding-agent/session/settings";
 
 afterEach(() => {
 	resetSettingsForTest();
@@ -193,5 +201,96 @@ describe("ModelCombo runner, builder, and formatters", () => {
 			"anthropic/claude-sonnet-4-5 -> openai/gpt-5.2",
 		);
 		expect(formatComboDryRun(modelCombo)).toContain("Would set defaultThinkingLevel = medium");
+	});
+
+	test("testModelCombo verifies available models, missing credentials, and unknown selectors", () => {
+		const opus = { id: "claude-opus-4-6", provider: "anthropic" } as unknown as Model;
+		const gpt = { id: "gpt-5.2", provider: "openai" } as unknown as Model;
+		const combo = buildModelComboFromSelectors("resilient", [
+			"anthropic/claude-opus-4-6",
+			"openai/gpt-5.2",
+			"unknown/fake-model",
+		]);
+
+		const partial = testModelCombo(combo, [opus], [opus, gpt]);
+		expect(partial.ok).toBe(false);
+		expect(partial.availableCount).toBe(1);
+		expect(partial.total).toBe(3);
+		expect(partial.summary).toContain("1/3 models ready");
+		expect(partial.lines.join("\n")).toContain("✓ default: anthropic/claude-opus-4-6");
+		expect(partial.lines.join("\n")).toContain("✗ fallback[1]: openai/gpt-5.2 (unavailable / no credentials)");
+		expect(partial.lines.join("\n")).toContain("✗ fallback[2]: unknown/fake-model (unknown model selector)");
+
+		const allReady = testModelCombo(
+			buildModelComboFromSelectors("ready", ["anthropic/claude-opus-4-6", "openai/gpt-5.2"]),
+			[opus, gpt],
+			[opus, gpt],
+		);
+		expect(allReady.ok).toBe(true);
+		expect(allReady.summary).toContain("✓ 2/2 models ready");
+	});
+
+	test("supports per-combo maxRetries (numeric and unlimited) and unlimited advisor retry budget", () => {
+		expect(parseComboMaxRetries("unlimited")).toBe("unlimited");
+		expect(parseComboMaxRetries("INF")).toBe("unlimited");
+		expect(parseComboMaxRetries("-1")).toBe("unlimited");
+		expect(parseComboMaxRetries("0")).toBe(0);
+		expect(parseComboMaxRetries("12")).toBe(12);
+		expect(parseComboMaxRetries("-2")).toBeUndefined();
+		expect(parseComboMaxRetries("abc")).toBeUndefined();
+
+		const validUnlimited = validateComboDefinition({
+			name: "endless",
+			description: "Unlimited retries",
+			modelRoles: { default: "anthropic/claude-opus-4-6" },
+			maxRetries: "unlimited",
+		});
+		expect(validUnlimited.valid).toBe(true);
+		if (validUnlimited.valid) {
+			expect(validUnlimited.combo.maxRetries).toBe("unlimited");
+		}
+
+		const invalidRetries = validateComboDefinition({
+			name: "bad-retries",
+			description: "Negative integer",
+			modelRoles: { default: "anthropic/claude-opus-4-6" },
+			maxRetries: -5,
+		});
+		expect(invalidRetries.valid).toBe(false);
+
+		const settings = Settings.isolated({});
+		const unlimitedCombo = buildModelComboFromSelectors(
+			"endless",
+			["anthropic/claude-opus-4-6", "openai/gpt-5.2"],
+			undefined,
+			"unlimited",
+		);
+		expect(formatComboSummaryTag(unlimitedCombo)).toContain("retries: unlimited");
+		expect(formatComboPreviewLines(unlimitedCombo).join("\n")).toContain("Max Retries: unlimited");
+		expect(formatComboDryRun(unlimitedCombo)).toContain("Would set retry.maxRetries = unlimited (-1)");
+
+		const applied = applyModelCombo(unlimitedCombo, settings);
+		expect(applied.appliedMaxRetries).toBe("unlimited");
+		expect(cfgRetryMaxRetries.get(settings)).toBe(-1);
+
+		const snapped = snapshotCurrentModelCombo(settings, "snap-unlimited");
+		expect(snapped.maxRetries).toBe("unlimited");
+
+		// Advisor retry planner treats maxRetries = -1 as unlimited
+		const unlimitedWait = planAdvisorUsageLimitWait({
+			retryAfterMs: 1_000,
+			retry: { enabled: true, baseDelayMs: 500, maxDelayMs: 60_000, maxRetries: -1 },
+			attempt: 500,
+			nowMs: 10_000,
+		});
+		expect(unlimitedWait).toBeGreaterThanOrEqual(1_000);
+
+		const cappedWait = planAdvisorUsageLimitWait({
+			retryAfterMs: 1_000,
+			retry: { enabled: true, baseDelayMs: 500, maxDelayMs: 60_000, maxRetries: 3 },
+			attempt: 3,
+			nowMs: 10_000,
+		});
+		expect(cappedWait).toBeUndefined();
 	});
 });

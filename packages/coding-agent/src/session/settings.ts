@@ -795,13 +795,14 @@ export const cfgRetryMaxRetries = register({
 		tab: "model",
 		group: "Retry & Fallback",
 		label: "Retry Attempts",
-		description: "Maximum retry attempts on API errors",
+		description: "Maximum retry attempts on API errors (-1 = unlimited)",
 		options: [
 			{ value: "1", label: "1 retry" },
 			{ value: "2", label: "2 retries" },
 			{ value: "3", label: "3 retries" },
 			{ value: "5", label: "5 retries" },
 			{ value: "10", label: "10 retries" },
+			{ value: "-1", label: "Unlimited" },
 		],
 	},
 });

@@ -10,12 +10,16 @@ import { isRecord } from "@marsai-org/utils";
 
 export type ComboSource = "global" | "project";
 
+/** Per-combo retry ceiling: a non-negative integer or `"unlimited"` (maps to `retry.maxRetries = -1`). */
+export type ComboMaxRetries = number | "unlimited";
+
 export interface ModelCombo {
 	readonly name: string;
 	readonly description: string;
 	readonly modelRoles: Readonly<Record<string, string>>;
 	readonly defaultThinkingLevel?: string;
 	readonly fallbackChains?: Readonly<Record<string, readonly string[]>>;
+	readonly maxRetries?: ComboMaxRetries;
 	readonly tags?: readonly string[];
 }
 
@@ -46,6 +50,23 @@ const COMBO_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 /** Whether `name` is a valid lowercase combo identifier (`[a-z0-9][a-z0-9_-]{0,39}`). */
 export function isValidComboName(name: string): boolean {
 	return COMBO_NAME_PATTERN.test(name);
+}
+
+/**
+ * Parse a user-supplied retry limit string (`"unlimited"`, `"inf"`, `"infinity"`, `"-1"`, or a non-negative integer).
+ * Returns `undefined` when invalid.
+ */
+export function parseComboMaxRetries(raw: string): ComboMaxRetries | undefined {
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return undefined;
+	if (trimmed === "unlimited" || trimmed === "inf" || trimmed === "infinity" || trimmed === "-1") {
+		return "unlimited";
+	}
+	if (/^\d+$/.test(trimmed)) {
+		const parsed = Number.parseInt(trimmed, 10);
+		if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+	}
+	return undefined;
 }
 
 function validateStringArray(raw: unknown, fieldPath: string, errors: string[]): string[] | undefined {
@@ -128,6 +149,19 @@ export function validateComboDefinition(raw: unknown, pathPrefix = "combo"): Com
 		}
 	}
 
+	let maxRetries: ComboMaxRetries | undefined;
+	if (raw.maxRetries !== undefined) {
+		if (raw.maxRetries === "unlimited") {
+			maxRetries = "unlimited";
+		} else if (typeof raw.maxRetries === "number" && Number.isInteger(raw.maxRetries) && raw.maxRetries >= 0) {
+			maxRetries = raw.maxRetries;
+		} else {
+			errors.push(
+				`${pathPrefix}.maxRetries: expected "unlimited" or a non-negative integer (got ${JSON.stringify(raw.maxRetries)}).`,
+			);
+		}
+	}
+
 	if (errors.length > 0) return { valid: false, errors };
 	return {
 		valid: true,
@@ -137,6 +171,7 @@ export function validateComboDefinition(raw: unknown, pathPrefix = "combo"): Com
 			modelRoles: roles,
 			...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
 			...(fallbackChains && Object.keys(fallbackChains).length > 0 ? { fallbackChains } : {}),
+			...(maxRetries !== undefined ? { maxRetries } : {}),
 			...(tags && tags.length > 0 ? { tags } : {}),
 		},
 	};

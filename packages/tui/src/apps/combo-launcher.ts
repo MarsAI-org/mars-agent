@@ -7,6 +7,7 @@ import type { Component } from "../tui";
 import { replaceTabs, truncateToWidth, visibleWidth } from "../utils";
 
 export type ComboLauncherSource = "global" | "project";
+export type ComboMaxRetries = number | "unlimited";
 
 export interface ComboModelChoice {
 	readonly selector: string;
@@ -20,6 +21,7 @@ export interface ComboCreateDraft {
 	readonly primary: string;
 	readonly fallbacks: readonly string[];
 	readonly scope: ComboLauncherSource;
+	readonly maxRetries?: ComboMaxRetries;
 }
 
 export interface ComboLauncherItem {
@@ -27,6 +29,9 @@ export interface ComboLauncherItem {
 	readonly source: ComboLauncherSource;
 	readonly description: string;
 	readonly summary?: string;
+	readonly primary?: string;
+	readonly fallbacks?: readonly string[];
+	readonly maxRetries?: ComboMaxRetries;
 	readonly tags?: readonly string[];
 	readonly previewLines: readonly string[];
 }
@@ -36,9 +41,15 @@ export interface ComboLauncherOptions {
 	readonly title?: string;
 	readonly maxVisible?: number;
 	readonly availableModels?: readonly ComboModelChoice[];
-	readonly initialMode?: "list" | "create";
+	readonly initialMode?: "list" | "create" | "edit";
+	readonly initialEditName?: string;
 	readonly onRun: (item: ComboLauncherItem, options: { dryRun: boolean }) => void;
+	readonly onTest?: (item: ComboLauncherItem) => Promise<string> | string;
 	readonly onCreate?: (
+		draft: ComboCreateDraft,
+	) => Promise<ComboLauncherItem | null | void> | ComboLauncherItem | null | void;
+	readonly onEdit?: (
+		original: ComboLauncherItem,
 		draft: ComboCreateDraft,
 	) => Promise<ComboLauncherItem | null | void> | ComboLauncherItem | null | void;
 	readonly onRename?: (
@@ -49,11 +60,14 @@ export interface ComboLauncherOptions {
 	readonly onClose: () => void;
 }
 
-export type ComboRowAction = "activate" | "rename" | "preview" | "delete";
+export type ComboRowAction = "activate" | "edit" | "test" | "rename" | "delete";
 
-type LauncherMode = "list" | "create" | "rename";
+type LauncherMode = "list" | "create" | "edit" | "rename";
 type CreateStep = 1 | 2 | 3;
-type Step3Focus = "name" | "scope";
+type Step3Focus = "name" | "retries" | "scope";
+
+const STEP3_FIELDS: readonly Step3Focus[] = ["name", "retries", "scope"];
+const RETRY_PRESETS: readonly (ComboMaxRetries | undefined)[] = [undefined, 0, 3, 5, 10, 20, "unlimited"];
 
 const DEFAULT_MAX_VISIBLE = 10;
 const WIDE_SPLIT_MIN_COLS = 96;
@@ -136,10 +150,12 @@ export class ComboLauncherComponent implements Component {
 	#draftFallbacks: string[] = [];
 	#draftName = "";
 	#draftScope: ComboLauncherSource = "global";
+	#draftMaxRetries: ComboMaxRetries | undefined = undefined;
 	#wizardError: string | undefined;
 	#saving = false;
 
-	// Inline rename state
+	// Inline edit / rename state
+	#editTarget: ComboLauncherItem | undefined;
 	#renameTarget: ComboLauncherItem | undefined;
 	#renameInput = "";
 	#renameError: string | undefined;
@@ -147,9 +163,14 @@ export class ComboLauncherComponent implements Component {
 	readonly #title: string;
 	readonly #maxVisible: number;
 	readonly #availableModels: readonly ComboModelChoice[];
-	readonly #startedInCreate: boolean;
+	readonly #startedInWizard: boolean;
 	readonly #onRun: (item: ComboLauncherItem, options: { dryRun: boolean }) => void;
+	readonly #onTest?: (item: ComboLauncherItem) => Promise<string> | string;
 	readonly #onCreate?: (
+		draft: ComboCreateDraft,
+	) => Promise<ComboLauncherItem | null | void> | ComboLauncherItem | null | void;
+	readonly #onEdit?: (
+		original: ComboLauncherItem,
 		draft: ComboCreateDraft,
 	) => Promise<ComboLauncherItem | null | void> | ComboLauncherItem | null | void;
 	readonly #onRename?: (
@@ -161,19 +182,32 @@ export class ComboLauncherComponent implements Component {
 
 	constructor(options: ComboLauncherOptions) {
 		this.#items = [...options.items];
-		this.#title = options.title ?? "MODEL COMBOS";
+		this.#title = options.title ?? "Model Combos";
 		this.#maxVisible = Math.max(1, options.maxVisible ?? DEFAULT_MAX_VISIBLE);
 		this.#availableModels = options.availableModels ?? [];
 		this.#onRun = options.onRun;
+		this.#onTest = options.onTest;
 		this.#onCreate = options.onCreate;
+		this.#onEdit = options.onEdit;
 		this.#onRename = options.onRename;
 		this.#onDelete = options.onDelete;
 		this.#onClose = options.onClose;
-		this.#startedInCreate = options.initialMode === "create" && this.#canCreate();
 		this.#refilter();
-		if (this.#startedInCreate) {
+
+		let startedInWizard = false;
+		if (options.initialMode === "create" && this.#canCreate()) {
+			startedInWizard = true;
 			this.#enterCreateMode();
+		} else if (options.initialMode === "edit" && this.#canEdit()) {
+			const target = options.initialEditName
+				? this.#items.find(item => item.name === options.initialEditName)
+				: this.#items[0];
+			if (target) {
+				startedInWizard = true;
+				this.#enterEditMode(target);
+			}
 		}
+		this.#startedInWizard = startedInWizard;
 	}
 
 	get mode(): LauncherMode {
@@ -221,6 +255,10 @@ export class ComboLauncherComponent implements Component {
 		return this.#draftScope;
 	}
 
+	get draftMaxRetries(): ComboMaxRetries | undefined {
+		return this.#draftMaxRetries;
+	}
+
 	get draftFallbacks(): readonly string[] {
 		return this.#draftFallbacks;
 	}
@@ -233,6 +271,10 @@ export class ComboLauncherComponent implements Component {
 		return this.#onCreate !== undefined && this.#availableModels.length > 0;
 	}
 
+	#canEdit(): boolean {
+		return (this.#onEdit !== undefined || this.#onCreate !== undefined) && this.#availableModels.length > 0;
+	}
+
 	#hasNewRow(): boolean {
 		return this.#canCreate() && this.#query.trim().length === 0;
 	}
@@ -243,8 +285,9 @@ export class ComboLauncherComponent implements Component {
 
 	#availableActions(): ComboRowAction[] {
 		const actions: ComboRowAction[] = ["activate"];
+		if (this.#canEdit()) actions.push("edit");
+		if (this.#onTest) actions.push("test");
 		if (this.#onRename) actions.push("rename");
-		actions.push("preview");
 		if (this.#onDelete) actions.push("delete");
 		return actions;
 	}
@@ -279,6 +322,7 @@ export class ComboLauncherComponent implements Component {
 	#enterCreateMode(): void {
 		if (!this.#canCreate()) return;
 		this.#mode = "create";
+		this.#editTarget = undefined;
 		this.#createStep = 1;
 		this.#step3Focus = "name";
 		this.#modelQuery = "";
@@ -286,9 +330,36 @@ export class ComboLauncherComponent implements Component {
 		this.#draftFallbacks = [];
 		this.#draftName = "";
 		this.#draftScope = "global";
+		this.#draftMaxRetries = undefined;
 		this.#wizardError = undefined;
 		this.#saving = false;
 		this.#refilterModels();
+	}
+
+	#enterEditMode(item: ComboLauncherItem): void {
+		if (!this.#canEdit()) return;
+		this.#mode = "edit";
+		this.#editTarget = item;
+		this.#createStep = 1;
+		this.#step3Focus = "name";
+		this.#modelQuery = "";
+		this.#draftPrimary = item.primary ?? "";
+		this.#draftFallbacks = [...(item.fallbacks ?? [])];
+		this.#draftName = item.name;
+		this.#draftScope = item.source;
+		this.#draftMaxRetries = item.maxRetries;
+		this.#wizardError = undefined;
+		this.#saving = false;
+		this.#refilterModels();
+		if (this.#draftPrimary) {
+			const idx = this.#filteredModels.findIndex(m => m.selector === this.#draftPrimary);
+			if (idx >= 0) {
+				this.#modelSelectedIndex = idx;
+				if (idx >= this.#maxVisible) {
+					this.#modelScrollOffset = idx - this.#maxVisible + 1;
+				}
+			}
+		}
 	}
 
 	#enterRenameMode(item: ComboLauncherItem): void {
@@ -366,6 +437,33 @@ export class ComboLauncherComponent implements Component {
 		this.#mode = "list";
 	}
 
+	#finishEdit(original: ComboLauncherItem, updated: ComboLauncherItem | null | void): void {
+		this.#saving = false;
+		if (!updated) {
+			this.#mode = "list";
+			this.#editTarget = undefined;
+			return;
+		}
+		const replaced = this.#items.map(item =>
+			item.name === original.name && item.source === original.source ? updated : item,
+		);
+		// Deduplicate if the edited combo was renamed/moved onto an existing key.
+		const seen = new Set<string>();
+		this.#items = replaced.filter(item => {
+			const key = `${item.source}:${item.name}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		});
+		this.#query = "";
+		this.#refilter();
+		this.#selectItemInList(updated.name, updated.source);
+		const check = theme.getSymbolPreset() === "ascii" ? "OK" : "✓";
+		this.#statusNotice = `${check} Updated combo ${updated.name}`;
+		this.#mode = "list";
+		this.#editTarget = undefined;
+	}
+
 	#finishRename(oldItem: ComboLauncherItem, renamed: ComboLauncherItem | null | void): void {
 		this.#saving = false;
 		if (!renamed) {
@@ -386,7 +484,12 @@ export class ComboLauncherComponent implements Component {
 	}
 
 	#submitCreate(): void {
-		if (this.#saving || !this.#onCreate) return;
+		const isEdit = this.#mode === "edit" && this.#editTarget !== undefined;
+		const editOriginal = this.#editTarget;
+		const saveFn = isEdit
+			? (draft: ComboCreateDraft) => (this.#onEdit ? this.#onEdit(editOriginal!, draft) : this.#onCreate?.(draft))
+			: this.#onCreate;
+		if (this.#saving || !saveFn) return;
 		const name = this.#draftName.trim();
 		if (!COMBO_NAME_RE.test(name)) {
 			this.#wizardError = "Name must match /^[a-z0-9][a-z0-9_-]{0,39}$/ (lowercase letters, digits, -, _).";
@@ -397,21 +500,23 @@ export class ComboLauncherComponent implements Component {
 			primary: this.#draftPrimary,
 			fallbacks: [...this.#draftFallbacks],
 			scope: this.#draftScope,
+			...(this.#draftMaxRetries !== undefined ? { maxRetries: this.#draftMaxRetries } : {}),
 		};
 		this.#wizardError = undefined;
 		this.#saving = true;
+		const finish = (saved: ComboLauncherItem | null | void): void => {
+			if (isEdit && editOriginal) this.#finishEdit(editOriginal, saved);
+			else this.#finishCreate(saved);
+		};
 		try {
-			const res = this.#onCreate(draft);
+			const res = saveFn(draft);
 			if (res && typeof (res as Promise<ComboLauncherItem | null | void>).then === "function") {
-				void (res as Promise<ComboLauncherItem | null | void>).then(
-					created => this.#finishCreate(created),
-					err => {
-						this.#saving = false;
-						this.#wizardError = err instanceof Error ? err.message : String(err);
-					},
-				);
+				void (res as Promise<ComboLauncherItem | null | void>).then(finish, err => {
+					this.#saving = false;
+					this.#wizardError = err instanceof Error ? err.message : String(err);
+				});
 			} else {
-				this.#finishCreate(res as ComboLauncherItem | null | void);
+				finish(res as ComboLauncherItem | null | void);
 			}
 		} catch (err) {
 			this.#saving = false;
@@ -451,6 +556,54 @@ export class ComboLauncherComponent implements Component {
 			this.#saving = false;
 			this.#renameError = err instanceof Error ? err.message : String(err);
 		}
+	}
+
+	#attemptTest(item: ComboLauncherItem): void {
+		if (!this.#onTest) return;
+		try {
+			const res = this.#onTest(item);
+			if (res && typeof (res as Promise<string>).then === "function") {
+				this.#statusNotice = `Testing combo ${item.name}…`;
+				void (res as Promise<string>).then(
+					summary => {
+						this.#statusNotice = replaceTabs(summary);
+					},
+					err => {
+						const msg = err instanceof Error ? err.message : String(err);
+						this.#statusNotice = `Test failed: ${replaceTabs(msg)}`;
+					},
+				);
+			} else {
+				this.#statusNotice = replaceTabs(res as string);
+			}
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			this.#statusNotice = `Test failed: ${replaceTabs(msg)}`;
+		}
+	}
+
+	#retryOptions(): readonly (ComboMaxRetries | undefined)[] {
+		const initial = this.#editTarget?.maxRetries;
+		if (initial === undefined || RETRY_PRESETS.includes(initial)) return RETRY_PRESETS;
+		// Preserve any custom numeric maxRetries configured on an existing combo.
+		const out: (ComboMaxRetries | undefined)[] = [...RETRY_PRESETS];
+		const insertAt = out.findIndex(v => typeof v === "number" && typeof initial === "number" && v > initial);
+		if (insertAt >= 0) out.splice(insertAt, 0, initial);
+		else out.splice(out.length - 1, 0, initial);
+		return out;
+	}
+
+	#cycleRetries(delta: -1 | 1): void {
+		const options = this.#retryOptions();
+		const idx = options.indexOf(this.#draftMaxRetries);
+		const nextIdx = ((((idx < 0 ? 0 : idx) + delta) % options.length) + options.length) % options.length;
+		this.#draftMaxRetries = options[nextIdx];
+	}
+
+	#formatRetryValue(value: ComboMaxRetries | undefined): string {
+		if (value === undefined) return "Default";
+		if (value === "unlimited") return "Unlimited";
+		return String(value);
 	}
 
 	#handleRenameInput(data: string): void {
@@ -499,8 +652,12 @@ export class ComboLauncherComponent implements Component {
 		}
 		if (matchesKey(data, "escape")) {
 			if (this.#createStep === 1) {
-				if (this.#startedInCreate) this.#onClose();
-				else this.#mode = "list";
+				if (this.#startedInWizard) {
+					this.#onClose();
+				} else {
+					this.#mode = "list";
+					this.#editTarget = undefined;
+				}
 			} else if (this.#createStep === 2) {
 				this.#createStep = 1;
 				this.#modelQuery = "";
@@ -573,7 +730,9 @@ export class ComboLauncherComponent implements Component {
 					if (!picked) return;
 					this.#draftPrimary = picked.selector;
 					this.#draftFallbacks = this.#draftFallbacks.filter(s => s !== picked.selector);
-					this.#draftName = suggestComboSlug(picked.selector);
+					if (this.#mode !== "edit") {
+						this.#draftName = suggestComboSlug(picked.selector);
+					}
 					this.#createStep = 2;
 					this.#modelQuery = "";
 					this.#wizardError = undefined;
@@ -593,18 +752,24 @@ export class ComboLauncherComponent implements Component {
 			return;
 		}
 
-		// Step 3: Name & Scope (arrow-key + typing)
-		if (matchesKey(data, "up") || matchesKey(data, "down")) {
-			this.#step3Focus = this.#step3Focus === "name" ? "scope" : "name";
+		// Step 3: Name, Retries & Scope (arrow-key + typing)
+		if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) {
+			const idx = STEP3_FIELDS.indexOf(this.#step3Focus);
+			this.#step3Focus = STEP3_FIELDS[(idx - 1 + STEP3_FIELDS.length) % STEP3_FIELDS.length]!;
 			return;
 		}
-		if (
-			matchesKey(data, "left") ||
-			matchesKey(data, "right") ||
-			matchesKey(data, "tab") ||
-			matchesKey(data, "shift+tab")
-		) {
-			this.#draftScope = this.#draftScope === "global" ? "project" : "global";
+		if (matchesKey(data, "down") || matchesKey(data, "tab")) {
+			const idx = STEP3_FIELDS.indexOf(this.#step3Focus);
+			this.#step3Focus = STEP3_FIELDS[(idx + 1) % STEP3_FIELDS.length]!;
+			return;
+		}
+		if (matchesKey(data, "left") || matchesKey(data, "right")) {
+			const delta: -1 | 1 = matchesKey(data, "left") ? -1 : 1;
+			if (this.#step3Focus === "retries") {
+				this.#cycleRetries(delta);
+			} else if (this.#step3Focus === "scope") {
+				this.#draftScope = this.#draftScope === "global" ? "project" : "global";
+			}
 			return;
 		}
 		if (matchesKey(data, "enter") || matchesKey(data, "return")) {
@@ -636,7 +801,7 @@ export class ComboLauncherComponent implements Component {
 	}
 
 	handleInput(data: string): void {
-		if (this.#mode === "create") {
+		if (this.#mode === "create" || this.#mode === "edit") {
 			this.#handleCreateInput(data);
 			return;
 		}
@@ -682,8 +847,10 @@ export class ComboLauncherComponent implements Component {
 			const action = this.selectedAction;
 			if (action === "activate") {
 				this.#onRun(selected, { dryRun: false });
-			} else if (action === "preview") {
-				this.#onRun(selected, { dryRun: true });
+			} else if (action === "edit") {
+				this.#enterEditMode(selected);
+			} else if (action === "test") {
+				this.#attemptTest(selected);
 			} else if (action === "rename") {
 				this.#enterRenameMode(selected);
 			} else if (action === "delete") {
@@ -739,9 +906,10 @@ export class ComboLauncherComponent implements Component {
 		const actions = this.#availableActions();
 		const active = this.selectedAction;
 		const labels: Readonly<Record<ComboRowAction, string>> = {
-			activate: "Activate",
+			activate: "Use",
+			edit: "Edit",
+			test: "Test",
 			rename: "Rename",
-			preview: "Preview",
 			delete: "Delete",
 		};
 		const sep = theme.fg("borderMuted", ascii ? " | " : " · ");
@@ -802,12 +970,15 @@ export class ComboLauncherComponent implements Component {
 		if (!item) {
 			return [truncateToWidth(theme.fg("dim", "Select a model combo to inspect roles and fallbacks."), bodyWidth)];
 		}
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
 		const out: string[] = [];
-		const header = `${theme.bold(theme.fg("accent", `${marsMark} ${replaceTabs(item.name)}`))} ${theme.fg("dim", `(${item.source})`)}`;
+		const header = `${theme.bold(theme.fg("accent", replaceTabs(item.name)))} ${theme.fg("dim", `(${item.source})`)}`;
 		out.push(truncateToWidth(header, bodyWidth));
 		if (item.description) {
 			out.push(truncateToWidth(theme.fg("muted", replaceTabs(item.description)), bodyWidth));
+		}
+		if (item.maxRetries !== undefined && !item.previewLines.some(l => l.startsWith("retries:"))) {
+			const retryText = item.maxRetries === "unlimited" ? "unlimited" : String(item.maxRetries);
+			out.push(truncateToWidth(theme.fg("dim", `retries: ${retryText}`), bodyWidth));
 		}
 		if (item.tags && item.tags.length > 0) {
 			const tagsLine = item.tags.map(tag => `#${replaceTabs(tag)}`).join(" ");
@@ -830,10 +1001,9 @@ export class ComboLauncherComponent implements Component {
 	}
 
 	#renderRenameModal(safeWidth: number, innerWidth: number, ascii: boolean): string[] {
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
 		const target = this.#renameTarget;
 		const lines: string[] = [];
-		lines.push(topBorder(safeWidth, `${marsMark} RENAME MODEL COMBO`, "borderAccent"));
+		lines.push(topBorder(safeWidth, "Rename Combo", "borderAccent"));
 		if (target) {
 			lines.push(
 				row(
@@ -880,11 +1050,18 @@ export class ComboLauncherComponent implements Component {
 	}
 
 	#renderCreateWizard(safeWidth: number, innerWidth: number, ascii: boolean): string[] {
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
 		const stepLabel =
-			this.#createStep === 1 ? "Step 1/3 Primary" : this.#createStep === 2 ? "Step 2/3 Fallbacks" : "Step 3/3 Save";
+			this.#createStep === 1
+				? "Step 1/3 · Primary"
+				: this.#createStep === 2
+					? "Step 2/3 · Fallbacks"
+					: "Step 3/3 · Name, Retries & Scope";
+		const wizardTitle =
+			this.#mode === "edit" && this.#editTarget
+				? `Edit Combo · ${replaceTabs(this.#editTarget.name)} · ${stepLabel}`
+				: `New Combo · ${stepLabel}`;
 		const lines: string[] = [];
-		lines.push(topBorder(safeWidth, `${marsMark} NEW MODEL COMBO · ${stepLabel}`, "borderAccent"));
+		lines.push(topBorder(safeWidth, wizardTitle, "borderAccent"));
 
 		if (this.#createStep === 1 || this.#createStep === 2) {
 			if (this.#createStep === 2) {
@@ -929,7 +1106,7 @@ export class ComboLauncherComponent implements Component {
 					? [
 							[ascii ? "Up/Dn" : "↑↓", "select"],
 							["Enter", "next"],
-							["Esc", this.#startedInCreate ? "close" : "back"],
+							["Esc", this.#startedInWizard ? "close" : "back"],
 						]
 					: [
 							[ascii ? "Up/Dn" : "↑↓", "select"],
@@ -942,15 +1119,27 @@ export class ComboLauncherComponent implements Component {
 			return lines;
 		}
 
-		// Step 3: Name & Scope
+		// Step 3: Name, Retries & Scope
 		lines.push(row(this.#renderChainBanner(innerWidth, ascii), safeWidth, "borderAccent"));
 		lines.push(divider(safeWidth));
 
 		const nameRail = this.#step3Focus === "name" ? theme.fg("accent", ascii ? "| " : "▎ ") : "  ";
+		const retriesRail = this.#step3Focus === "retries" ? theme.fg("accent", ascii ? "| " : "▎ ") : "  ";
 		const scopeRail = this.#step3Focus === "scope" ? theme.fg("accent", ascii ? "| " : "▎ ") : "  ";
 		const cursor = this.#step3Focus === "name" ? theme.fg("accent", ascii ? "_" : "▏") : "";
-		const namePrompt = `${nameRail}${theme.fg("dim", "Name:  ")}${theme.bold(theme.fg("accent", replaceTabs(this.#draftName)))}${cursor}`;
+		const namePrompt = `${nameRail}${theme.fg("dim", "Name:    ")}${theme.bold(theme.fg("accent", replaceTabs(this.#draftName)))}${cursor}`;
 		lines.push(row(truncateToWidth(namePrompt, innerWidth), safeWidth));
+
+		const retryValue = this.#formatRetryValue(this.#draftMaxRetries);
+		const retryArrows = this.#step3Focus === "retries" ? theme.fg("dim", ascii ? " (Lt/Rt)" : " (←→)") : "";
+		const retryPill =
+			this.#step3Focus === "retries"
+				? ascii
+					? theme.bold(theme.fg("accent", `[${retryValue}]`))
+					: theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${retryValue} `)))
+				: theme.fg("text", retryValue);
+		const retriesLine = `${retriesRail}${theme.fg("dim", "Retries: ")}${retryPill}${retryArrows}`;
+		lines.push(row(truncateToWidth(retriesLine, innerWidth), safeWidth));
 
 		const scopeOption = (scope: ComboLauncherSource, label: string): string =>
 			this.#draftScope === scope
@@ -958,7 +1147,7 @@ export class ComboLauncherComponent implements Component {
 					? theme.bold(theme.fg("accent", `[${label}]`))
 					: theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${label} `)))
 				: theme.fg("dim", label);
-		const scopeLine = `${scopeRail}${theme.fg("dim", "Scope: ")}${scopeOption("global", "global")}  ${scopeOption("project", "project")}`;
+		const scopeLine = `${scopeRail}${theme.fg("dim", "Scope:   ")}${scopeOption("global", "global")}  ${scopeOption("project", "project")}`;
 		lines.push(row(truncateToWidth(scopeLine, innerWidth), safeWidth));
 
 		lines.push(
@@ -989,7 +1178,7 @@ export class ComboLauncherComponent implements Component {
 				this.#formatFooter(
 					[
 						[ascii ? "Up/Dn" : "↑↓", "field"],
-						[ascii ? "Lt/Rt" : "←→", "scope"],
+						[ascii ? "Lt/Rt" : "←→", "change"],
 						["Ctrl+U", "clear"],
 						["Enter", this.#saving ? "saving…" : "save combo"],
 						["Esc", "back"],
@@ -1010,20 +1199,17 @@ export class ComboLauncherComponent implements Component {
 		const innerWidth = Math.max(1, safeWidth - 4);
 		const ascii = theme.getSymbolPreset() === "ascii";
 
-		if (this.#mode === "create") {
+		if (this.#mode === "create" || this.#mode === "edit") {
 			return this.#renderCreateWizard(safeWidth, innerWidth, ascii);
 		}
 		if (this.#mode === "rename") {
 			return this.#renderRenameModal(safeWidth, innerWidth, ascii);
 		}
 
-		const marsMark = ascii ? "*" : theme.symbol("icon.mars") || "◉";
 		const lines: string[] = [];
 
 		const countWord = this.#filtered.length === 1 ? "combo" : "combos";
-		lines.push(
-			topBorder(safeWidth, `${marsMark} ${this.#title} · ${this.#filtered.length} ${countWord}`, "borderAccent"),
-		);
+		lines.push(topBorder(safeWidth, `${this.#title} · ${this.#filtered.length} ${countWord}`, "borderAccent"));
 
 		const promptPrefix = theme.bold(theme.fg("accent", ascii ? "> " : "› "));
 		const queryText = this.#query

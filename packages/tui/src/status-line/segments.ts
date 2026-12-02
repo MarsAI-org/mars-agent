@@ -390,6 +390,18 @@ const modelSegment: StatusLineSegment = {
 			content += accentFg(ctx, "statusLineModel", tail);
 		}
 
+		// Active Model Combo indicator: understated terracotta normally, warning when serving a fallback.
+		const combo = ctx.activeCombo;
+		if (combo) {
+			const isAscii = theme.nav.cursor === ">";
+			if (combo.isFallback) {
+				const arrow = isAscii ? "->" : "→";
+				content += theme.fg("warning", ` ${combo.name} ${arrow} ${combo.serving}`);
+			} else {
+				content += theme.fg("accent", ` combo:${combo.name}`);
+			}
+		}
+
 		// Anthropic usage-limit stage (wrap-up allowance or low priority): a
 		// warning-colored badge so past-the-limit service is never mistaken for normal.
 		const slowModeLabel = ctx.session.getAnthropicSlowModeLabel?.();
@@ -406,9 +418,17 @@ const modelSegment: StatusLineSegment = {
 		if (ctx.session.isFastModeActive() && theme.icon.fast) spans.push(span(` ${theme.icon.fast}`, token));
 		const level = ctx.options.model?.showThinkingLevel === false ? undefined : thinkingLevelWord(ctx.session);
 		if (level !== undefined) spans.push(span(" · ", "dim"), span(level, thinkingLevelToken(level)));
+		const combo = ctx.activeCombo;
+		if (combo) {
+			spans.push(
+				combo.isFallback
+					? span(` ${combo.name} → ${combo.serving}`, "warning")
+					: span(` combo:${combo.name}`, "accent"),
+			);
+		}
 		const slowModeLabel = ctx.session.getAnthropicSlowModeLabel?.();
 		if (slowModeLabel) spans.push(span(`${theme.sep.dot}${slowModeLabel}`, "warning"));
-		return segView(spans, "model", slowModeLabel ? "warning" : undefined);
+		return segView(spans, "model", slowModeLabel || combo?.isFallback ? "warning" : undefined);
 	},
 };
 

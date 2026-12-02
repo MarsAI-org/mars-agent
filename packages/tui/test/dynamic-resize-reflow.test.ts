@@ -67,8 +67,8 @@ describe("dynamic terminal resize reflow & 60fps cadence", () => {
 					expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 				}
 				const topLine = Bun.stripANSI(composerLines[0] ?? "");
-				if (width >= 60) expect(topLine).toContain("◉ mars");
-				else expect(topLine).not.toContain("◉ mars");
+				expect(topLine).toMatch(/^─+$/);
+				expect(topLine).not.toContain("◉ mars");
 
 				const bar = statusLine.renderBottomBar(width, "full", "Long Session Title For Resize Testing");
 				expect(visibleWidth(bar)).toBeLessThanOrEqual(width);

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import { ThinkingLevel } from "@marsai-org/agent-core";
 import type { SegmentContext } from "../src/status-line/segments";
 import { renderSegment } from "../src/status-line/segments";
-import { initTheme, theme } from "../src/theme";
+import { initTheme, setSymbolPreset, theme } from "../src/theme";
 
 beforeAll(async () => {
 	await initTheme();
@@ -171,5 +171,36 @@ describe("status line model segment compact thinking level", () => {
 		const rendered = renderSegment("model", createThinkingContext(true));
 		expect(Bun.stripANSI(rendered.content)).toBe(`${glyph} Test Model`);
 		expect(Bun.stripANSI(rendered.content)).not.toContain(theme.sep.dot);
+	});
+});
+
+describe("status line model segment active combo pill", () => {
+	it("renders terracotta combo pill normally and warning fallback pill when serving a fallback", async () => {
+		await setSymbolPreset("unicode");
+		const ctx = createModelContext(false);
+		ctx.activeCombo = {
+			name: "fast-build",
+			primary: "anthropic/claude-sonnet",
+			serving: "anthropic/claude-sonnet",
+			isFallback: false,
+			fallbackCount: 2,
+		};
+		const primaryRender = renderSegment("model", ctx);
+		expect(primaryRender.content).toContain(theme.fg("accent", " combo:fast-build"));
+
+		ctx.activeCombo = {
+			name: "fast-build",
+			primary: "anthropic/claude-sonnet",
+			serving: "openai/gpt-4o",
+			isFallback: true,
+			fallbackCount: 2,
+		};
+		const fallbackRender = renderSegment("model", ctx);
+		expect(fallbackRender.content).toContain(theme.fg("warning", " fast-build → openai/gpt-4o"));
+
+		await setSymbolPreset("ascii");
+		const asciiFallback = renderSegment("model", ctx);
+		expect(Bun.stripANSI(asciiFallback.content)).toContain("fast-build -> openai/gpt-4o");
+		await setSymbolPreset("unicode");
 	});
 });

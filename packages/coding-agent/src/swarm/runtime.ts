@@ -72,6 +72,38 @@ export interface SwarmStatusSummary {
 	readonly totalTasks: number;
 }
 
+export interface SwarmWorkerUsageStats {
+	readonly inputTokens: number;
+	readonly outputTokens: number;
+	readonly cacheReadTokens: number;
+	readonly cacheWriteTokens: number;
+	readonly totalTokens: number;
+	readonly cost: number;
+	readonly turns: number;
+	readonly toolCalls: number;
+}
+
+export interface SwarmWorkerUsageEntry extends SwarmWorkerUsageStats {
+	readonly name: string;
+	readonly state: SwarmMemberState;
+	readonly model: string;
+}
+
+export interface SwarmUsageSummary {
+	readonly title: string;
+	readonly workerCount: number;
+	readonly activeWorkers: number;
+	readonly totalInputTokens: number;
+	readonly totalOutputTokens: number;
+	readonly totalCacheReadTokens: number;
+	readonly totalCacheWriteTokens: number;
+	readonly totalTokens: number;
+	readonly totalCost: number;
+	readonly totalTurns: number;
+	readonly totalToolCalls: number;
+	readonly workers: readonly SwarmWorkerUsageEntry[];
+}
+
 export interface SwarmWorkerHandle {
 	prompt(text: string): Promise<void>;
 	abort(): Promise<void>;
@@ -80,6 +112,7 @@ export interface SwarmWorkerHandle {
 	subscribe?(listener: (event: AgentSessionEvent) => void): () => void;
 	getModelLabel?(): string;
 	getEnabledToolNames?(): string[];
+	getUsageStats?(): SwarmWorkerUsageStats;
 }
 
 export interface SwarmWorkerSpawnParams {
@@ -155,6 +188,7 @@ interface WorkerRecord {
 	lastSeenSeq: number;
 	lastActivityAt: number;
 	tokens: number;
+	finalUsage?: SwarmWorkerUsageStats;
 	readonly outputTail: string[];
 	handle?: SwarmWorkerHandle;
 	unsubscribeSession?: () => void;
@@ -765,6 +799,7 @@ export class SwarmSessionRuntime {
 
 		if (record.handle) {
 			const handle = record.handle;
+			record.finalUsage = this.#readWorkerUsage(record);
 			record.handle = undefined;
 			try {
 				await handle.abort();
@@ -773,6 +808,13 @@ export class SwarmSessionRuntime {
 			}
 			if (record.turnPromise) {
 				await Promise.race([record.turnPromise.catch(() => undefined), Bun.sleep(2_000)]);
+			}
+			if (handle.getUsageStats) {
+				try {
+					record.finalUsage = handle.getUsageStats();
+				} catch {
+					// Keep pre-abort snapshot if session stats are unavailable.
+				}
 			}
 			try {
 				await handle.dispose();
@@ -821,6 +863,80 @@ export class SwarmSessionRuntime {
 			stalledWorkers,
 			doneTasks: counts.done,
 			totalTasks: counts.total,
+		};
+	}
+
+	/** Aggregate token, cost, turn, and tool-call usage across all swarm workers (live + killed). */
+	getSwarmUsageSummary(): SwarmUsageSummary {
+		const workers: SwarmWorkerUsageEntry[] = [];
+		let activeWorkers = 0;
+		let totalInputTokens = 0;
+		let totalOutputTokens = 0;
+		let totalCacheReadTokens = 0;
+		let totalCacheWriteTokens = 0;
+		let totalTokens = 0;
+		let totalCost = 0;
+		let totalTurns = 0;
+		let totalToolCalls = 0;
+
+		for (const member of this.#members.values()) {
+			if (member.role !== "worker") continue;
+			if (member.state === "working") {
+				activeWorkers += 1;
+			}
+			const stats = this.#readWorkerUsage(member);
+			totalInputTokens += stats.inputTokens;
+			totalOutputTokens += stats.outputTokens;
+			totalCacheReadTokens += stats.cacheReadTokens;
+			totalCacheWriteTokens += stats.cacheWriteTokens;
+			totalTokens += stats.totalTokens;
+			totalCost += stats.cost;
+			totalTurns += stats.turns;
+			totalToolCalls += stats.toolCalls;
+			workers.push({
+				name: member.name,
+				state: member.state,
+				model: member.modelLabel,
+				...stats,
+			});
+		}
+
+		return {
+			title: this.#title,
+			workerCount: workers.length,
+			activeWorkers,
+			totalInputTokens,
+			totalOutputTokens,
+			totalCacheReadTokens,
+			totalCacheWriteTokens,
+			totalTokens,
+			totalCost,
+			totalTurns,
+			totalToolCalls,
+			workers,
+		};
+	}
+
+	#readWorkerUsage(record: WorkerRecord): SwarmWorkerUsageStats {
+		if (record.handle?.getUsageStats) {
+			try {
+				return record.handle.getUsageStats();
+			} catch {
+				// Fall back to snapshotted or event-tracked tokens.
+			}
+		}
+		if (record.finalUsage) {
+			return record.finalUsage;
+		}
+		return {
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			totalTokens: record.tokens,
+			cost: 0,
+			turns: 0,
+			toolCalls: 0,
 		};
 	}
 
@@ -1178,6 +1294,19 @@ export class SwarmSessionRuntime {
 			subscribe: listener => session.subscribe(listener),
 			getModelLabel: () => formatModelLabel(session.model, params.modelPattern),
 			getEnabledToolNames: () => session.getEnabledToolNames(),
+			getUsageStats: () => {
+				const stats = session.getSessionStats();
+				return {
+					inputTokens: stats.tokens.input,
+					outputTokens: stats.tokens.output,
+					cacheReadTokens: stats.tokens.cacheRead,
+					cacheWriteTokens: stats.tokens.cacheWrite,
+					totalTokens: stats.tokens.total,
+					cost: stats.cost,
+					turns: stats.assistantMessages,
+					toolCalls: stats.toolCalls,
+				};
+			},
 		};
 	}
 }

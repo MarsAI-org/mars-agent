@@ -120,6 +120,11 @@ export function buildComboArgumentCompletions(
 		if (
 			verb === "use" ||
 			verb === "run" ||
+			verb === "edit" ||
+			verb === "retries" ||
+			verb === "retry" ||
+			verb === "test" ||
+			verb === "check" ||
 			verb === "show" ||
 			verb === "inspect" ||
 			verb === "rename" ||
@@ -128,7 +133,33 @@ export function buildComboArgumentCompletions(
 			verb === "rm"
 		) {
 			const cleanRest = rest.trimStart();
-			if (cleanRest.includes(" ")) return null;
+			if (cleanRest.includes(" ")) {
+				if (verb === "retries" || verb === "retry") {
+					const parts = cleanRest.split(/\s+/);
+					if (parts.length === 2) {
+						const comboName = parts[0]!;
+						const valuePrefix = (parts[1] ?? "").toLowerCase();
+						const presets = [
+							{ label: "unlimited", description: "Unlimited retries on transient/rate-limit errors" },
+							{ label: "default", description: "Use global retry.maxRetries setting" },
+							{ label: "0", description: "No retries" },
+							{ label: "3", description: "Up to 3 retries" },
+							{ label: "5", description: "Up to 5 retries" },
+							{ label: "10", description: "Up to 10 retries" },
+							{ label: "20", description: "Up to 20 retries" },
+						];
+						const matched = presets
+							.filter(preset => preset.label.startsWith(valuePrefix))
+							.map(preset => ({
+								value: `${verb} ${comboName} ${preset.label} `,
+								label: preset.label,
+								description: preset.description,
+							}));
+						return matched.length > 0 ? matched : null;
+					}
+				}
+				return null;
+			}
 			const lower = cleanRest.toLowerCase();
 			const cwd = runtime ? runtime.ctx.sessionManager.getCwd() : process.cwd();
 			const combos = await listCombos({ cwd }).catch(() => []);

@@ -15,6 +15,8 @@ const SAMPLE_ITEMS: readonly ComboLauncherItem[] = [
 		source: "project",
 		description: "Fast coding stack with automatic fallback",
 		summary: "claude-sonnet-4-6 → +2",
+		primary: "anthropic/claude-sonnet-4-6",
+		fallbacks: ["openai/gpt-4o", "google/gemini-2.5-pro"],
 		tags: ["speed", "coding"],
 		previewLines: [
 			"default: anthropic/claude-sonnet-4-6",
@@ -28,6 +30,8 @@ const SAMPLE_ITEMS: readonly ComboLauncherItem[] = [
 		source: "global",
 		description: "High-reasoning architecture stack",
 		summary: "claude-opus-4-6 → +1",
+		primary: "openai/gpt-4o",
+		fallbacks: ["google/gemini-2.5-pro"],
 		tags: ["reasoning"],
 		previewLines: ["default: anthropic/claude-opus-4-6", "thinking: high", "fallbacks: openai/o3"],
 	},
@@ -64,7 +68,7 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 		});
 		const lines = launcher.render(100);
 		const plain = Bun.stripANSI(lines.join("\n"));
-		expect(plain).toContain("MODEL COMBOS");
+		expect(plain).toContain("Model Combos");
 		expect(plain).toContain("+ New Model Combo");
 		expect(plain).toContain("select");
 		expect(plain).not.toContain("n new");
@@ -129,6 +133,11 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 		for (const seq of toKittyCsiU("My Stack")) launcher.handleInput(seq);
 		expect(launcher.draftName).toBe("my-stack");
 
+		// Down moves to Retries field; Left wraps to Unlimited
+		launcher.handleInput("\x1b[B");
+		launcher.handleInput("\x1b[D");
+		expect(launcher.draftMaxRetries).toBe("unlimited");
+
 		// Down moves to Scope field, Right toggles scope to project
 		launcher.handleInput("\x1b[B");
 		launcher.handleInput("\x1b[C");
@@ -143,6 +152,7 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 				primary: "anthropic/claude-sonnet-4-6",
 				fallbacks: ["openai/gpt-4o", "google/gemini-2.5-pro"],
 				scope: "project",
+				maxRetries: "unlimited",
 			},
 		]);
 		expect(launcher.mode).toBe("list");
@@ -198,7 +208,9 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 		expect(runs).toEqual([]);
 		launcher.handleInput("\x7f");
 
-		// Right -> Rename, Enter -> opens rename modal
+		// Right -> Edit, Right -> Rename, Enter -> opens rename modal
+		launcher.handleInput("\x1b[C");
+		expect(launcher.selectedAction).toBe("edit");
 		launcher.handleInput("\x1b[C");
 		expect(launcher.selectedAction).toBe("rename");
 		launcher.handleInput("\r");
@@ -211,25 +223,158 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 		expect(renamed).toEqual([{ from: "fast-build", to: "turbo-build" }]);
 		expect(launcher.selectedItem?.name).toBe("turbo-build");
 
-		// Moving Down resets action bar to Activate
-		launcher.handleInput("\x1b[C"); // rename
+		// Moving Down resets action bar to Activate (Use)
+		launcher.handleInput("\x1b[C"); // edit
 		launcher.handleInput("\x1b[B"); // move to deep-arch
 		expect(launcher.selectedItem?.name).toBe("deep-arch");
 		expect(launcher.selectedAction).toBe("activate");
 
-		// Right x2 -> Preview, Enter -> dryRun: true
-		launcher.handleInput("\x1b[C"); // rename
-		launcher.handleInput("\x1b[C"); // preview
-		expect(launcher.selectedAction).toBe("preview");
+		// Enter activates deep-arch
 		launcher.handleInput("\r");
-		expect(runs).toEqual([{ name: "deep-arch", dryRun: true }]);
+		expect(runs).toEqual([{ name: "deep-arch", dryRun: false }]);
 
-		// Right -> Delete, Enter -> deletes deep-arch
-		launcher.handleInput("\x1b[C");
+		// Right x3 -> Delete (edit -> rename -> delete), Enter -> deletes deep-arch
+		launcher.handleInput("\x1b[C"); // edit
+		launcher.handleInput("\x1b[C"); // rename
+		launcher.handleInput("\x1b[C"); // delete
 		expect(launcher.selectedAction).toBe("delete");
 		launcher.handleInput("\r");
 		expect(deleted).toEqual(["deep-arch"]);
 		expect(launcher.filteredItems.map(i => i.name)).toEqual(["turbo-build"]);
+	});
+
+	it("edits an existing combo via Edit action bar (pre-populated primary/fallbacks/name/scope) and updates live list", () => {
+		const edits: Array<{ original: string; draft: ComboCreateDraft }> = [];
+		const launcher = new ComboLauncherComponent({
+			items: SAMPLE_ITEMS,
+			availableModels: SAMPLE_MODELS,
+			onRun: () => {},
+			onCreate: () => null,
+			onEdit: (original, draft) => {
+				edits.push({ original: original.name, draft });
+				return {
+					name: draft.name,
+					source: draft.scope,
+					description: `Edited ${draft.primary}`,
+					summary: `${draft.primary} → +${draft.fallbacks.length}`,
+					primary: draft.primary,
+					fallbacks: draft.fallbacks,
+					previewLines: [`default: ${draft.primary}`],
+				};
+			},
+			onClose: () => {},
+		});
+
+		// Move to Edit action and press Enter
+		launcher.handleInput("\x1b[C");
+		expect(launcher.selectedAction).toBe("edit");
+		launcher.handleInput("\r");
+		expect(launcher.mode).toBe("edit");
+		expect(launcher.createStep).toBe(1);
+		expect(launcher.draftName).toBe("fast-build");
+		expect(launcher.draftScope).toBe("project");
+		expect(launcher.draftFallbacks).toEqual(["openai/gpt-4o", "google/gemini-2.5-pro"]);
+		expect(Bun.stripANSI(launcher.render(100).join("\n"))).toContain("Edit Combo · fast-build");
+
+		// Step 1: Move Down to switch primary from claude-sonnet-4-6 -> openai/gpt-4o, Enter advances to Step 2
+		launcher.handleInput("\x1b[B");
+		launcher.handleInput("\r");
+		expect(launcher.createStep).toBe(2);
+		// Existing name is preserved (not overwritten with suggestComboSlug) and new primary is removed from fallbacks
+		expect(launcher.draftName).toBe("fast-build");
+		expect(launcher.draftFallbacks).toEqual(["google/gemini-2.5-pro"]);
+
+		// Step 2: Right adds claude-sonnet-4-6 as a fallback, Enter advances to Step 3
+		launcher.handleInput("\x1b[C");
+		expect(launcher.draftFallbacks).toEqual(["google/gemini-2.5-pro", "anthropic/claude-sonnet-4-6"]);
+		launcher.handleInput("\r");
+		expect(launcher.createStep).toBe(3);
+
+		// Step 3: Change name via Kitty CSI-u, set Retries to 5, and flip scope from project -> global, Enter saves
+		launcher.handleInput("\x15");
+		for (const seq of toKittyCsiU("fast-build-v2")) launcher.handleInput(seq);
+		launcher.handleInput("\x1b[B"); // focus retries (Default)
+		launcher.handleInput("\x1b[C"); // 0
+		launcher.handleInput("\x1b[C"); // 3
+		launcher.handleInput("\x1b[C"); // 5
+		expect(launcher.draftMaxRetries).toBe(5);
+		launcher.handleInput("\x1b[B"); // focus scope
+		launcher.handleInput("\x1b[C"); // project -> global
+		launcher.handleInput("\r");
+
+		expect(edits).toEqual([
+			{
+				original: "fast-build",
+				draft: {
+					name: "fast-build-v2",
+					primary: "openai/gpt-4o",
+					fallbacks: ["google/gemini-2.5-pro", "anthropic/claude-sonnet-4-6"],
+					scope: "global",
+					maxRetries: 5,
+				},
+			},
+		]);
+		expect(launcher.mode).toBe("list");
+		expect(launcher.selectedItem?.name).toBe("fast-build-v2");
+		expect(launcher.statusNotice).toContain("Updated combo fast-build-v2");
+	});
+
+	it("opens directly in edit wizard when initialMode='edit' with initialEditName and closes on Esc from Step 1", () => {
+		let closed = false;
+		const launcher = new ComboLauncherComponent({
+			items: SAMPLE_ITEMS,
+			availableModels: SAMPLE_MODELS,
+			initialMode: "edit",
+			initialEditName: "deep-arch",
+			onRun: () => {},
+			onEdit: (_orig, draft) => ({
+				name: draft.name,
+				source: draft.scope,
+				description: "updated",
+				primary: draft.primary,
+				fallbacks: draft.fallbacks,
+				previewLines: [],
+			}),
+			onClose: () => {
+				closed = true;
+			},
+		});
+		expect(launcher.mode).toBe("edit");
+		expect(launcher.createStep).toBe(1);
+		expect(launcher.draftName).toBe("deep-arch");
+		expect(launcher.draftScope).toBe("global");
+		expect(launcher.draftFallbacks).toEqual(["google/gemini-2.5-pro"]);
+		expect(Bun.stripANSI(launcher.render(100).join("\n"))).toContain("Edit Combo · deep-arch");
+		launcher.handleInput("\x1b");
+		expect(closed).toBe(true);
+	});
+
+	it("supports the Test action in the arrow-key action bar and surfaces returned summary in the notice banner", async () => {
+		const tested: string[] = [];
+		const launcher = new ComboLauncherComponent({
+			items: SAMPLE_ITEMS,
+			availableModels: SAMPLE_MODELS,
+			onRun: () => {},
+			onTest: async item => {
+				tested.push(item.name);
+				return `✓ ${item.name}: 3/3 models ready`;
+			},
+			onRename: (item, newName) => ({ ...item, name: newName }),
+			onDelete: () => true,
+			onClose: () => {},
+		});
+
+		expect(launcher.selectedAction).toBe("activate");
+		launcher.handleInput("\x1b[C");
+		expect(launcher.selectedAction).toBe("test");
+		launcher.handleInput("\r");
+		await Promise.resolve();
+
+		expect(tested).toEqual(["fast-build"]);
+		expect(launcher.statusNotice).toContain("✓ fast-build: 3/3 models ready");
+		const plain = Bun.stripANSI(launcher.render(100).join("\n"));
+		expect(plain).toContain("Test");
+		expect(plain).toContain("3/3 models ready");
 	});
 
 	it("renders list, rename modal, and all 3 wizard steps with zero overflow across 60/80/120 cols and themes/ascii", async () => {
@@ -257,6 +402,7 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 		}
 
 		// Verify rename modal across widths/themes/ascii
+		launcher.handleInput("\x1b[C"); // edit
 		launcher.handleInput("\x1b[C"); // rename
 		launcher.handleInput("\r");
 		expect(launcher.mode).toBe("rename");
@@ -269,7 +415,7 @@ describe("ComboLauncherComponent (Model Combos)", () => {
 			await setSymbolPreset(preset);
 			for (const width of [60, 80, 120]) {
 				const renameLines = launcher.render(width);
-				expect(Bun.stripANSI(renameLines.join("\n"))).toContain("RENAME MODEL COMBO");
+				expect(Bun.stripANSI(renameLines.join("\n"))).toContain("Rename Combo");
 				for (const line of renameLines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 			}
 		}

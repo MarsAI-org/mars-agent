@@ -6336,7 +6336,7 @@ export class SessionMaintenance {
 							// coincidence alone.
 							const shouldRetry =
 								retrySettings.enabled &&
-								attempt < retrySettings.maxRetries &&
+								(retrySettings.maxRetries < 0 || attempt < retrySettings.maxRetries) &&
 								!AIError.is(id, AIError.Flag.ContextOverflow) &&
 								(retryAfterMs !== undefined ||
 									AIError.is(id, AIError.Flag.Transient) ||
@@ -6392,7 +6392,7 @@ export class SessionMaintenance {
 							attempt++;
 							logger.warn("Auto-compaction failed, retrying", {
 								attempt,
-								maxRetries: retrySettings.maxRetries,
+								maxRetries: retrySettings.maxRetries < 0 ? "unlimited" : retrySettings.maxRetries,
 								delayMs,
 								retryAfterMs,
 								error: message,

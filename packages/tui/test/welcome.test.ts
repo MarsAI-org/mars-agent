@@ -168,9 +168,9 @@ describe("WelcomeComponent", () => {
 		expect(narrow.join("\n")).not.toContain("palette");
 	});
 
-	it("renders a centered Mars subtitle and keycap shortcut pills at >= 50 columns", () => {
+	it("renders a clean hairline and calm muted shortcut hints (without flashy subtitle) at >= 50 columns", () => {
 		const wide = new WelcomeComponent("1.0.0").render(100).map(row => Bun.stripANSI(row));
-		expect(wide.some(row => row.includes("MARS") && row.includes("TERMINAL INSTRUMENT"))).toBe(true);
+		expect(wide.some(row => row.includes("TERMINAL INSTRUMENT"))).toBe(false);
 		const hintRow = wide.at(-1) ?? "";
 		expect(hintRow).toContain("palette");
 		expect(hintRow).toContain("swarm");

@@ -87,4 +87,84 @@ describe("Mars /usage session report helpers", () => {
 		expect(output).toContain("cost $0.0025");
 		expect(output).toContain("Provider Quotas: none configured");
 	});
+
+	test("formatSessionUsageText and buildUsageReportText include Swarm Usage breakdown and combined cost when active", async () => {
+		const sessionSnapshot = {
+			model: "claude-sonnet-4-6",
+			provider: "anthropic",
+			inputTokens: 10_000,
+			outputTokens: 2_000,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			totalTokens: 12_000,
+			cost: 0.15,
+			userMessages: 2,
+			assistantMessages: 2,
+			toolCalls: 3,
+		};
+		const swarmUsage = {
+			title: "Mars Modernization",
+			workerCount: 2,
+			activeWorkers: 1,
+			totalInputTokens: 25_000,
+			totalOutputTokens: 5_000,
+			totalCacheReadTokens: 8_000,
+			totalCacheWriteTokens: 1_000,
+			totalTokens: 39_000,
+			totalCost: 0.45,
+			totalTurns: 6,
+			totalToolCalls: 11,
+			workers: [
+				{
+					name: "ui-designer",
+					state: "working",
+					model: "anthropic/claude-opus-4-6",
+					totalTokens: 24_000,
+					cost: 0.3,
+					turns: 4,
+				},
+				{
+					name: "verifier",
+					state: "killed",
+					model: "openai/gpt-5.2",
+					totalTokens: 15_000,
+					cost: 0.15,
+					turns: 2,
+				},
+			],
+		};
+
+		const text = formatSessionUsageText(sessionSnapshot, swarmUsage);
+		expect(text).toContain("Swarm Usage · Mars Modernization (1/2 active)");
+		expect(text).toContain("in 25.0k · out 5.0k · cache R 8.0k / W 1.0k · total 39.0k");
+		expect(text).toContain("cost $0.45 · 6 turns · 11 tools · combined $0.60");
+		expect(text).toContain("ui-designer [working] (anthropic/claude-opus-4-6) · 24.0k tok · $0.30");
+		expect(text).toContain("verifier [killed] (openai/gpt-5.2) · 15.0k tok · $0.15");
+
+		const runtime = {
+			session: {
+				model: { id: "claude-sonnet-4-6", provider: "anthropic", contextWindow: 200_000 },
+				sessionId: "sess-3",
+				sessionManager: {
+					getUsageStatistics: () => ({
+						input: 10_000,
+						output: 2_000,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 12_000,
+						orchestrationInput: 0,
+						orchestrationOutput: 0,
+						orchestrationCacheRead: 0,
+						premiumRequests: 0,
+						cost: 0.15,
+					}),
+				},
+				fetchUsageReports: async () => [] as UsageReport[],
+			},
+		} as unknown as SlashCommandRuntime;
+
+		const report = await buildUsageReportText(runtime, { swarmUsage });
+		expect(report).toContain("Swarm Usage · Mars Modernization (1/2 active)");
+		expect(report).toContain("combined $0.60");
+	});
 });

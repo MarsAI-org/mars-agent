@@ -84,6 +84,15 @@ export interface SwarmStatusSummary {
 	readonly totalTasks: number;
 }
 
+/** Live Model Combo indicator surfaced alongside the active model in the status line. */
+export interface ActiveComboStatus {
+	readonly name: string;
+	readonly primary: string;
+	readonly serving: string;
+	readonly isFallback: boolean;
+	readonly fallbackCount: number;
+}
+
 export interface SegmentContext {
 	session: StatusLineSession;
 	/** Deterministic wall clock for previews/tests; production omits it. */
@@ -167,6 +176,8 @@ export interface SegmentContext {
 	subagentCount: number;
 	/** Active live swarm summary when a swarm session is running, null/undefined otherwise. */
 	swarmStatus?: SwarmStatusSummary | null;
+	/** Active Model Combo status surfaced beside the model name, null/undefined otherwise. */
+	activeCombo?: ActiveComboStatus | null;
 	/**
 	 * Spend of every subagent under the main session (descendants included),
 	 * from the Agent Hub projection; 0 while a subagent is focused or unknown.

@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from "bun:test";
+import { afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { ThinkingLevel } from "@marsai-org/agent-core";
 import { buildModel } from "@marsai-org/catalog/build";
 import { visibleWidth } from "@marsai-org/tui";
 import type { TUI } from "../src/index";
@@ -10,7 +11,8 @@ import {
 } from "../src/overlays/model-hub";
 import { ModelPickerComponent, type ModelPickerRegistry } from "../src/overlays/model-picker";
 import type { ModelSelectorComboOption } from "../src/overlays/model-selector";
-import { initTheme } from "../src/theme";
+import { ThinkingSelectorComponent } from "../src/overlays/thinking-selector";
+import { initTheme, setSymbolPreset, setTheme } from "../src/theme";
 
 const tuiStub = { requestRender: () => {}, terminal: { rows: 30 } } as unknown as TUI;
 
@@ -86,6 +88,11 @@ describe("ModelHubComponent & ModelPickerComponent saved combos integration", ()
 		await initTheme(false);
 	});
 
+	afterEach(async () => {
+		await setTheme("dark");
+		await setSymbolPreset("unicode");
+	});
+
 	it("shows a Combos sidebar entry in ModelHubComponent (/model) and activates a combo with arrows + Enter", () => {
 		const activated: string[] = [];
 		let cancelled = false;
@@ -151,5 +158,55 @@ describe("ModelHubComponent & ModelPickerComponent saved combos integration", ()
 		picker.handleInput("\r");
 		expect(activated).toEqual(["fast-build"]);
 		expect(pickedModels).toEqual([]);
+	});
+
+	it("renders Mars Editorial Instrument chrome across /model, Alt+P, and /thinking with zero overflow at 60/80/120 cols in obsidian, alabaster, and ascii", async () => {
+		const hub = new ModelHubComponent(
+			tuiStub,
+			source,
+			hubRegistryStub,
+			[{ model: sonnet }],
+			{ onAssign: () => {}, onUnassign: () => {}, onSelectCombo: () => {}, onCancel: () => {} },
+			{ combos: SAMPLE_COMBOS, currentSelector: "anthropic/claude-sonnet" },
+		);
+		const picker = new ModelPickerComponent(
+			tuiStub,
+			source,
+			pickerRegistryStub,
+			[{ model: sonnet }],
+			{ onPick: () => {}, onSelectCombo: () => {}, onCancel: () => {} },
+			{ combos: SAMPLE_COMBOS, currentSelector: "anthropic/claude-sonnet" },
+		);
+
+		for (const [themeName, preset] of [
+			["mars-obsidian", "unicode"],
+			["mars-alabaster", "unicode"],
+			["mars-obsidian", "ascii"],
+		] as const) {
+			await setTheme(themeName);
+			await setSymbolPreset(preset);
+			const thinking = new ThinkingSelectorComponent(
+				ThinkingLevel.High,
+				[ThinkingLevel.Off, ThinkingLevel.Low, ThinkingLevel.Medium, ThinkingLevel.High],
+				() => {},
+				() => {},
+			);
+			for (const width of [60, 80, 120]) {
+				const hubLines = hub.render(width);
+				const hubPlain = Bun.stripANSI(hubLines.join("\n"));
+				expect(hubPlain).toContain("Model Hub");
+				for (const line of hubLines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+
+				const pickerLines = picker.render(width);
+				const pickerPlain = Bun.stripANSI(pickerLines.join("\n"));
+				expect(pickerPlain).toContain("Model Picker");
+				for (const line of pickerLines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+
+				const thinkingLines = thinking.render(width);
+				const thinkingPlain = Bun.stripANSI(thinkingLines.join("\n"));
+				expect(thinkingPlain).toContain("Thinking");
+				for (const line of thinkingLines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+			}
+		}
 	});
 });

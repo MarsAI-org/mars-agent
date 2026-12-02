@@ -110,6 +110,38 @@ describe("Mars /combo model-only slash command", () => {
 		expect(formatComboListText([])).toContain("No model combos saved yet");
 	});
 
+	test("supports --retries unlimited on /combo create and /combo retries <name> <n|unlimited|default>", async () => {
+		const cwd = await makeTempDir();
+		const outputs: string[] = [];
+		const runtime = createRuntime(cwd, outputs);
+
+		await comboSpec.handle?.(
+			{
+				name: "combo",
+				args: "create steady anthropic/claude-opus-4-6 openai/gpt-5.2 --retries unlimited --project",
+				text: "/combo create steady anthropic/claude-opus-4-6 openai/gpt-5.2 --retries unlimited --project",
+			},
+			runtime,
+		);
+		expect(outputs[0]).toContain('Created model combo "steady"');
+		expect(outputs[0]).toContain("retries: unlimited");
+
+		await comboSpec.handle?.({ name: "combo", args: "show steady", text: "/combo show steady" }, runtime);
+		expect(outputs[1]).toContain("Max Retries: unlimited");
+
+		await comboSpec.handle?.(
+			{ name: "combo", args: "retries steady 5 --project", text: "/combo retries steady 5 --project" },
+			runtime,
+		);
+		expect(outputs[2]).toContain('Updated retries for model combo "steady" -> 5 (project)');
+
+		await comboSpec.handle?.(
+			{ name: "combo", args: "retries steady default --project", text: "/combo retries steady default --project" },
+			runtime,
+		);
+		expect(outputs[3]).toContain('Updated retries for model combo "steady" -> default (project)');
+	});
+
 	test("/combo new and /combo add open ComboLauncher in create mode in TUI and emit guidance in ACP", async () => {
 		const cwd = await makeTempDir();
 		const outputs: string[] = [];
@@ -118,14 +150,18 @@ describe("Mars /combo model-only slash command", () => {
 		await comboSpec.handle?.({ name: "combo", args: "new", text: "/combo new" }, runtime);
 		expect(outputs[0]).toContain("/combo create");
 
-		const launcherCalls: Array<{ initialMode?: "list" | "create" } | undefined> = [];
+		const launcherCalls: Array<{ initialMode?: "list" | "create" | "edit"; initialEditName?: string } | undefined> =
+			[];
+		const statusMessages: string[] = [];
 		const tuiRuntime = {
 			ctx: {
 				editor: { setText: () => {} },
 				settings: Settings.isolated({}),
 				sessionManager: { getCwd: () => cwd },
-				showStatus: () => {},
-				showComboLauncher: (options?: { initialMode?: "list" | "create" }) => {
+				showStatus: (text: string) => {
+					statusMessages.push(text);
+				},
+				showComboLauncher: (options?: { initialMode?: "list" | "create" | "edit"; initialEditName?: string }) => {
 					launcherCalls.push(options);
 				},
 			},
@@ -136,6 +172,17 @@ describe("Mars /combo model-only slash command", () => {
 		await comboSpec.handleTui?.({ name: "combo", args: "", text: "/combo" }, tuiRuntime);
 
 		expect(launcherCalls).toEqual([{ initialMode: "create" }, { initialMode: "create" }, { initialMode: "list" }]);
+
+		// `/combo edit <name>` validates existence, opens launcher in edit mode in TUI, and prints guidance in ACP
+		await saveCombo({ cwd }, buildModelComboFromSelectors("dev-stack", ["anthropic/claude-opus-4-6"]), "project");
+		await comboSpec.handle?.({ name: "combo", args: "edit dev-stack", text: "/combo edit dev-stack" }, runtime);
+		expect(outputs[1]).toContain("/combo create dev-stack");
+
+		await comboSpec.handleTui?.({ name: "combo", args: "edit dev-stack", text: "/combo edit dev-stack" }, tuiRuntime);
+		expect(launcherCalls.at(-1)).toEqual({ initialMode: "edit", initialEditName: "dev-stack" });
+
+		await comboSpec.handleTui?.({ name: "combo", args: "edit missing", text: "/combo edit missing" }, tuiRuntime);
+		expect(statusMessages.at(-1)).toContain('Model combo "missing" not found');
 	});
 
 	test("/combo use in TUI routes through ctx.activateCombo and SelectorController.activateCombo switches the live session model", async () => {
@@ -170,6 +217,7 @@ describe("Mars /combo model-only slash command", () => {
 		const showStatus = vi.fn();
 		const showError = vi.fn();
 		const invalidateStatusLine = vi.fn();
+		const setActiveCombo = vi.fn();
 		const requestRender = vi.fn();
 		const setModelTemporary = vi.fn(async () => {});
 		const settings = Settings.isolated({});
@@ -189,7 +237,7 @@ describe("Mars /combo model-only slash command", () => {
 			session: mockSession,
 			viewSession: mockSession,
 			sessionManager: { getCwd: () => cwd },
-			statusLine: { invalidate: invalidateStatusLine },
+			statusLine: { invalidate: invalidateStatusLine, setActiveCombo },
 			ui: { requestRender },
 			showStatus,
 			showError,
@@ -201,12 +249,35 @@ describe("Mars /combo model-only slash command", () => {
 
 		await controller.activateCombo({ combo: targetCombo, source: "project" });
 		expect(switchSpy).toHaveBeenCalledWith(opusModel, undefined);
+		expect(setActiveCombo).toHaveBeenCalledWith({
+			name: "opus-main",
+			primary: "anthropic/claude-opus-4-6",
+			serving: "anthropic/claude-opus-4-6",
+			isFallback: false,
+			fallbackCount: 1,
+		});
 		expect(invalidateStatusLine).toHaveBeenCalled();
 		expect(requestRender).toHaveBeenCalled();
 		expect(showError).not.toHaveBeenCalled();
 		expect(showStatus).toHaveBeenCalledWith(
 			expect.stringContaining('Activated model combo "opus-main" -> anthropic/claude-opus-4-6'),
 		);
+
+		// `/combo test` verifies model readiness cleanly
+		const testOutputs: string[] = [];
+		const testRuntime = {
+			cwd,
+			settings,
+			session: mockSession,
+			output: (text: string) => {
+				testOutputs.push(text);
+			},
+			refreshCommands: () => {},
+			reloadPlugins: async () => {},
+		} as unknown as SlashCommandRuntime;
+		await comboSpec.handle?.({ name: "combo", args: "test opus-main", text: "/combo test opus-main" }, testRuntime);
+		expect(testOutputs[0]).toContain("✓ default: anthropic/claude-opus-4-6");
+		expect(testOutputs[0]).toContain("✗ fallback[1]: openai/gpt-5.2");
 
 		// Unresolved model selector must surface an error and not silently keep the old model
 		showStatus.mockClear();

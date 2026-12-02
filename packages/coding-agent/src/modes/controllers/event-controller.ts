@@ -2818,8 +2818,12 @@ export class EventController {
 		this.ctx.clearPinnedError();
 		const reason = previewLine(sanitizeText(event.errorMessage), TRUNCATE_LENGTHS.CONTENT);
 		const retryStartMs = Date.now();
-		const retryLabel = `Retrying (${event.attempt}/${event.maxAttempts})`;
-		const attemptLabel = `Retrying · attempt ${event.attempt} of ${event.maxAttempts}`;
+		const maxDisplay = event.maxAttempts < 0 ? "∞" : String(event.maxAttempts);
+		const retryLabel = `Retrying (${event.attempt}/${maxDisplay})`;
+		const attemptLabel =
+			event.maxAttempts < 0
+				? `Retrying · attempt ${event.attempt} (unlimited)`
+				: `Retrying · attempt ${event.attempt} of ${event.maxAttempts}`;
 		this.ctx.retryLoader = new Loader(
 			this.ctx.ui,
 			spinner => theme.fg("warning", spinner),

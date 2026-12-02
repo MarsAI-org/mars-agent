@@ -71,6 +71,32 @@ export interface SessionUsageSnapshot {
 	premiumRequests?: number;
 }
 
+/** Per-worker usage row displayed in the Swarm Usage section of `/usage`. */
+export interface SwarmWorkerUsageRow {
+	readonly name: string;
+	readonly state: string;
+	readonly model: string;
+	readonly totalTokens: number;
+	readonly cost: number;
+	readonly turns: number;
+}
+
+/** Aggregated live + completed swarm usage snapshot displayed in `/usage`. */
+export interface SwarmUsageSnapshot {
+	readonly title: string;
+	readonly workerCount: number;
+	readonly activeWorkers: number;
+	readonly totalInputTokens: number;
+	readonly totalOutputTokens: number;
+	readonly totalCacheReadTokens: number;
+	readonly totalCacheWriteTokens: number;
+	readonly totalTokens: number;
+	readonly totalCost: number;
+	readonly totalTurns: number;
+	readonly totalToolCalls: number;
+	readonly workers: readonly SwarmWorkerUsageRow[];
+}
+
 // =============================================================================
 // Subscriptions grid model
 // =============================================================================
@@ -671,6 +697,8 @@ export interface UsageDashboardOptions {
 	unavailableAccounts?: readonly UnavailableUsageAccount[];
 	/** Current-session token, context window, and cost telemetry shown above provider quotas. */
 	sessionUsage?: SessionUsageSnapshot;
+	/** Live + completed swarm workers token and cost telemetry shown beneath Session Usage. */
+	swarmUsage?: SwarmUsageSnapshot | null;
 	/**
 	 * Full classic `/usage` report of `reports` (the latest refresh) for the
 	 * expanded detail view; re-invoked per terminal width.
@@ -951,9 +979,7 @@ export class UsageDashboardComponent implements Component {
 		const session = this.#options.sessionUsage;
 		if (!session) return [];
 		const lines: string[] = [];
-		const ascii = theme.getSymbolPreset() === "ascii";
-		const icon = ascii ? "*" : theme.symbol("icon.mars") || "◉";
-		const heading = theme.bold(theme.fg("accent", `${icon} SESSION USAGE`));
+		const heading = theme.bold(theme.fg("accent", "Session Usage"));
 		const modelLabel =
 			session.provider && session.model
 				? `${session.provider}/${session.model}`
@@ -1009,12 +1035,74 @@ export class UsageDashboardComponent implements Component {
 		return lines;
 	}
 
+	#renderSwarmUsage(innerWidth: number): string[] {
+		const swarm = this.#options.swarmUsage;
+		if (!swarm || swarm.workerCount <= 0) return [];
+		const ascii = theme.getSymbolPreset() === "ascii";
+		const sep = ascii ? " | " : " · ";
+		const lines: string[] = [];
+
+		const heading = theme.bold(theme.fg("accent", "Swarm Usage"));
+		const safeTitle = sanitizeDisplayLine(swarm.title);
+		const activeLabel = `${swarm.activeWorkers}/${swarm.workerCount} active`;
+		const rightMeta = safeTitle ? `${safeTitle}${sep}${activeLabel}` : activeLabel;
+		const headerGap = innerWidth - visibleWidth(heading) - visibleWidth(rightMeta);
+		if (headerGap >= 2) {
+			lines.push(`${heading}${" ".repeat(headerGap)}${theme.fg("muted", rightMeta)}`);
+		} else {
+			lines.push(truncateToWidth(`${heading}  ${theme.fg("muted", activeLabel)}`, innerWidth));
+		}
+
+		const cacheParts: string[] = [];
+		if (swarm.totalCacheReadTokens > 0) cacheParts.push(`R ${formatCompactTokenCount(swarm.totalCacheReadTokens)}`);
+		if (swarm.totalCacheWriteTokens > 0) cacheParts.push(`W ${formatCompactTokenCount(swarm.totalCacheWriteTokens)}`);
+		const tokenParts = [
+			`in ${formatCompactTokenCount(swarm.totalInputTokens)}`,
+			`out ${formatCompactTokenCount(swarm.totalOutputTokens)}`,
+			...(cacheParts.length > 0 ? [`cache ${cacheParts.join(" / ")}`] : []),
+			`total ${formatCompactTokenCount(swarm.totalTokens)}`,
+		];
+		lines.push(
+			truncateToWidth(`${theme.fg("muted", "Tokens ")}  ${theme.fg("text", tokenParts.join(sep))}`, innerWidth),
+		);
+
+		const session = this.#options.sessionUsage;
+		const combinedCost = session ? session.cost + swarm.totalCost : undefined;
+		const metaParts = [
+			`cost ${formatSessionCost(swarm.totalCost)}`,
+			`${swarm.totalTurns} turn${swarm.totalTurns === 1 ? "" : "s"}`,
+			`${swarm.totalToolCalls} tool${swarm.totalToolCalls === 1 ? "" : "s"}`,
+			...(combinedCost !== undefined ? [`Session + Swarm ${formatSessionCost(combinedCost)}`] : []),
+		];
+		lines.push(
+			truncateToWidth(`${theme.fg("muted", "Swarm  ")}  ${theme.fg("dim", metaParts.join(sep))}`, innerWidth),
+		);
+
+		for (const worker of swarm.workers) {
+			const stateTone = worker.state === "working" ? "accent" : worker.state === "waiting" ? "muted" : "dim";
+			const safeName = sanitizeDisplayLine(worker.name);
+			const safeState = sanitizeDisplayLine(worker.state);
+			const safeModel = sanitizeDisplayLine(worker.model);
+			const rightStats = `${theme.fg("text", formatCompactTokenCount(worker.totalTokens))}${theme.fg("dim", sep)}${theme.fg("muted", formatSessionCost(worker.cost))}`;
+			const rightW = visibleWidth(rightStats);
+			const leftRaw = `  ${theme.fg("text", safeName)} ${theme.fg(stateTone, safeState)}${safeModel ? ` ${theme.fg("dim", safeModel)}` : ""}`;
+			const leftBudget = Math.max(8, innerWidth - rightW - 2);
+			const fittedLeft = truncateToWidth(leftRaw, leftBudget);
+			const gap = Math.max(1, innerWidth - visibleWidth(fittedLeft) - rightW);
+			lines.push(truncateToWidth(`${fittedLeft}${" ".repeat(gap)}${rightStats}`, innerWidth));
+		}
+
+		const rule = theme.fg("borderMuted", theme.boxRound.horizontal.repeat(Math.max(1, innerWidth)));
+		lines.push(rule);
+		return lines;
+	}
+
 	#renderCardsGrid(innerWidth: number): string[] {
 		if (this.#cards.length === 0) {
 			return [
 				theme.fg(
 					"dim",
-					this.#options.sessionUsage
+					this.#options.sessionUsage || this.#options.swarmUsage
 						? "No provider subscription quotas configured (API-key / local billing)."
 						: "No usage data available.",
 				),
@@ -1182,6 +1270,11 @@ export class UsageDashboardComponent implements Component {
 		const sessionLines = this.#renderSessionUsage(innerWidth);
 		if (sessionLines.length > 0) {
 			lines.push(...sessionLines);
+			lines.push("");
+		}
+		const swarmLines = this.#renderSwarmUsage(innerWidth);
+		if (swarmLines.length > 0) {
+			lines.push(...swarmLines);
 			lines.push("");
 		}
 		lines.push(...this.#renderCardsGrid(innerWidth));

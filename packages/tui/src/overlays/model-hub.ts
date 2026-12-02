@@ -495,7 +495,7 @@ export class ModelHubComponent implements Component {
 		return lines.slice(0, rows);
 	};
 	readonly #frame: HubFrame = new HubFrame(
-		"Models",
+		"Model Hub",
 		{ min: 18, max: 26 },
 		(width, rows) => this.#renderSidebar(width, rows),
 		this.#renderBodyPane,
@@ -2657,6 +2657,7 @@ export class ModelHubComponent implements Component {
 	#renderCombosView(width: number, rows: number): string[] {
 		const lines: string[] = [];
 		const listFocused = this.#focus === "list";
+		const ascii = theme.getSymbolPreset() === "ascii";
 		if (this.#combos.length === 0) {
 			lines.push(
 				truncateToWidth(theme.fg("muted", "  No saved Model Combos yet. Use /combo to create one."), width),
@@ -2673,14 +2674,30 @@ export class ModelHubComponent implements Component {
 			const combo = this.#combos[index];
 			if (!combo) continue;
 			const selected = index === this.#comboSelectedIndex;
-			const rail = selected ? theme.fg("accent", listFocused ? "▎" : "│") : " ";
+			const railGlyph = selected ? (listFocused ? (ascii ? "|" : "▎") : ascii ? "|" : "│") : " ";
+			const rail = selected ? theme.fg("accent", railGlyph) : " ";
 			const nameText = selected ? theme.bold(theme.fg("accent", combo.name)) : theme.fg("text", combo.name);
-			const sourceTag = theme.fg("dim", `[${combo.source}]`);
+			const sourceTag = theme.fg(combo.source === "project" ? "accent" : "dim", `[${combo.source}]`);
 			const summaryText = combo.summary ? ` ${theme.fg("muted", combo.summary)}` : "";
-			const headerLine = `${rail} ${nameText} ${sourceTag}${summaryText}`;
-			lines.push(truncateToWidth(headerLine, width));
-			const descLine = `${selected && listFocused ? theme.fg("accent", "▎") : " "}   ${theme.fg("muted", combo.description)}`;
-			lines.push(truncateToWidth(descLine, width));
+			const leftHeader = `${rail} ${nameText}${summaryText}`;
+			const rightW = visibleWidth(sourceTag);
+			const fittedLeft = truncateToWidth(leftHeader, Math.max(1, width - rightW - 1));
+			const gap = Math.max(1, width - visibleWidth(fittedLeft) - rightW);
+			let headerLine = truncateToWidth(`${fittedLeft}${" ".repeat(gap)}${sourceTag}`, width);
+			if (selected && listFocused) {
+				const w = visibleWidth(headerLine);
+				if (w < width) headerLine += " ".repeat(width - w);
+				headerLine = theme.bg("selectedBg", headerLine);
+			}
+			lines.push(headerLine);
+			const descRail = selected && listFocused ? theme.fg("accent", ascii ? "|" : "▎") : " ";
+			let descLine = truncateToWidth(`${descRail}   ${theme.fg("muted", combo.description)}`, width);
+			if (selected && listFocused) {
+				const w = visibleWidth(descLine);
+				if (w < width) descLine += " ".repeat(width - w);
+				descLine = theme.bg("selectedBg", descLine);
+			}
+			lines.push(descLine);
 		}
 		return lines.slice(0, rows);
 	}
@@ -3027,9 +3044,25 @@ export class ModelHubComponent implements Component {
 		return this.#frame.renderChips(width, prefix, strip, start);
 	}
 
+	/** Right-aligned active model / combos telemetry rendered on the top hairline rule. */
+	#headerTelemetry(): string | undefined {
+		const ascii = theme.getSymbolPreset() === "ascii";
+		const dot = ascii ? "*" : "●";
+		const active = this.#currentSelector ?? this.#settings.getModelRole("default");
+		const parts: string[] = [];
+		if (active) {
+			parts.push(`${theme.fg("success", dot)} ${theme.fg("text", active)}`);
+		}
+		if (this.#combos.length > 0) {
+			parts.push(theme.fg("dim", `${this.#combos.length} combos`));
+		}
+		if (parts.length === 0) return undefined;
+		return parts.join(theme.fg("dim", ascii ? " | " : " · "));
+	}
+
 	render(width: number): readonly string[] {
 		const height = Math.max(16, this.#tui.terminal?.rows || process.stdout.rows || 40);
-		return this.#frame.render(width, height, this.#entries, this.#renderFooter(width - 4));
+		return this.#frame.render(width, height, this.#entries, this.#renderFooter(width - 4), this.#headerTelemetry());
 	}
 
 	// ═══════════════════════════════════════════════════════════════════════

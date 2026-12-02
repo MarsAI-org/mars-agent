@@ -41,17 +41,24 @@ describe("Mars slash-command autocomplete completions", () => {
 		expect(combo).toBeDefined();
 
 		// Optional subcommand: empty prefix shows inline hint and returns null so Enter submits bare `/combo`
-		expect(combo?.getInlineHint?.("")).toContain("new|list|show|use|save|create|rename|delete");
+		expect(combo?.getInlineHint?.("")).toContain("new|list|show|use|edit|retries|test|save|create|rename|delete");
 		expect(await combo?.getArgumentCompletions?.("")).toBeNull();
 
 		// Partial subcommand + leading whitespace resilience
 		const subMatches = await combo?.getArgumentCompletions?.("  ne");
 		expect(subMatches?.map(item => item.label)).toEqual(["new"]);
 
-		// Async saved combo name completions after `use ` (prefix + substring)
+		// Async saved combo name completions after `use `, `edit `, and `retries ` (prefix + substring)
 		const allCombos = await combo?.getArgumentCompletions?.("use ");
 		expect(allCombos?.map(item => item.label)).toContain("deep-coding");
 		expect(allCombos?.map(item => item.label)).toContain("fast-draft");
+
+		const editCombos = await combo?.getArgumentCompletions?.("edit ");
+		expect(editCombos?.map(item => item.label)).toContain("deep-coding");
+		expect(editCombos?.map(item => item.label)).toContain("fast-draft");
+
+		const retryPresets = await combo?.getArgumentCompletions?.("retries deep-coding u");
+		expect(retryPresets?.map(item => item.label)).toEqual(["unlimited"]);
 
 		const subMatch = await combo?.getArgumentCompletions?.("use coding");
 		expect(subMatch?.map(item => item.label)).toEqual(["deep-coding"]);

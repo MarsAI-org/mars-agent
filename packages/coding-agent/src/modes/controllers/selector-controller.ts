@@ -73,6 +73,7 @@ import {
 	selectReportableAccounts,
 } from "../../slash-commands/helpers/usage-accounts";
 import { buildSessionUsageSnapshot } from "../../slash-commands/helpers/usage-report";
+import { getActiveSwarmSession } from "../../swarm";
 import { loadDailyActivity } from "../../stats/activity-client";
 import {
 	AUTO_THINKING,
@@ -111,9 +112,11 @@ import {
 	getCombo,
 	listCombos,
 	listCombosSync,
+	type ModelCombo,
 	renameCombo,
 	type ResolvedCombo,
 	saveCombo,
+	testModelCombo,
 } from "../../combos";
 import { getSkillSlashCommandName } from "../../extensibility/skills";
 import { BUILTIN_SLASH_COMMAND_DEFS } from "../../slash-commands/builtin-registry";
@@ -204,6 +207,7 @@ export class SelectorController {
 	 * focuses it instead of stacking another menu on top.
 	 */
 	#openMenus = new Map<MenuKind, OpenMenu>();
+	#activatingCombo = false;
 
 	constructor(private ctx: InteractiveModeContext) {}
 	/**
@@ -437,6 +441,7 @@ export class SelectorController {
 			provider => authStorage.usage.providerFor(provider) !== undefined,
 		);
 		const sessionUsage = buildSessionUsageSnapshot(this.ctx.session);
+		const swarmUsage = getActiveSwarmSession()?.getSwarmUsageSummary() ?? null;
 		const unavailableAccounts = collectUnreportedAccounts(reports, accounts).map(account => ({
 			provider: account.provider,
 			label: accountIdentityLabel(account),
@@ -456,6 +461,7 @@ export class SelectorController {
 			reports,
 			unavailableAccounts,
 			sessionUsage,
+			swarmUsage,
 			renderDetail: (width, current) =>
 				renderUsageReports(
 					current,
@@ -705,24 +711,29 @@ export class SelectorController {
 	}
 
 	/**
-	 * Show the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`).
+	 * Show the interactive Mars Model Combos launcher overlay (`/combo`, `/combo new`, `/combo edit`).
 	 */
 	showComboLauncher(options?: {
-		initialMode?: "list" | "create";
+		initialMode?: "list" | "create" | "edit";
+		initialEditName?: string;
 		onRunCommand?: (commandText: string) => void;
 	}): void {
 		const cwd = this.ctx.sessionManager.getCwd();
 		const onRunCommand = options?.onRunCommand;
+		const toLauncherItem = (entry: ResolvedCombo): ComboLauncherItem => ({
+			name: entry.combo.name,
+			source: entry.source,
+			description: entry.combo.description,
+			summary: formatComboSummaryTag(entry.combo),
+			tags: entry.combo.tags,
+			previewLines: formatComboPreviewLines(entry),
+			primary: entry.combo.modelRoles.default,
+			fallbacks: [...(entry.combo.fallbackChains?.default ?? [])],
+			...(entry.combo.maxRetries !== undefined ? { maxRetries: entry.combo.maxRetries } : {}),
+		});
 		void (async () => {
 			const resolved = await listCombos({ cwd });
-			const items: ComboLauncherItem[] = resolved.map(entry => ({
-				name: entry.combo.name,
-				source: entry.source,
-				description: entry.combo.description,
-				summary: formatComboSummaryTag(entry.combo),
-				tags: entry.combo.tags,
-				previewLines: formatComboPreviewLines(entry),
-			}));
+			const items: ComboLauncherItem[] = resolved.map(toLauncherItem);
 
 			const registry = this.ctx.session.modelRegistry;
 			const rawModels = registry.getAvailable();
@@ -745,6 +756,7 @@ export class SelectorController {
 					items,
 					availableModels,
 					initialMode: options?.initialMode,
+					initialEditName: options?.initialEditName,
 					onRun: (item, runOptions) => {
 						done();
 						const cmd = runOptions.dryRun ? `/combo use ${item.name} --dry-run` : `/combo use ${item.name}`;
@@ -756,18 +768,72 @@ export class SelectorController {
 						this.ctx.ui.requestRender();
 					},
 					onCreate: async draft => {
-						const combo = buildModelComboFromSelectors(draft.name, [draft.primary, ...draft.fallbacks]);
+						const combo = buildModelComboFromSelectors(
+							draft.name,
+							[draft.primary, ...draft.fallbacks],
+							undefined,
+							draft.maxRetries,
+						);
 						await saveCombo({ cwd }, combo, draft.scope);
 						this.ctx.showStatus(`Saved model combo "${combo.name}" (${draft.scope}).`);
 						this.ctx.ui.requestRender();
-						return {
-							name: combo.name,
-							source: draft.scope,
-							description: combo.description,
-							summary: formatComboSummaryTag(combo),
-							tags: combo.tags,
-							previewLines: formatComboPreviewLines({ combo, source: draft.scope }),
+						return toLauncherItem({ combo, source: draft.scope });
+					},
+					onEdit: async (original, draft) => {
+						const storeCtx = { cwd };
+						const allEntries = await listCombos(storeCtx);
+						const existingEntry =
+							allEntries.find(entry => entry.combo.name === original.name && entry.source === original.source) ??
+							(await getCombo(storeCtx, original.name));
+						const baseCombo = buildModelComboFromSelectors(
+							draft.name,
+							[draft.primary, ...draft.fallbacks],
+							undefined,
+							draft.maxRetries,
+						);
+						const modelRoles: Record<string, string> = {
+							...existingEntry?.combo.modelRoles,
+							default: draft.primary,
 						};
+						const nextFallbackChains: Record<string, readonly string[]> = {
+							...existingEntry?.combo.fallbackChains,
+						};
+						const cleanedFallbacks = draft.fallbacks.map(spec => spec.trim()).filter(Boolean);
+						if (cleanedFallbacks.length > 0) {
+							nextFallbackChains.default = cleanedFallbacks;
+						} else {
+							delete nextFallbackChains.default;
+						}
+						const existingDesc = existingEntry?.combo.description;
+						const description =
+							existingDesc && !existingDesc.startsWith("Model combo:") ? existingDesc : baseCombo.description;
+						const updated: ModelCombo = {
+							name: baseCombo.name,
+							description,
+							modelRoles,
+							...(existingEntry?.combo.defaultThinkingLevel
+								? { defaultThinkingLevel: existingEntry.combo.defaultThinkingLevel }
+								: {}),
+							...(Object.keys(nextFallbackChains).length > 0 ? { fallbackChains: nextFallbackChains } : {}),
+							...(draft.maxRetries !== undefined ? { maxRetries: draft.maxRetries } : {}),
+							...(existingEntry?.combo.tags && existingEntry.combo.tags.length > 0
+								? { tags: existingEntry.combo.tags }
+								: {}),
+						};
+						await saveCombo(storeCtx, updated, draft.scope);
+						if (updated.name !== original.name || draft.scope !== original.source) {
+							await deleteCombo(storeCtx, original.name, original.source);
+						}
+						this.ctx.showStatus(`Updated model combo "${updated.name}" (${draft.scope}).`);
+						this.ctx.ui.requestRender();
+						return toLauncherItem({ combo: updated, source: draft.scope });
+					},
+					onTest: async item => {
+						const found = await getCombo({ cwd }, item.name);
+						if (!found) return `Combo "${item.name}" not found.`;
+						const available = this.ctx.session.modelRegistry.getAvailable();
+						const all = this.ctx.session.modelRegistry.getAll();
+						return testModelCombo(found.combo, available, all, this.ctx.settings).summary;
 					},
 					onRename: async (item, newName) => {
 						const renamed = await renameCombo({ cwd }, item.name, newName, item.source);
@@ -776,14 +842,7 @@ export class SelectorController {
 							`Renamed model combo "${item.name}" -> "${renamed.combo.name}" (${item.source}).`,
 						);
 						this.ctx.ui.requestRender();
-						return {
-							name: renamed.combo.name,
-							source: renamed.source,
-							description: renamed.combo.description,
-							summary: formatComboSummaryTag(renamed.combo),
-							tags: renamed.combo.tags,
-							previewLines: formatComboPreviewLines(renamed),
-						};
+						return toLauncherItem(renamed);
 					},
 					onDelete: item => {
 						void deleteCombo({ cwd }, item.name, item.source).then(res => {
@@ -947,6 +1006,9 @@ export class SelectorController {
 		const overContext = contextWindow > 0 && contextTokens > contextWindow;
 		try {
 			await this.#applySessionModel(model, `${model.provider}/${model.id}`, thinkingLevel, overContext);
+			if (!this.#activatingCombo && !this.ctx.focusedAgentId) {
+				this.ctx.statusLine.setActiveCombo?.(null);
+			}
 		} catch (error) {
 			this.ctx.showError(error instanceof Error ? error.message : String(error));
 		}
@@ -1036,10 +1098,25 @@ export class SelectorController {
 			const configuredThinking =
 				match.thinkingLevel ??
 				(result.appliedThinkingLevel ? parseConfiguredThinkingLevel(result.appliedThinkingLevel) : undefined);
-			await this.switchSessionModel(match.model, configuredThinking);
+			this.#activatingCombo = true;
+			try {
+				await this.switchSessionModel(match.model, configuredThinking);
+			} finally {
+				this.#activatingCombo = false;
+			}
 			switchedSelector = `${match.model.provider}/${match.model.id}`;
 		}
 
+		const fallbackCount = resolved.combo.fallbackChains?.default?.length ?? 0;
+		const primarySelector = defaultRole ?? switchedSelector ?? resolved.combo.name;
+		const servingSelector = switchedSelector ?? primarySelector;
+		this.ctx.statusLine.setActiveCombo?.({
+			name: resolved.combo.name,
+			primary: primarySelector,
+			serving: servingSelector,
+			isFallback: false,
+			fallbackCount,
+		});
 		this.ctx.statusLine.invalidate();
 		const chainsCount = Object.keys(result.appliedFallbackChains).length;
 		const suffixParts: string[] = [];

@@ -1,6 +1,7 @@
 import {
 	applyModelCombo,
 	buildModelComboFromSelectors,
+	type ComboMaxRetries,
 	type ComboStoreContext,
 	type ComboWriteScope,
 	deleteCombo,
@@ -10,17 +11,20 @@ import {
 	getCombo,
 	isValidComboName,
 	listCombos,
+	type ModelCombo,
+	parseComboMaxRetries,
 	renameCombo,
 	type ResolvedCombo,
 	saveCombo,
 	snapshotCurrentModelCombo,
+	testModelCombo,
 } from "../combos";
 import { clearSubmittedText } from "./helpers/draft";
 import { commandConsumed, parseSubcommand, usage } from "./helpers/parse";
 import type { SlashCommandResult, SlashCommandRuntime, SlashCommandSpec, TuiSlashCommandRuntime } from "./types";
 
 const COMBO_USAGE =
-	"Usage: /combo [new|list|show <name>|use <name> [--dry-run]|save <name> [--project]|create <name> <primary> [fallback...] [--project]|rename <old> <new> [--project]|delete <name> [--project]]";
+	"Usage: /combo [new|list|show <name>|use <name> [--dry-run]|edit <name>|retries <name> <n|unlimited> [--project]|test <name>|save <name> [--project]|create <name> <primary> [fallback...] [--retries <n|unlimited>] [--project]|rename <old> <new> [--project]|delete <name> [--project]]";
 
 /** Parse `/combo use <name> [--dry-run]` arguments. */
 export function parseComboUseArgs(rest: string): { name: string; dryRun: boolean } | { error: string } {
@@ -60,19 +64,53 @@ export function formatComboListText(combos: readonly ResolvedCombo[]): string {
 	return lines.join("\n");
 }
 
-function parseScopedFlagArgs(rest: string): { tokens: string[]; scope: ComboWriteScope } {
+function parseScopedFlagArgs(rest: string): {
+	tokens: string[];
+	scope: ComboWriteScope;
+	explicitScope: boolean;
+	maxRetries?: ComboMaxRetries;
+	retriesError?: string;
+} {
 	let scope: ComboWriteScope = "global";
+	let explicitScope = false;
+	let maxRetries: ComboMaxRetries | undefined;
+	let retriesError: string | undefined;
+	const rawTokens = rest.trim().split(/\s+/).filter(Boolean);
 	const tokens: string[] = [];
-	for (const token of rest.trim().split(/\s+/).filter(Boolean)) {
+	for (let i = 0; i < rawTokens.length; i++) {
+		const token = rawTokens[i]!;
 		if (token === "--project" || token === "-p") {
 			scope = "project";
+			explicitScope = true;
 		} else if (token === "--global" || token === "-g") {
 			scope = "global";
+			explicitScope = true;
+		} else if (token === "--retries" || token === "--max-retries") {
+			const next = rawTokens[i + 1];
+			if (!next) {
+				retriesError = 'Missing value for --retries. Use a non-negative integer or "unlimited".';
+			} else {
+				i++;
+				const parsed = parseComboMaxRetries(next);
+				if (parsed === undefined) {
+					retriesError = `Invalid --retries value "${next}". Use a non-negative integer or "unlimited".`;
+				} else {
+					maxRetries = parsed;
+				}
+			}
+		} else if (token.startsWith("--retries=") || token.startsWith("--max-retries=")) {
+			const rawValue = token.slice(token.indexOf("=") + 1);
+			const parsed = parseComboMaxRetries(rawValue);
+			if (parsed === undefined) {
+				retriesError = `Invalid --retries value "${rawValue}". Use a non-negative integer or "unlimited".`;
+			} else {
+				maxRetries = parsed;
+			}
 		} else {
 			tokens.push(token);
 		}
 	}
-	return { tokens, scope };
+	return { tokens, scope, explicitScope, maxRetries, retriesError };
 }
 
 async function handleComboSubcommand(
@@ -81,8 +119,9 @@ async function handleComboSubcommand(
 	settings: SlashCommandRuntime["settings"],
 	emit: (text: string) => Promise<void> | void,
 	options?: {
-		openLauncher?: (launchOptions?: { initialMode?: "list" | "create" }) => void;
+		openLauncher?: (launchOptions?: { initialMode?: "list" | "create" | "edit"; initialEditName?: string }) => void;
 		activateCombo?: (resolved: ResolvedCombo) => Promise<void>;
+		modelRegistry?: SlashCommandRuntime["session"]["modelRegistry"];
 	},
 ): Promise<SlashCommandResult> {
 	const { verb, rest } = parseSubcommand(args);
@@ -159,8 +198,88 @@ async function handleComboSubcommand(
 		if (rolesCount > 0) parts.push(`${rolesCount} role${rolesCount === 1 ? "" : "s"}`);
 		if (result.appliedThinkingLevel) parts.push(`thinking=${result.appliedThinkingLevel}`);
 		if (chainsCount > 0) parts.push(`${chainsCount} fallback chain${chainsCount === 1 ? "" : "s"}`);
+		if (result.appliedMaxRetries !== undefined) parts.push(`retries=${result.appliedMaxRetries}`);
 		await emit(parts.join(" · "));
 		return commandConsumed();
+	}
+
+	if (verb === "edit") {
+		const name = rest.trim();
+		if (!name) {
+			await emit("Usage: /combo edit <name>");
+			return commandConsumed({ failed: true });
+		}
+		const resolved = await getCombo(ctx, name);
+		if (!resolved) {
+			await emit(`Model combo "${name}" not found. Run /combo list to see saved combos.`);
+			return commandConsumed({ failed: true });
+		}
+		if (options?.openLauncher) {
+			options.openLauncher({ initialMode: "edit", initialEditName: resolved.combo.name });
+			return commandConsumed();
+		}
+		await emit(
+			`Interactive combo editor requires the TUI. Use \`/combo create ${resolved.combo.name} <primary> [fallback...]\` to overwrite it.`,
+		);
+		return commandConsumed();
+	}
+
+	if (verb === "retries" || verb === "retry") {
+		const { tokens, scope, explicitScope } = parseScopedFlagArgs(rest);
+		const name = tokens[0]?.trim().toLowerCase();
+		const rawLimit = tokens[1]?.trim().toLowerCase();
+		if (!name || !rawLimit || tokens.length > 2) {
+			await emit("Usage: /combo retries <name> <n|unlimited|default> [--project]");
+			return commandConsumed({ failed: true });
+		}
+		const all = await listCombos(ctx);
+		const resolved = explicitScope
+			? all.find(entry => entry.combo.name === name && entry.source === scope)
+			: await getCombo(ctx, name);
+		if (!resolved) {
+			await emit(
+				explicitScope
+					? `Model combo "${name}" not found in ${scope} store.`
+					: `Model combo "${name}" not found. Run /combo list to see saved combos.`,
+			);
+			return commandConsumed({ failed: true });
+		}
+		let nextMaxRetries: ComboMaxRetries | undefined;
+		if (rawLimit !== "default" && rawLimit !== "reset" && rawLimit !== "none") {
+			const parsed = parseComboMaxRetries(rawLimit);
+			if (parsed === undefined) {
+				await emit(`Invalid retry limit "${rawLimit}". Use a non-negative integer, "unlimited", or "default".`);
+				return commandConsumed({ failed: true });
+			}
+			nextMaxRetries = parsed;
+		}
+		const { maxRetries: _prev, ...baseCombo } = resolved.combo;
+		const updated: ModelCombo =
+			nextMaxRetries !== undefined ? { ...baseCombo, maxRetries: nextMaxRetries } : baseCombo;
+		const targetScope = explicitScope ? scope : resolved.source;
+		await saveCombo(ctx, updated, targetScope);
+		const label = nextMaxRetries === undefined ? "default" : String(nextMaxRetries);
+		await emit(`Updated retries for model combo "${updated.name}" -> ${label} (${targetScope}).`);
+		return commandConsumed();
+	}
+
+	if (verb === "test" || verb === "check") {
+		const name = rest.trim();
+		if (!name) {
+			await emit("Usage: /combo test <name>");
+			return commandConsumed({ failed: true });
+		}
+		const resolved = await getCombo(ctx, name);
+		if (!resolved) {
+			await emit(`Model combo "${name}" not found. Run /combo list to see saved combos.`);
+			return commandConsumed({ failed: true });
+		}
+		const registry = options?.modelRegistry;
+		const available = registry?.getAvailable() ?? [];
+		const all = registry?.getAll() ?? available;
+		const report = testModelCombo(resolved.combo, available, all, settings);
+		await emit(report.lines.join("\n"));
+		return commandConsumed(report.ok ? undefined : { failed: true });
 	}
 
 	if (verb === "save" || verb === "save-model") {
@@ -182,15 +301,21 @@ async function handleComboSubcommand(
 	}
 
 	if (verb === "create") {
-		const { tokens, scope } = parseScopedFlagArgs(rest);
+		const { tokens, scope, maxRetries, retriesError } = parseScopedFlagArgs(rest);
+		if (retriesError) {
+			await emit(retriesError);
+			return commandConsumed({ failed: true });
+		}
 		const name = tokens[0]?.trim().toLowerCase();
 		const selectors = tokens.slice(1);
 		if (!name || !isValidComboName(name) || selectors.length === 0) {
-			await emit("Usage: /combo create <name> <primary> [fallback1] [fallback2...] [--project]");
+			await emit(
+				"Usage: /combo create <name> <primary> [fallback1] [fallback2...] [--retries <n|unlimited>] [--project]",
+			);
 			return commandConsumed({ failed: true });
 		}
 		try {
-			const combo = buildModelComboFromSelectors(name, selectors);
+			const combo = buildModelComboFromSelectors(name, selectors, undefined, maxRetries);
 			const saved = await saveCombo(ctx, combo, scope);
 			const summary = formatComboSummaryTag(combo);
 			await emit(`Created model combo "${combo.name}" (${scope}${summary ? `, ${summary}` : ""}) -> ${saved.path}`);
@@ -250,12 +375,19 @@ export const BUILTIN_COMBO_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		icon: "agents",
 		description: "Open Mars Model Combos launcher or manage/activate saved model combos",
 		acpDescription: "List, inspect, create, or activate saved Mars model combos",
-		inlineHint: "[new|list|show|use|save|create|rename|delete]",
+		inlineHint: "[new|list|show|use|edit|retries|test|save|create|rename|delete]",
 		subcommands: [
 			{ name: "new", description: "Open interactive 3-step model combo creator" },
 			{ name: "list", description: "List saved model combos" },
 			{ name: "show", description: "Show a model combo's roles and fallback chains", usage: "<name>" },
 			{ name: "use", description: "Activate a saved model combo", usage: "<name> [--dry-run]" },
+			{ name: "edit", description: "Edit a saved model combo in the interactive wizard", usage: "<name>" },
+			{
+				name: "retries",
+				description: "Set max retries (or unlimited) for a saved model combo",
+				usage: "<name> <n|unlimited|default> [--project]",
+			},
+			{ name: "test", description: "Verify availability & credentials for every model in a combo", usage: "<name>" },
 			{ name: "save", description: "Snapshot active model roles & fallbacks", usage: "<name> [--project]" },
 			{
 				name: "create",
@@ -278,6 +410,7 @@ export const BUILTIN_COMBO_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				{ cwd: runtime.cwd },
 				runtime.settings,
 				runtime.output,
+				{ modelRegistry: runtime.session?.modelRegistry },
 			);
 			return result ?? usage(COMBO_USAGE, runtime);
 		},
@@ -292,6 +425,7 @@ export const BUILTIN_COMBO_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				{
 					openLauncher: runtime.ctx.showComboLauncher ? opts => runtime.ctx.showComboLauncher?.(opts) : undefined,
 					activateCombo: runtime.ctx.activateCombo ? resolved => runtime.ctx.activateCombo!(resolved) : undefined,
+					modelRegistry: runtime.ctx.session?.modelRegistry,
 				},
 			);
 		},

@@ -1,7 +1,10 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { ModelRegistry } from "@marsai-org/coding-agent/config/model-registry";
+import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
+import { AuthStorage } from "@marsai-org/coding-agent/session/auth-storage";
 import {
 	listSwarmLiveSessions,
 	loadSwarmBoardJsonl,
@@ -9,9 +12,26 @@ import {
 	saveSwarmLiveMeta,
 	SwarmBoard,
 } from "@marsai-org/coding-agent/swarm/board";
+import {
+	clearActiveSwarmSession,
+	getActiveSwarmSession,
+	SwarmSessionRuntime,
+	type SwarmWorkerHandle,
+	type SwarmWorkerSpawnParams,
+	type SwarmWorkerUsageStats,
+} from "@marsai-org/coding-agent/swarm/runtime";
 import { buildSwarmMarkdownSummary } from "@marsai-org/coding-agent/swarm/summary";
 import { SwarmTaskTracker } from "@marsai-org/coding-agent/swarm/tasks";
 import { summarizeDeltaPatch } from "@marsai-org/coding-agent/swarm/worktree-bridge";
+
+afterEach(async () => {
+	const active = getActiveSwarmSession();
+	if (active) {
+		await active.dispose();
+	}
+	clearActiveSwarmSession();
+	resetSettingsForTest();
+});
 
 describe("SwarmTaskTracker", () => {
 	it("validates dependencies, unblocks downstream tasks on done, and detects shared-workspace file overlaps", () => {
@@ -200,5 +220,112 @@ describe("buildSwarmMarkdownSummary", () => {
 		);
 		expect(result.markdown).toContain("- [x] `t1` Implement summary (@impl)");
 		expect(result.markdown).toContain("- [ ] `t2` Verify summary (@verifier) [deps: t1]");
+	});
+});
+
+describe("SwarmSessionRuntime.getSwarmUsageSummary", () => {
+	it("aggregates live and killed worker usage and preserves snapshotted totals after kill", async () => {
+		const settings = Settings.isolated({});
+		const authStorage = await AuthStorage.create(":memory:");
+		const modelRegistry = new ModelRegistry(authStorage);
+
+		const statsByWorker = new Map<string, SwarmWorkerUsageStats>([
+			[
+				"coder",
+				{
+					inputTokens: 1_200,
+					outputTokens: 450,
+					cacheReadTokens: 300,
+					cacheWriteTokens: 100,
+					totalTokens: 2_050,
+					cost: 0.042,
+					turns: 3,
+					toolCalls: 5,
+				},
+			],
+			[
+				"verifier",
+				{
+					inputTokens: 800,
+					outputTokens: 250,
+					cacheReadTokens: 150,
+					cacheWriteTokens: 50,
+					totalTokens: 1_250,
+					cost: 0.018,
+					turns: 2,
+					toolCalls: 4,
+				},
+			],
+		]);
+
+		const verifierTurnGate = Promise.withResolvers<void>();
+		const runtime = new SwarmSessionRuntime({
+			swarmId: "swarm-usage-agg",
+			title: "Usage Aggregation Test",
+			cwd: process.cwd(),
+			settings,
+			authStorage,
+			modelRegistry,
+			persistBoard: false,
+			stallTimeoutMs: 0,
+			workerFactory: async (params: SwarmWorkerSpawnParams): Promise<SwarmWorkerHandle> => {
+				let disposed = false;
+				return {
+					prompt: async () => {
+						if (params.name === "verifier") {
+							await verifierTurnGate.promise;
+						}
+					},
+					abort: async () => {
+						if (params.name === "verifier") {
+							verifierTurnGate.resolve();
+						}
+					},
+					dispose: async () => {
+						disposed = true;
+					},
+					getModelLabel: () => (params.name === "coder" ? "anthropic/claude-opus-4-6" : "openai/gpt-5.2"),
+					getUsageStats: () => {
+						if (disposed) {
+							throw new Error("disposed session cannot be read");
+						}
+						return statsByWorker.get(params.name)!;
+					},
+				};
+			},
+		});
+
+		await runtime.addWorkers({ name: "coder", brief: "Implement feature" });
+		await runtime.addWorkers({ name: "verifier", brief: "Verify feature" });
+		await Bun.sleep(15);
+
+		// Before kill: coder is waiting, verifier is working
+		const liveSummary = runtime.getSwarmUsageSummary();
+		expect(liveSummary.title).toBe("Usage Aggregation Test");
+		expect(liveSummary.workerCount).toBe(2);
+		expect(liveSummary.activeWorkers).toBe(1);
+		expect(liveSummary.totalInputTokens).toBe(2_000);
+		expect(liveSummary.totalOutputTokens).toBe(700);
+		expect(liveSummary.totalCacheReadTokens).toBe(450);
+		expect(liveSummary.totalCacheWriteTokens).toBe(150);
+		expect(liveSummary.totalTokens).toBe(3_300);
+		expect(liveSummary.totalCost).toBeCloseTo(0.06, 6);
+		expect(liveSummary.totalTurns).toBe(5);
+		expect(liveSummary.totalToolCalls).toBe(9);
+
+		// Kill `coder`: its usage must be snapshotted and preserved in totals
+		await runtime.killWorker("coder", { force: true });
+		const afterKill = runtime.getSwarmUsageSummary();
+		expect(afterKill.workerCount).toBe(2);
+		expect(afterKill.activeWorkers).toBe(1);
+		expect(afterKill.totalTokens).toBe(3_300);
+		expect(afterKill.totalCost).toBeCloseTo(0.06, 6);
+		const killedCoder = afterKill.workers.find(w => w.name === "coder");
+		expect(killedCoder?.state).toBe("killed");
+		expect(killedCoder?.totalTokens).toBe(2_050);
+		expect(killedCoder?.cost).toBeCloseTo(0.042, 6);
+
+		verifierTurnGate.resolve();
+		await runtime.dispose();
 	});
 });

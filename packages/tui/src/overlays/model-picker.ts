@@ -24,7 +24,7 @@ import type { ModelBrowserRegistry, ModelBrowserSource } from "./model-browser";
 import { AUTO_THINKING, type ConfiguredThinkingLevel } from "../thinking";
 import type { ScopedModelItem } from "./model-hub";
 import type { ModelSelectorComboOption } from "./model-selector";
-import { bottomBorder, row, topBorder } from "../chrome/overlay-box";
+import { bottomBorder, divider, row, topBorder } from "../chrome/overlay-box";
 import { resolveSegmentPalette } from "../chrome/segment-track";
 import { formatKeyHint } from "../app-keybindings";
 import { editorKey, editorKeys } from "../chrome/keybinding-hints";
@@ -606,12 +606,14 @@ export class ModelPickerComponent implements Component {
 			footer += ` · ${formatKeyHint(this.#taskModeKey)} ${this.#taskMode ? "session model" : "task model"}`;
 		}
 
+		const title = this.#taskMode ? "Task Model" : "Model Picker";
 		const out: string[] = [];
-		out.push(topBorder(width, this.#taskMode ? "Switch Task Model" : "Switch Model", borderColor));
+		out.push(topBorder(width, title, borderColor));
 		out.push(row(status, width, borderColor));
 		for (const line of this.#browser.render(inner)) {
 			out.push(row(line, width, borderColor));
 		}
+		out.push(divider(width));
 		out.push(row(theme.fg("dim", footer), width, borderColor));
 		out.push(bottomBorder(width, borderColor));
 		return out;

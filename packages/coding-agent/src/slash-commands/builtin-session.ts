@@ -41,6 +41,7 @@ import {
 } from "./helpers/stats-dashboard";
 import { StatsNotice } from "@marsai-org/tui/overlays/stats-notice";
 import { handleTodoAcp } from "./helpers/todo";
+import { getActiveSwarmSession } from "../swarm";
 import { buildSessionUsageSnapshot, buildUsageReportText, formatSessionUsageText } from "./helpers/usage-report";
 import type { SlashCommandRuntime, SlashCommandSpec } from "./types";
 
@@ -481,7 +482,8 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				return commandConsumed();
 			}
 			if (verb === "session" && !rest) {
-				await runtime.output(formatSessionUsageText(buildSessionUsageSnapshot(runtime.session)));
+				const swarmUsage = getActiveSwarmSession()?.getSwarmUsageSummary() ?? null;
+				await runtime.output(formatSessionUsageText(buildSessionUsageSnapshot(runtime.session), swarmUsage));
 				return commandConsumed();
 			}
 			if (verb === "reset") {
@@ -498,7 +500,8 @@ export const BUILTIN_SESSION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 				return;
 			}
 			if (verb === "session" && !rest) {
-				runtime.ctx.showStatus(formatSessionUsageText(buildSessionUsageSnapshot(runtime.ctx.session)));
+				const swarmUsage = getActiveSwarmSession()?.getSwarmUsageSummary() ?? null;
+				runtime.ctx.showStatus(formatSessionUsageText(buildSessionUsageSnapshot(runtime.ctx.session), swarmUsage));
 				clearSubmittedText(runtime);
 				return;
 			}

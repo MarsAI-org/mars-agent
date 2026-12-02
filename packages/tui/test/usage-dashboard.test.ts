@@ -10,7 +10,7 @@ import {
 	formatActivityErrorDetail,
 	UsageDashboardComponent,
 } from "@marsai-org/tui/overlays/usage-dashboard";
-import { initTheme, theme } from "@marsai-org/tui/theme";
+import { initTheme, setSymbolPreset, setTheme, theme } from "@marsai-org/tui/theme";
 import { visibleWidth } from "@marsai-org/tui/utils";
 
 function day(day: string, cost: number, requests = 1): DailyActivityPoint {
@@ -691,7 +691,7 @@ describe("UsageDashboardComponent", () => {
 					expect(visibleWidth(line)).toBeLessThanOrEqual(width);
 				}
 				const plain = Bun.stripANSI(lines.join("\n"));
-				expect(plain).toContain("SESSION USAGE");
+				expect(plain).toContain("Session Usage");
 				expect(plain).toContain("anthropic/claude-sonnet-4-6");
 				expect(plain).toContain("42%");
 				expect(plain).toContain("84.0k / 200.0k");
@@ -704,6 +704,101 @@ describe("UsageDashboardComponent", () => {
 				expect(plain).toContain("No provider subscription quotas configured");
 			}
 		} finally {
+			component.dispose();
+		}
+	});
+
+	it("renders Swarm Usage block with combined Session + Swarm cost and per-worker breakdown across 60/80/120 cols and themes/ascii", async () => {
+		const component = new UsageDashboardComponent({
+			reports: [],
+			sessionUsage: {
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				inputTokens: 10_000,
+				outputTokens: 2_000,
+				cacheReadTokens: 0,
+				cacheWriteTokens: 0,
+				totalTokens: 12_000,
+				cost: 0.15,
+				userMessages: 3,
+				assistantMessages: 3,
+				toolCalls: 4,
+			},
+			swarmUsage: {
+				title: "mars-modernization",
+				workerCount: 3,
+				activeWorkers: 1,
+				totalInputTokens: 45_000,
+				totalOutputTokens: 12_500,
+				totalCacheReadTokens: 80_000,
+				totalCacheWriteTokens: 5_000,
+				totalTokens: 142_500,
+				totalCost: 0.42,
+				totalTurns: 18,
+				totalToolCalls: 31,
+				workers: [
+					{
+						name: "ui-designer",
+						state: "working",
+						model: "google/gemini-4-neon-medium",
+						totalTokens: 64_000,
+						cost: 0.18,
+						turns: 8,
+					},
+					{
+						name: "core-architect",
+						state: "waiting",
+						model: "anthropic/claude-sonnet-4-6",
+						totalTokens: 58_500,
+						cost: 0.19,
+						turns: 7,
+					},
+					{
+						name: "verifier",
+						state: "killed",
+						model: "openai/gpt-4o",
+						totalTokens: 20_000,
+						cost: 0.05,
+						turns: 3,
+					},
+				],
+			},
+			renderDetail: () => "",
+			loadActivity: async () => {},
+			requestRender: () => {},
+			onClose: () => {},
+		});
+		try {
+			for (const [themeName, preset] of [
+				["mars-obsidian", "unicode"],
+				["mars-alabaster", "unicode"],
+				["mars-obsidian", "ascii"],
+			] as const) {
+				await setTheme(themeName);
+				await setSymbolPreset(preset);
+				for (const width of [60, 80, 120]) {
+					const lines = component.render(width);
+					for (const line of lines) {
+						expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+					}
+					const plain = Bun.stripANSI(lines.join("\n"));
+					expect(plain).toContain("Swarm Usage");
+					expect(plain).toContain("1/3 active");
+					expect(plain).toContain("in 45.0k");
+					expect(plain).toContain("out 12.5k");
+					expect(plain).toContain("cost $0.42");
+					if (width >= 80) {
+						expect(plain).toContain("total 142.5k");
+						expect(plain).toContain("Session + Swarm $0.57");
+						expect(plain).toContain("ui-designer");
+						expect(plain).toContain("core-architect");
+						expect(plain).toContain("verifier");
+					}
+				}
+			}
+		} finally {
+			await setTheme("dark");
+			await setSymbolPreset("unicode");
 			component.dispose();
 		}
 	});

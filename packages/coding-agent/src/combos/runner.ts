@@ -5,13 +5,14 @@
  * and `cfgRetryFallbackChains` settings.
  */
 
-import type { Effort } from "@marsai-org/ai";
+import type { Effort, Model } from "@marsai-org/ai";
 import { THINKING_EFFORTS } from "@marsai-org/catalog/effort";
 import { AUTO_THINKING } from "@marsai-org/tui/thinking";
+import { resolveModelRoleValue } from "../config/model-resolver";
 import { cfgModelRoles } from "../config/model-settings";
 import type { Settings } from "../config/settings";
-import { cfgDefaultThinkingLevel, cfgRetryFallbackChains } from "../session/settings";
-import { isValidComboName, type ModelCombo, type ResolvedCombo } from "./schema";
+import { cfgDefaultThinkingLevel, cfgRetryFallbackChains, cfgRetryMaxRetries } from "../session/settings";
+import { type ComboMaxRetries, isValidComboName, type ModelCombo, type ResolvedCombo } from "./schema";
 
 const ALLOWED_THINKING_LEVELS: readonly (Effort | typeof AUTO_THINKING)[] = [...THINKING_EFFORTS, AUTO_THINKING];
 
@@ -19,6 +20,7 @@ export interface ModelComboApplyResult {
 	readonly appliedRoles: Readonly<Record<string, string>>;
 	readonly appliedThinkingLevel?: string;
 	readonly appliedFallbackChains: Readonly<Record<string, readonly string[]>>;
+	readonly appliedMaxRetries?: ComboMaxRetries;
 	readonly dryRun: boolean;
 	readonly summary: string;
 }
@@ -59,6 +61,9 @@ export function formatComboSummaryTag(combo: ModelCombo): string {
 	if (combo.defaultThinkingLevel) {
 		parts.push(`think:${combo.defaultThinkingLevel}`);
 	}
+	if (combo.maxRetries !== undefined) {
+		parts.push(`retries: ${combo.maxRetries}`);
+	}
 	return parts.join(" · ");
 }
 
@@ -83,6 +88,9 @@ export function formatComboPreviewLines(input: ResolvedCombo | ModelCombo): stri
 		for (const [role, chain] of Object.entries(combo.fallbackChains)) {
 			lines.push(`  ${role}: ${chain.join(" -> ")}`);
 		}
+	}
+	if (combo.maxRetries !== undefined) {
+		lines.push(`Max Retries: ${combo.maxRetries}`);
 	}
 	return lines;
 }
@@ -110,6 +118,11 @@ export function formatComboDryRun(input: ResolvedCombo | ModelCombo): string {
 			lines.push(`  - ${role}: ${chain.join(" -> ")}`);
 		}
 	}
+	if (combo.maxRetries !== undefined) {
+		lines.push(
+			`Would set retry.maxRetries = ${combo.maxRetries === "unlimited" ? "unlimited (-1)" : combo.maxRetries}`,
+		);
+	}
 	return lines.join("\n");
 }
 
@@ -121,6 +134,7 @@ export function buildModelComboFromSelectors(
 	name: string,
 	selectors: readonly string[],
 	description?: string,
+	maxRetries?: ComboMaxRetries,
 ): ModelCombo {
 	const normalizedName = name.trim().toLowerCase();
 	if (!isValidComboName(normalizedName)) {
@@ -142,6 +156,7 @@ export function buildModelComboFromSelectors(
 		description: description?.trim() || defaultDescription,
 		modelRoles: { default: primary },
 		...(fallbacks.length > 0 ? { fallbackChains: { default: fallbacks } } : {}),
+		...(maxRetries !== undefined ? { maxRetries } : {}),
 	};
 }
 
@@ -173,6 +188,8 @@ export function applyModelCombo(
 		appliedThinkingLevel = matched;
 	}
 
+	const appliedMaxRetries = combo.maxRetries;
+
 	if (!dryRun) {
 		const nextRoles = { ...cfgModelRoles.get(settings), ...appliedRoles };
 		cfgModelRoles.set(settings, nextRoles);
@@ -188,6 +205,10 @@ export function applyModelCombo(
 			}
 			cfgRetryFallbackChains.set(settings, nextChains);
 		}
+
+		if (appliedMaxRetries !== undefined) {
+			cfgRetryMaxRetries.set(settings, appliedMaxRetries === "unlimited" ? -1 : appliedMaxRetries);
+		}
 	}
 
 	const roleCount = Object.keys(appliedRoles).length;
@@ -195,11 +216,13 @@ export function applyModelCombo(
 	const parts = [`${roleCount} role(s)`];
 	if (appliedThinkingLevel) parts.push(`thinking=${appliedThinkingLevel}`);
 	if (chainCount > 0) parts.push(`${chainCount} fallback chain(s)`);
+	if (appliedMaxRetries !== undefined) parts.push(`retries=${appliedMaxRetries}`);
 	const prefix = dryRun ? "[dry-run] Would apply" : "Applied";
 	return {
 		appliedRoles,
 		...(appliedThinkingLevel ? { appliedThinkingLevel } : {}),
 		appliedFallbackChains,
+		...(appliedMaxRetries !== undefined ? { appliedMaxRetries } : {}),
 		dryRun,
 		summary: `${prefix} model combo "${combo.name}" (${parts.join(", ")}).`,
 	};
@@ -231,12 +254,112 @@ export function snapshotCurrentModelCombo(
 		}
 	}
 
+	const currentMaxRetries = cfgRetryMaxRetries.get(settings);
+	const maxRetries: ComboMaxRetries | undefined =
+		typeof currentMaxRetries === "number" ? (currentMaxRetries < 0 ? "unlimited" : currentMaxRetries) : undefined;
+
 	return {
 		name: name.trim().toLowerCase(),
 		description: options.description?.trim() || `Saved model combo (${Object.keys(modelRoles).join(", ")})`,
 		modelRoles,
 		...(thinking ? { defaultThinkingLevel: thinking } : {}),
 		...(Object.keys(fallbackChains).length > 0 ? { fallbackChains } : {}),
+		...(maxRetries !== undefined ? { maxRetries } : {}),
 		...(options.tags && options.tags.length > 0 ? { tags: [...options.tags] } : { tags: ["saved"] }),
 	};
+}
+
+export interface ModelComboTestEntry {
+	readonly label: string;
+	readonly selector: string;
+	readonly ok: boolean;
+	readonly resolvedModel?: string;
+	readonly reason?: string;
+}
+
+export interface ModelComboTestResult {
+	readonly ok: boolean;
+	readonly total: number;
+	readonly availableCount: number;
+	readonly entries: readonly ModelComboTestEntry[];
+	readonly lines: readonly string[];
+	readonly summary: string;
+}
+
+/**
+ * Check every model selector declared in a `ModelCombo`'s `modelRoles` and
+ * `fallbackChains` against currently available (authenticated) models vs all
+ * catalog models.
+ */
+export function testModelCombo(
+	combo: ModelCombo,
+	availableModels: readonly Model[],
+	allModels: readonly Model[],
+	settings?: Settings,
+): ModelComboTestResult {
+	const entries: ModelComboTestEntry[] = [];
+	const availableList = [...availableModels];
+	const allList = [...allModels];
+	const checkSelector = (label: string, selector: string): void => {
+		const availMatch = resolveModelRoleValue(selector, availableList, { settings });
+		if (availMatch.model) {
+			entries.push({
+				label,
+				selector,
+				ok: true,
+				resolvedModel: `${availMatch.model.provider}/${availMatch.model.id}`,
+			});
+			return;
+		}
+		const catalogMatch = resolveModelRoleValue(selector, allList, { settings });
+		entries.push({
+			label,
+			selector,
+			ok: false,
+			reason: catalogMatch.model ? "unavailable / no credentials" : "unknown model selector",
+		});
+	};
+
+	const roleNames = Object.keys(combo.modelRoles).sort((a, b) =>
+		a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b),
+	);
+	for (const role of roleNames) {
+		const spec = combo.modelRoles[role];
+		if (spec) checkSelector(role, spec);
+	}
+
+	if (combo.fallbackChains) {
+		const chainRoles = Object.keys(combo.fallbackChains).sort((a, b) =>
+			a === "default" ? -1 : b === "default" ? 1 : a.localeCompare(b),
+		);
+		for (const role of chainRoles) {
+			const chain = combo.fallbackChains[role] ?? [];
+			for (let i = 0; i < chain.length; i++) {
+				const spec = chain[i];
+				if (spec) {
+					const label = role === "default" ? `fallback[${i + 1}]` : `${role} fallback[${i + 1}]`;
+					checkSelector(label, spec);
+				}
+			}
+		}
+	}
+
+	const total = entries.length;
+	const availableCount = entries.filter(e => e.ok).length;
+	const ok = total > 0 && availableCount === total;
+	const missingCount = total - availableCount;
+	const summary = ok
+		? `✓ ${availableCount}/${total} model${total === 1 ? "" : "s"} ready`
+		: `⚠ ${availableCount}/${total} models ready (${missingCount} unavailable)`;
+
+	const lines = [
+		`Model Combo Test · "${combo.name}" — ${summary}`,
+		...entries.map(entry =>
+			entry.ok
+				? `  ✓ ${entry.label}: ${entry.resolvedModel}`
+				: `  ✗ ${entry.label}: ${entry.selector} (${entry.reason})`,
+		),
+	];
+
+	return { ok, total, availableCount, entries, lines, summary };
 }

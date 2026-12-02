@@ -86,8 +86,8 @@ export function splitBodyWidth(width: number, sidebarWidth: number): number {
 	return Math.max(0, safeWidth - effSidebar - 7);
 }
 
-/** Top border carrying the title, split by a `┬` over the column divider. */
-export function topBorderSplit(width: number, title: string, sidebarWidth: number): string {
+/** Top border carrying the title, split by a `┬` over the column divider, with optional right-aligned telemetry. */
+export function topBorderSplit(width: number, title: string, sidebarWidth: number, rightTelemetry?: string): string {
 	const safeWidth = Math.max(0, Math.trunc(width));
 	if (safeWidth === 0) return "";
 	const box = theme.boxRound;
@@ -110,7 +110,13 @@ export function topBorderSplit(width: number, title: string, sidebarWidth: numbe
 			theme.bold(theme.fg("accent", shown)) +
 			paint(box.horizontal.repeat(fillWidth));
 	}
-	return left + paint(box.teeDown + box.horizontal.repeat(rightLen) + box.topRight);
+	if (!rightTelemetry || rightLen < 4) {
+		return left + paint(box.teeDown + box.horizontal.repeat(rightLen) + box.topRight);
+	}
+	const badge = truncateToWidth(` ${rightTelemetry} `, Math.max(0, rightLen - 2));
+	const badgeWidth = visibleWidth(badge);
+	const rightFill = Math.max(0, rightLen - badgeWidth - 1);
+	return left + paint(box.teeDown + box.horizontal.repeat(rightFill)) + badge + paint(box.horizontal + box.topRight);
 }
 
 /** Section rule that closes the sidebar column with a `┴` over the divider. */

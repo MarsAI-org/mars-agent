@@ -52,6 +52,7 @@ import { isNativeRendering, onNativeRenderingChange } from "../native/state";
 import { getSeparator } from "./separators";
 import { formatJobWidgetGlance, type JobWidgetEntry, latestJobWidget } from "../tools/job-widget";
 import type {
+	ActiveComboStatus,
 	CollabStatus,
 	ComposerFacts,
 	ComposerFactsSource,
@@ -65,6 +66,8 @@ import type {
 	StatusLineSettings,
 	StatusResetExpiry,
 } from "./types";
+
+export type { ActiveComboStatus } from "./types";
 
 /** Sparkline cells the ANSI jobs segment draws after the freshest widget's headline. */
 const JOBS_SEGMENT_SPARK_CELLS = 8;
@@ -776,6 +779,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 	#runningSubagentIds = new Set<string>();
 	#subagentTreeCost = 0;
 	#swarmStatus: SwarmStatusSummary | null = null;
+	#activeCombo: ActiveComboStatus | null = null;
 	#pinnedSessionIds = new Set<string>();
 	/**
 	 * Active-processing accounting for the `time_spent` segment, keyed per
@@ -1088,6 +1092,25 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 			return;
 		}
 		this.#swarmStatus = status;
+		this.#invalidateStatusLineRenderCache();
+	}
+
+	/** Update live Model Combo indicator rendered beside the active model. */
+	setActiveCombo(status: ActiveComboStatus | null): void {
+		const prev = this.#activeCombo;
+		if (
+			prev === status ||
+			(prev !== null &&
+				status !== null &&
+				prev.name === status.name &&
+				prev.primary === status.primary &&
+				prev.serving === status.serving &&
+				prev.isFallback === status.isFallback &&
+				prev.fallbackCount === status.fallbackCount)
+		) {
+			return;
+		}
+		this.#activeCombo = status;
 		this.#invalidateStatusLineRenderCache();
 	}
 
@@ -2782,6 +2805,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 			speculationBlinkOn: this.#speculationBlinkOn,
 			subagentCount: this.#subagentCount,
 			swarmStatus: this.#swarmStatus,
+			activeCombo: this.#activeCombo,
 			// The tree total describes the main session; a focused subagent's
 			// view falls back to its own completed task results.
 			subagentTreeCost: this.#focusedAgentId ? 0 : this.#subagentTreeCost,
