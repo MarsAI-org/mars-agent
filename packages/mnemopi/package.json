@@ -1,7 +1,7 @@
 {
 	"type": "module",
 	"name": "@marsai-org/mnemopi",
-	"version": "0.3.4",
+	"version": "0.4.0",
 	"description": "Local SQLite memory engine for omp agents",
 	"homepage": "https://github.com/MarsAI-org/mars-agent#readme",
 	"author": {

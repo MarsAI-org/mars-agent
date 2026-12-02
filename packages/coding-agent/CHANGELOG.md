@@ -2,11 +2,19 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Added
 
+- Modernized live multi-agent swarm engine with worktree `diff`/`land` pipeline, unlanded-kill guard, structured task DAG + file-overlap guard, stall watchdog (`stalled`/`revive`), `swarm{action:"summary"}`, `meta.json` persistence for `mars swarm list|status`, and live Swarm Usage telemetry in `/usage` and `/usage session`.
+- Added pure arrow-key **Model Combos** (`/combo`, `mars combo`, `/model`, `Alt+P`, `Alt+K`) with interactive 3-step create/edit wizard, rename, live credential health check (`/combo test`), statusline active combo pill, and per-combo `maxRetries` including **Unlimited** (`-1`) support in the session retry engine.
+- Added unified **Command Palette** (`Alt+K` / `/palette`), **`mars doctor` / `/doctor`** diagnostics, `/diff` and `/checkpoint` shortcuts, and Context7-verified `bun:sqlite` WAL + FTS5 local `RecallIndex`.
 - `/wt` (TUI, ACP, RPC and `worktree.onStart`) runs the new worktree's `post-checkout` hook as `git worktree add` does, with a spinner in the TUI, then loads the skills and commands it added; a failing hook keeps the worktree and shows a warning, and quitting while it runs keeps that worktree with a warning. In an ovnfs checkout only a `core.hooksPath` hook runs ([#20045](https://github.com/can1357/oh-my-pi/pull/20045) by [@Dangerboi](https://github.com/Dangerboi))
 
 ### Fixed
+
+- Fixed slash-command `Tab` argument autocomplete, subcommand-to-argument chaining, leading-space resilience, and async completion abort safety.
+- Fixed `/theme` missing from builtin dispatch registry, `/commit` missing from `/help`, and `mars-legacy-pi-modules` binary build virtual-module resolution.
 
 - Fixed the bash tool treating leading `cd` targets with active glob, brace, or named-user home expansion as literal working directories; these commands now stay with the shell ([#20024](https://github.com/can1357/oh-my-pi/pull/20024) by [@eggpeat](https://github.com/eggpeat))
 - Fixed AST edits and searches across several targets duplicating explicit `local://` file names (such as `local://example.ts/example.ts`) or replacing symlinked file names in previews, search results, and the edit journal ([#20025](https://github.com/can1357/oh-my-pi/pull/20025) by [@eggpeat](https://github.com/eggpeat))

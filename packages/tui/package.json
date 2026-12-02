@@ -1,6 +1,6 @@
 {
 	"name": "@marsai-org/tui",
-	"version": "0.3.4",
+	"version": "0.4.0",
 	"description": "Terminal User Interface library with differential rendering for efficient text-based applications",
 	"keywords": [
 		"cli",

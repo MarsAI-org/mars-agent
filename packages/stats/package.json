@@ -1,7 +1,7 @@
 {
 	"type": "module",
 	"name": "@marsai-org/stats",
-	"version": "0.3.4",
+	"version": "0.4.0",
 	"description": "Local observability dashboard for omp AI usage statistics",
 	"homepage": "https://github.com/MarsAI-org/mars-agent#readme",
 	"author": {

@@ -2,8 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Added
 
+- Introduced the understated professional Mars TUI identity: default `"mars"` composer and hairline `"pipe"` statusline preset with context micro-meter and active combo pill, Mars Obsidian & Alabaster themes pinned in `/theme`, Mars orbital horizon setup splash, and unified Title Case overlays (`Model Hub`, `Model Picker`, `Model Combos`, `Command Palette`, `Swarm Board`, `Session Usage`, `Settings`, `Thinking`).
+- Upgraded TUI rendering, input echo, and streaming cadence to smooth **60 fps** with priority-ordered dynamic resize reflow and compact default thinking/bash previews (`Ctrl+T` / `Ctrl+O`).
 - Added `AGENT_KILL_LABEL`, `InterruptReason` and `isInterruptReason` so hosts can tell a parent agent's kill apart from a user interrupt ([#20012](https://github.com/can1357/oh-my-pi/pull/20012) by [@nick-maderight](https://github.com/nick-maderight))
 
 ### Fixed
