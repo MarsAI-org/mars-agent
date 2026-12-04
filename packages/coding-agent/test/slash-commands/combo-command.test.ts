@@ -6,6 +6,7 @@ import type { Model } from "@marsai-org/ai";
 import { buildModelComboFromSelectors, type ResolvedCombo, saveCombo } from "../../src/combos";
 import { Settings } from "../../src/config/settings";
 import { SelectorController } from "../../src/modes/controllers/selector-controller";
+import { cfgDefaultThinkingLevel, cfgRetryFallbackChains, cfgRetryMaxRetries } from "../../src/session/settings";
 import type { InteractiveModeContext } from "../../src/modes/types";
 import {
 	BUILTIN_COMBO_SLASH_COMMANDS,
@@ -245,7 +246,7 @@ describe("Mars /combo model-only slash command", () => {
 		} as unknown as InteractiveModeContext;
 
 		const controller = new SelectorController(ctx);
-		const switchSpy = vi.spyOn(controller, "switchSessionModel").mockImplementation(async () => {});
+		const switchSpy = vi.spyOn(controller, "switchSessionModel").mockImplementation(async () => true);
 
 		await controller.activateCombo({ combo: targetCombo, source: "project" });
 		expect(switchSpy).toHaveBeenCalledWith(opusModel, undefined);
@@ -288,5 +289,69 @@ describe("Mars /combo model-only slash command", () => {
 		expect(switchSpy).not.toHaveBeenCalled();
 		expect(showError).toHaveBeenCalledWith(expect.stringContaining('model "nonexistent/model-x" is not available'));
 		expect(showStatus).not.toHaveBeenCalled();
+	});
+
+	test("activating a combo is session-scoped and a later model switch drops its fallback settings", async () => {
+		const cwd = await makeTempDir();
+		const combo = buildModelComboFromSelectors(
+			"session-only",
+			["anthropic/claude-opus-4-6", "openai/gpt-5.2"],
+			undefined,
+			"unlimited",
+		);
+		const opusModel = {
+			id: "claude-opus-4-6",
+			name: "Claude Opus 4.6",
+			provider: "anthropic",
+			contextWindow: 200_000,
+		} as unknown as Model;
+		const otherModel = {
+			id: "deepseek-v4.1-flash",
+			name: "DeepSeek",
+			provider: "deepseek",
+			contextWindow: 128_000,
+		} as unknown as Model;
+		const showStatus = vi.fn();
+		const showError = vi.fn();
+		const setActiveCombo = vi.fn();
+		const settings = Settings.isolated({});
+		const mockSession = {
+			model: otherModel,
+			modelRegistry: { getAvailable: () => [opusModel, otherModel], getAll: () => [opusModel, otherModel] },
+			getContextUsage: () => ({ tokens: 1000, contextWindow: 200_000, percent: 0.5 }),
+			setModelTemporary: vi.fn(async () => {}),
+			setThinkingLevel: vi.fn(),
+			thinkingLevel: undefined,
+		};
+		const ctx = {
+			settings,
+			session: mockSession,
+			viewSession: mockSession,
+			sessionManager: { getCwd: () => cwd },
+			statusLine: { invalidate: vi.fn(), setActiveCombo },
+			ui: { requestRender: vi.fn() },
+			keybindings: { getKeys: () => [] },
+			showStatus,
+			showError,
+			updateEditorBorderColor: vi.fn(),
+		} as unknown as InteractiveModeContext;
+
+		const controller = new SelectorController(ctx);
+		await controller.activateCombo({ combo, source: "project" });
+
+		// The combo's retry profile is live for this session only.
+		expect(cfgRetryFallbackChains.get(settings).default).toEqual(["openai/gpt-5.2"]);
+		expect(cfgRetryMaxRetries.get(settings)).toBe(-1);
+		expect(cfgRetryFallbackChains.provenance(settings)).toBe("runtime");
+		expect(showError).not.toHaveBeenCalled();
+
+		// Switching the model by hand leaves the combo: the fallback chain and
+		// retry ceiling it installed are gone instead of surviving as defaults.
+		await controller.switchSessionModel(otherModel);
+		expect(cfgRetryFallbackChains.get(settings)).toEqual({});
+		expect(cfgRetryMaxRetries.get(settings)).toBe(10);
+		expect(String(cfgDefaultThinkingLevel.get(settings))).toBe("high");
+		expect(setActiveCombo).toHaveBeenLastCalledWith(null);
+		expect(mockSession.setModelTemporary).toHaveBeenLastCalledWith(otherModel, undefined);
 	});
 });

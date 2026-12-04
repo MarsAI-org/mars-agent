@@ -10,6 +10,7 @@ import { THINKING_EFFORTS } from "@marsai-org/catalog/effort";
 import { AUTO_THINKING } from "@marsai-org/tui/thinking";
 import { resolveModelRoleValue } from "../config/model-resolver";
 import { cfgModelRoles } from "../config/model-settings";
+import type { SettingValueOf } from "../config/registry";
 import type { Settings } from "../config/settings";
 import { cfgDefaultThinkingLevel, cfgRetryFallbackChains, cfgRetryMaxRetries } from "../session/settings";
 import { type ComboMaxRetries, isValidComboName, type ModelCombo, type ResolvedCombo } from "./schema";
@@ -23,6 +24,17 @@ export interface ModelComboApplyResult {
 	readonly appliedMaxRetries?: ComboMaxRetries;
 	readonly dryRun: boolean;
 	readonly summary: string;
+}
+
+/** Validate a combo's thinking level once for both the persisted and session-scoped paths. */
+function resolveComboThinkingLevel(combo: ModelCombo): Effort | typeof AUTO_THINKING | undefined {
+	const raw = combo.defaultThinkingLevel;
+	if (!raw) return undefined;
+	const matched = ALLOWED_THINKING_LEVELS.find(level => level === raw);
+	if (!matched) {
+		throw new Error(`Invalid defaultThinkingLevel "${raw}". Expected one of: ${ALLOWED_THINKING_LEVELS.join(", ")}.`);
+	}
+	return matched;
 }
 
 function shortModelName(spec: string): string {
@@ -161,7 +173,11 @@ export function buildModelComboFromSelectors(
 }
 
 /**
- * Atomically apply a `ModelCombo` to `Settings` (`modelRoles`, `defaultThinkingLevel`, `retry.fallbackChains`).
+ * Atomically apply a `ModelCombo` to persisted `Settings` (`modelRoles`,
+ * `defaultThinkingLevel`, `retry.fallbackChains`).
+ *
+ * Interactive activation uses {@link applyModelComboToSession} instead: a combo
+ * the user picks inside a session must not become a default setting.
  */
 export function applyModelCombo(
 	combo: ModelCombo,
@@ -177,16 +193,7 @@ export function applyModelCombo(
 		}
 	}
 
-	let appliedThinkingLevel: Effort | typeof AUTO_THINKING | undefined;
-	if (combo.defaultThinkingLevel) {
-		const matched = ALLOWED_THINKING_LEVELS.find(level => level === combo.defaultThinkingLevel);
-		if (!matched) {
-			throw new Error(
-				`Invalid defaultThinkingLevel "${combo.defaultThinkingLevel}". Expected one of: ${ALLOWED_THINKING_LEVELS.join(", ")}.`,
-			);
-		}
-		appliedThinkingLevel = matched;
-	}
+	const appliedThinkingLevel = resolveComboThinkingLevel(combo);
 
 	const appliedMaxRetries = combo.maxRetries;
 
@@ -226,6 +233,97 @@ export function applyModelCombo(
 		dryRun,
 		summary: `${prefix} model combo "${combo.name}" (${parts.join(", ")}).`,
 	};
+}
+
+/**
+ * Effective settings a session-scoped combo replaced, plus whether each was
+ * already a runtime override. Restoring an override rather than clearing it
+ * keeps a value a caller had pinned for this process.
+ */
+export interface ModelComboSessionSnapshot {
+	readonly modelRoles: SettingValueOf<typeof cfgModelRoles>;
+	readonly fallbackChains: SettingValueOf<typeof cfgRetryFallbackChains>;
+	readonly thinkingLevel: SettingValueOf<typeof cfgDefaultThinkingLevel>;
+	readonly maxRetries: SettingValueOf<typeof cfgRetryMaxRetries>;
+	readonly rolesWereOverridden: boolean;
+	readonly chainsWereOverridden: boolean;
+	readonly thinkingWasOverridden: boolean;
+	readonly retriesWereOverridden: boolean;
+}
+
+export interface ModelComboSessionActivation {
+	readonly result: ModelComboApplyResult;
+	readonly snapshot: ModelComboSessionSnapshot;
+}
+
+/**
+ * Apply a combo as a session-scoped overlay. The live session sees its roles,
+ * thinking level, fallback chains and retry ceiling, but nothing is written to
+ * the user's config: a combo the user stops using cannot leave a fallback chain
+ * behind in the defaults.
+ */
+export function applyModelComboToSession(combo: ModelCombo, settings: Settings): ModelComboSessionActivation {
+	const appliedThinkingLevel = resolveComboThinkingLevel(combo);
+	const appliedRoles = { ...combo.modelRoles };
+	const appliedFallbackChains: Record<string, string[]> = {};
+	if (combo.fallbackChains) {
+		for (const [role, chain] of Object.entries(combo.fallbackChains)) {
+			appliedFallbackChains[role] = [...chain];
+		}
+	}
+	const appliedMaxRetries = combo.maxRetries === "unlimited" ? -1 : combo.maxRetries;
+
+	const snapshot: ModelComboSessionSnapshot = {
+		modelRoles: structuredClone(cfgModelRoles.get(settings)),
+		fallbackChains: structuredClone(cfgRetryFallbackChains.get(settings)),
+		thinkingLevel: cfgDefaultThinkingLevel.get(settings),
+		maxRetries: cfgRetryMaxRetries.get(settings),
+		rolesWereOverridden: cfgModelRoles.provenance(settings) === "runtime",
+		chainsWereOverridden: cfgRetryFallbackChains.provenance(settings) === "runtime",
+		thinkingWasOverridden: cfgDefaultThinkingLevel.provenance(settings) === "runtime",
+		retriesWereOverridden: cfgRetryMaxRetries.provenance(settings) === "runtime",
+	};
+
+	cfgModelRoles.override(settings, { ...snapshot.modelRoles, ...appliedRoles });
+	if (Object.keys(appliedFallbackChains).length > 0) {
+		cfgRetryFallbackChains.override(settings, { ...snapshot.fallbackChains, ...appliedFallbackChains });
+	}
+	if (appliedThinkingLevel) cfgDefaultThinkingLevel.override(settings, appliedThinkingLevel);
+	if (appliedMaxRetries !== undefined) cfgRetryMaxRetries.override(settings, appliedMaxRetries);
+
+	const parts = [`${Object.keys(appliedRoles).length} role(s)`];
+	if (appliedThinkingLevel) parts.push(`thinking=${appliedThinkingLevel}`);
+	if (Object.keys(appliedFallbackChains).length > 0) {
+		parts.push(`${Object.keys(appliedFallbackChains).length} fallback chain(s)`);
+	}
+	if (combo.maxRetries !== undefined) parts.push(`retries=${combo.maxRetries}`);
+
+	return {
+		result: {
+			appliedRoles,
+			...(appliedThinkingLevel ? { appliedThinkingLevel } : {}),
+			appliedFallbackChains,
+			...(combo.maxRetries !== undefined ? { appliedMaxRetries: combo.maxRetries } : {}),
+			dryRun: false,
+			summary: `Applied model combo "${combo.name}" for this session (${parts.join(", ")}).`,
+		},
+		snapshot,
+	};
+}
+
+/** Put back the effective values captured before {@link applyModelComboToSession}. */
+export function restoreModelComboSession(snapshot: ModelComboSessionSnapshot, settings: Settings): void {
+	if (snapshot.rolesWereOverridden) cfgModelRoles.override(settings, { ...snapshot.modelRoles });
+	else cfgModelRoles.clearOverride(settings);
+
+	if (snapshot.chainsWereOverridden) cfgRetryFallbackChains.override(settings, { ...snapshot.fallbackChains });
+	else cfgRetryFallbackChains.clearOverride(settings);
+
+	if (snapshot.thinkingWasOverridden) cfgDefaultThinkingLevel.override(settings, snapshot.thinkingLevel);
+	else cfgDefaultThinkingLevel.clearOverride(settings);
+
+	if (snapshot.retriesWereOverridden) cfgRetryMaxRetries.override(settings, snapshot.maxRetries);
+	else cfgRetryMaxRetries.clearOverride(settings);
 }
 
 /** Snapshot current active `modelRoles`, `defaultThinkingLevel`, and `retry.fallbackChains` into a `ModelCombo`. */

@@ -21,7 +21,7 @@ describe("Mars themes and ThemeSelectorComponent", () => {
 		expect(alabaster.colors.accent).toBe("marsDeep");
 	});
 
-	it("pins Mars themes first and renders dark/light Mars tags in /theme", () => {
+	it("pins Mars themes first and tags Terminal Native and Mars themes in /theme", () => {
 		const selector = new ThemeSelectorComponent(
 			"mars-obsidian",
 			["dark-nord", "light", "mars-alabaster", "dark", "mars-obsidian", "alabaster"],
@@ -30,14 +30,16 @@ describe("Mars themes and ThemeSelectorComponent", () => {
 			() => {},
 		);
 		const rendered = selector.render(80).map(line => Bun.stripANSI(line));
-		const obsidianRow = rendered.findIndex(line => line.includes("mars-obsidian"));
-		const alabasterRow = rendered.findIndex(line => line.includes("mars-alabaster"));
+		const obsidianRow = rendered.findIndex(line => line.includes("Mars dark · Obsidian"));
+		const alabasterRow = rendered.findIndex(line => line.includes("Mars light · Alabaster"));
+		const terminalNativeRow = rendered.findIndex(line => line.includes("Terminal Native"));
 		const nordRow = rendered.findIndex(line => line.includes("dark-nord"));
 
 		expect(obsidianRow).toBeGreaterThan(0);
 		expect(alabasterRow).toBeGreaterThan(obsidianRow);
-		expect(nordRow).toBeGreaterThan(alabasterRow);
-		expect(rendered[obsidianRow]).toContain("Mars dark · Obsidian");
-		expect(rendered[alabasterRow]).toContain("Mars light · Alabaster");
+		expect(terminalNativeRow).toBeGreaterThan(alabasterRow);
+		expect(nordRow).toBeGreaterThan(terminalNativeRow);
+		expect(rendered[obsidianRow]).toContain("(current · Mars dark · Obsidian)");
+		expect(rendered[terminalNativeRow]).not.toContain("Obsidian");
 	});
 });

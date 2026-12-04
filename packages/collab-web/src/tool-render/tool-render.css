@@ -7,17 +7,17 @@
  * 4px radii, whisper hovers. */
 
 .tv-card {
-	--tv-fg: var(--fg, var(--text, #f5f2ee));
-	--tv-muted: var(--fg-muted, var(--muted, #c2bab2));
-	--tv-faint: var(--fg-faint, var(--dim, #8e857e));
-	--tv-accent: var(--accent, #ff825c);
+	--tv-fg: var(--fg, var(--text, #e8efea));
+	--tv-muted: var(--fg-muted, var(--muted, #a3afa8));
+	--tv-faint: var(--fg-faint, var(--dim, #87938c));
+	--tv-accent: var(--accent, #e8a33d);
 	--tv-ok: var(--ok, var(--success, #4cc38a));
-	--tv-err: var(--err, var(--error, #f26b6b));
-	--tv-warn: var(--warn, var(--warning, #e5b567));
-	--tv-border: var(--border, #35303b);
-	--tv-inset: var(--bg-inset, var(--info-bg, #110f14));
-	--tv-raised: var(--bg-raised, var(--container-bg, #1e1b23));
-	--tv-ring: var(--ring, rgba(255, 130, 92, 0.72));
+	--tv-err: var(--err, var(--error, #f07272));
+	--tv-warn: var(--warn, var(--warning, #e3c56b));
+	--tv-border: var(--border, #232b27);
+	--tv-inset: var(--bg-inset, var(--info-bg, #080b0a));
+	--tv-raised: var(--bg-raised, var(--container-bg, #111614));
+	--tv-ring: var(--ring, rgba(232, 163, 61, 0.72));
 	--tv-mono: var(--font-mono, ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace);
 
 	border: 1px solid var(--tv-border);

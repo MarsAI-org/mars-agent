@@ -10016,7 +10016,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.#selectorController.showModelSelector(options);
 	}
 
-	switchSessionModel(model: Model, thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
+	switchSessionModel(model: Model, thinkingLevel?: ConfiguredThinkingLevel): Promise<boolean> {
 		return this.#selectorController.switchSessionModel(model, thinkingLevel);
 	}
 
@@ -10054,6 +10054,10 @@ export class InteractiveMode implements InteractiveModeContext {
 
 	showOAuthSelector(mode: "login" | "logout", providerId?: string): Promise<void> {
 		return this.#selectorController.showOAuthSelector(mode, providerId);
+	}
+
+	showCustomEndpointWizard(): Promise<void> {
+		return this.#selectorController.showCustomEndpointWizard();
 	}
 
 	showSessionPinSelector(): Promise<void> {

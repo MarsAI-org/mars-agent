@@ -1,5 +1,5 @@
 import {
-	applyModelCombo,
+	applyModelComboToSession,
 	buildModelComboFromSelectors,
 	type ComboMaxRetries,
 	type ComboStoreContext,
@@ -191,10 +191,12 @@ async function handleComboSubcommand(
 			await options.activateCombo(resolved);
 			return commandConsumed();
 		}
-		const result = applyModelCombo(resolved.combo, settings);
+		// Session-scoped: a headless `/combo use` must not rewrite the user's
+		// config with roles, fallback chains or a retry ceiling.
+		const { result } = applyModelComboToSession(resolved.combo, settings);
 		const rolesCount = Object.keys(result.appliedRoles).length;
 		const chainsCount = Object.keys(result.appliedFallbackChains).length;
-		const parts = [`Activated model combo "${resolved.combo.name}"`];
+		const parts = [`Activated model combo "${resolved.combo.name}" for this session`];
 		if (rolesCount > 0) parts.push(`${rolesCount} role${rolesCount === 1 ? "" : "s"}`);
 		if (result.appliedThinkingLevel) parts.push(`thinking=${result.appliedThinkingLevel}`);
 		if (chainsCount > 0) parts.push(`${chainsCount} fallback chain${chainsCount === 1 ? "" : "s"}`);

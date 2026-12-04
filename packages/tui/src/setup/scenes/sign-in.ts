@@ -12,7 +12,11 @@ import { editorKey } from "../../chrome/keybinding-hints";
 import { type SgrMouseEvent } from "../../mouse";
 import { wrapTextWithAnsi } from "../../utils";
 import { LoginDialogComponent } from "../../overlays/login-dialog";
-import { type OAuthSelectorSheet, OAuthSelectorComponent } from "../../overlays/oauth-selector";
+import {
+	CUSTOM_ENDPOINT_PROVIDER_ID,
+	type OAuthSelectorSheet,
+	OAuthSelectorComponent,
+} from "../../overlays/oauth-selector";
 import { theme } from "../../theme/theme";
 import { col, node, span } from "../../native/describe";
 import type { DescribeContext, NativeChild, NativeNode } from "../../native/node";
@@ -232,6 +236,12 @@ export class SignInScene implements SetupSceneController {
 	/** One provider's login, driven like `/login` drives the dialog; the outcome lands on the provider sheet. */
 	async #login(providerId: string): Promise<void> {
 		if (this.#dialog || this.#lifetime.signal.aborted) return;
+		// The custom row is not an OAuth provider: hand it to the host, which
+		// owns the flow as an overlay because the wizard already holds the screen.
+		if (providerId === CUSTOM_ENDPOINT_PROVIDER_ID) {
+			this.#host.ctx.openCustomEndpoint();
+			return;
+		}
 		const ctx = this.#host.ctx;
 		const useManualInput = PASTE_CODE_LOGIN_PROVIDERS.has(providerId);
 		const name = getOAuthProviders().find(provider => provider.id === providerId)?.name ?? providerId;

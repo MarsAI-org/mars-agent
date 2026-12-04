@@ -5,6 +5,7 @@ import * as path from "node:path";
 import type { Model } from "@marsai-org/ai";
 import {
 	applyModelCombo,
+	applyModelComboToSession,
 	BUILTIN_COMBOS,
 	buildModelComboFromSelectors,
 	deleteCombo,
@@ -20,6 +21,7 @@ import {
 	type ModelCombo,
 	parseComboMaxRetries,
 	renameCombo,
+	restoreModelComboSession,
 	saveCombo,
 	snapshotCurrentModelCombo,
 	testModelCombo,
@@ -292,5 +294,45 @@ describe("ModelCombo runner, builder, and formatters", () => {
 			nowMs: 10_000,
 		});
 		expect(cappedWait).toBeUndefined();
+	});
+
+	test("session activation overrides without persisting and restores exactly what it replaced", () => {
+		const combo: ModelCombo = {
+			name: "session-only",
+			description: "Session-scoped combo",
+			modelRoles: { default: "anthropic/claude-opus-4-6" },
+			defaultThinkingLevel: "medium",
+			fallbackChains: { default: ["openai/gpt-5.2"] },
+			maxRetries: "unlimited",
+		};
+
+		// No prior runtime overrides: activation is visible, provenance stays
+		// runtime, and restoring drops back to the persisted/default layer.
+		const clean = Settings.isolated({});
+		const cleanActivation = applyModelComboToSession(combo, clean);
+		expect(cfgModelRoles.get(clean).default).toBe("anthropic/claude-opus-4-6");
+		expect(cfgRetryFallbackChains.get(clean).default).toEqual(["openai/gpt-5.2"]);
+		expect(cfgRetryMaxRetries.get(clean)).toBe(-1);
+		expect(String(cfgDefaultThinkingLevel.get(clean))).toBe("medium");
+		expect(cfgRetryFallbackChains.provenance(clean)).toBe("runtime");
+		restoreModelComboSession(cleanActivation.snapshot, clean);
+		expect(cfgModelRoles.get(clean).default).toBeUndefined();
+		expect(cfgRetryFallbackChains.get(clean)).toEqual({});
+		expect(cfgRetryMaxRetries.get(clean)).toBe(10);
+		expect(String(cfgDefaultThinkingLevel.get(clean))).toBe("high");
+		expect(cfgRetryFallbackChains.provenance(clean)).toBe("default");
+
+		// A value pinned before activation is put back as the same runtime
+		// override, so an unrelated process-level pin is not silently cleared.
+		const pinned = Settings.isolated({
+			"retry.fallbackChains": { default: ["prior/fallback"] },
+			"retry.maxRetries": 4,
+		});
+		const pinnedActivation = applyModelComboToSession(combo, pinned);
+		expect(cfgRetryFallbackChains.get(pinned).default).toEqual(["openai/gpt-5.2"]);
+		restoreModelComboSession(pinnedActivation.snapshot, pinned);
+		expect(cfgRetryFallbackChains.get(pinned).default).toEqual(["prior/fallback"]);
+		expect(cfgRetryMaxRetries.get(pinned)).toBe(4);
+		expect(cfgRetryFallbackChains.provenance(pinned)).toBe("runtime");
 	});
 });

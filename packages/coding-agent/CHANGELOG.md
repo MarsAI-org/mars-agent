@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The default `dark` theme is now **Terminal Native**: amber accent (`#e8a33d`) on a near-black, green-tinted ground (`#0b0e0d`), cool stone text, and matching syntax, statusline, `/export` HTML and terminal palettes. It mirrors the public site's tokens. `mars-obsidian` keeps the Mars terracotta identity; `light` keeps its palette and gains a distinct `thinkingMax` step.
+
+### Fixed
+
+- `/login`, the first-run sign-in picker and `mars login custom` offer **+ Custom Endpoint / Provider...** again, and `/endpoint` is back: the v0.3.4 merge dropped the wizard wiring, leaving the component, the apply layer and their tests in place but unreachable, so a provider outside the catalogue could only be added with `mars models add-provider`.
+- Activating a model combo from `/combo use`, the Combo Launcher, or the model picker now applies it to the live session only. Its roles, fallback chains and retry ceiling are runtime overrides, so switching the model by hand (or activating another combo) restores the user's defaults instead of leaving a fallback chain behind. `mars combo use` still writes config when you explicitly want to.
+- Unlimited retries (`retry.maxRetries: -1`) now cycle back to the primary model after a full fallback-chain pass, and a proxy's "model currently unavailable" error is retried instead of ending the turn. A provider-stated wait longer than `retry.maxDelayMs` still fails fast instead of probing the account every few minutes, unless `retry.waitForUsageReset` opts into waiting it out.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

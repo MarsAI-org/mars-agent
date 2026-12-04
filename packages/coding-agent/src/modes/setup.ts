@@ -1,4 +1,5 @@
 import { getOAuthCredentialProvider } from "@marsai-org/ai/oauth";
+import { CustomEndpointWizardComponent } from "@marsai-org/tui/overlays/custom-endpoint-wizard";
 import { runProviderSetupWizard as runProviderWizard } from "@marsai-org/tui/setup/lazy";
 import type { SetupHost, SetupScene } from "@marsai-org/tui/setup/scenes/types";
 import {
@@ -13,6 +14,7 @@ import {
 import type { Settings } from "../config/settings";
 import { canSelfUpdate } from "../cli/update-cli";
 import { captureBrowserSession } from "../utils/browser-session";
+import { applyCustomEndpointResult, detectContextWindowsForWizard } from "./custom-endpoint-apply";
 import { createModelBrowserSource } from "./model-browser-source";
 import type { InteractiveModeContext } from "./types";
 
@@ -87,6 +89,38 @@ export function createSetupHost(ctx: InteractiveModeContext): SetupHost {
 		},
 		saveTheme: (mode, name) => {
 			(mode === "dark" ? cfgThemeDark : cfgThemeLight).set(ctx.settings, name);
+		},
+		openCustomEndpoint: () => {
+			// The setup wizard owns the screen, so the flow opens as an overlay on
+			// top of it rather than replacing the (absent) editor slot.
+			let handle: { hide(): void } | undefined;
+			const close = () => {
+				handle?.hide();
+				handle = undefined;
+				ctx.ui.requestRender();
+			};
+			const wizard = new CustomEndpointWizardComponent(
+				async result => {
+					close();
+					try {
+						const message = await applyCustomEndpointResult(result, {
+							settings: ctx.settings,
+							authStorage: ctx.session.modelRegistry.authStorage,
+							modelRegistry: ctx.session.modelRegistry,
+						});
+						ctx.showStatus(`✓ ${message}`);
+					} catch (error) {
+						ctx.showError(
+							`Failed to configure custom endpoint: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+				},
+				close,
+				() => ctx.ui.requestRender(),
+				undefined,
+				{ detectContextWindows: detectContextWindowsForWizard },
+			);
+			handle = ctx.ui.showOverlay(wizard);
 		},
 		canAutoUpdate: () => canSelfUpdate(),
 		saveAutoUpdate: async enabled => {

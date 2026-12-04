@@ -14,6 +14,7 @@ import { ModelRegistry } from "../config/model-registry";
 import { Settings } from "../config/settings";
 import { discoverAuthStorage, loadCliExtensionProviders } from "../sdk";
 import { credentialStoreLabel } from "../session/auth-broker-config";
+import { runAddProviderCommand } from "./models-provider-cli";
 import { formatLoginIdentity, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
 
 /**
@@ -34,6 +35,13 @@ export async function runLoginCommand(provider: string | undefined): Promise<voi
 
 		const providers = getOAuthProviders().filter(p => p.available);
 		const providerId = provider ?? (await pickOAuthProvider(rl, providers));
+		// The picker's last row and `mars login custom` are not OAuth providers:
+		// they open the add-provider flow instead of failing the lookup below.
+		if (providerId === "custom" || providerId === "endpoint" || providerId === "custom-provider") {
+			rl.close();
+			await runAddProviderCommand({ flags: {} });
+			return;
+		}
 		const info = providers.find(p => p.id === providerId);
 		if (!info) {
 			throw new Error(`Unknown OAuth provider '${providerId}'. Run \`${APP_NAME} login\` to pick one.`);

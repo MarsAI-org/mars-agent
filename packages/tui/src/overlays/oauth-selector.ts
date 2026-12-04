@@ -26,6 +26,12 @@ import { isNativeRendering } from "../native/state";
 
 const OAUTH_SELECTOR_MAX_VISIBLE = 10;
 
+/**
+ * Picker id of the row that leaves OAuth and opens the custom-endpoint wizard.
+ * Not an OAuth provider: every caller must branch on it before logging in.
+ */
+export const CUSTOM_ENDPOINT_PROVIDER_ID = "custom";
+
 /** Credential presence and provenance needed by the provider picker. */
 export interface OAuthSelectorAuthSource {
 	readonly credentials: Pick<CredentialsApi, "has">;
@@ -184,13 +190,16 @@ export class OAuthSelectorComponent extends OverlayPanel {
 			// stores credentials under is disabled, so alias logins (e.g.
 			// `openai-codex-device` ⇒ `openai-codex`) disappear alongside the
 			// model provider they authenticate.
-			this.#menu.setItems(
-				providers.filter(
+			this.#menu.setItems([
+				...providers.filter(
 					provider =>
 						!disabled.has(provider.id) &&
 						!(provider.storeCredentialsAs && disabled.has(provider.storeCredentialsAs)),
 				),
-			);
+				// Not an OAuth provider: the picker reports it by this id and the
+				// caller opens the custom-endpoint wizard instead of a login.
+				{ id: CUSTOM_ENDPOINT_PROVIDER_ID, name: "+ Custom Endpoint / Provider...", available: true },
+			]);
 		}
 	}
 
@@ -201,6 +210,8 @@ export class OAuthSelectorComponent extends OverlayPanel {
 
 		let pending = 0;
 		for (const provider of this.#menu.items) {
+			// The custom row carries no credential to validate.
+			if (provider.id === CUSTOM_ENDPOINT_PROVIDER_ID) continue;
 			if (!this.#hasSelectableAuth(provider.id)) {
 				this.#authState.delete(provider.id);
 				continue;
@@ -508,11 +519,14 @@ export class OAuthSelectorComponent extends OverlayPanel {
 				? `env: ${origin.envVar}`
 				: ORIGIN_LABELS[origin.kind]
 			: undefined;
-		const detail = !source
-			? "Not configured"
-			: origin?.kind === "oauth"
-				? `Signed in · ${source}`
-				: `API key · ${source}`;
+		const detail =
+			provider.id === CUSTOM_ENDPOINT_PROVIDER_ID
+				? "Base URL and key"
+				: !source
+					? "Not configured"
+					: origin?.kind === "oauth"
+						? `Signed in · ${source}`
+						: `API key · ${source}`;
 		const initials = provider.name
 			.split(/[^\p{L}\p{N}]+/u)
 			.filter(word => word.length > 0)

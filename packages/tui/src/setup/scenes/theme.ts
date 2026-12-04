@@ -26,8 +26,12 @@ import type { SetupScene, SetupSceneController, SetupSceneHost } from "./types";
 type ThemeMode = "curated" | "all";
 
 const CURATED_ITEMS: readonly SelectItem[] = [
-	{ value: "auto", label: "Match terminal", description: "Mars Obsidian in dark terminals, Mars Alabaster in light" },
-	{ value: "theme:dark", label: "Mars", description: "Mars Obsidian dark theme (default)" },
+	{
+		value: "auto",
+		label: "Match terminal",
+		description: "Terminal Native in dark terminals, Mars Alabaster in light",
+	},
+	{ value: "theme:dark", label: "Terminal Native", description: "Terminal Native dark theme (default)" },
 	{ value: "theme:light", label: "Light", description: "Mars Alabaster light theme" },
 	{ value: "colorblind", label: "Colorblind colors", description: "Adjust red/green contrast" },
 	{ value: "ansi", label: "ANSI-safe", description: "ASCII glyphs with the dark terminal theme" },

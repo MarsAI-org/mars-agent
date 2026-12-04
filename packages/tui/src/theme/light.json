@@ -81,6 +81,7 @@
 		"thinkingMedium": "marsDeep",
 		"thinkingHigh": "marsCrater",
 		"thinkingXhigh": "marsOxide",
+		"thinkingMax": "#5e1a0c",
 		"bashMode": "marsDeep",
 		"statusLineBg": "surface",
 		"statusLineSep": "statusSep",

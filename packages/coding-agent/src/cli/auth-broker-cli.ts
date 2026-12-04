@@ -220,7 +220,9 @@ async function runLogin(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 	const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 	let providerArg: string;
 	try {
-		providerArg = flags.provider ?? (await pickOAuthProvider(rl, providers));
+		// This picker only selects registered OAuth providers: the local
+		// add-provider flow behind `mars login`'s custom row has no counterpart here.
+		providerArg = flags.provider ?? (await pickOAuthProvider(rl, providers, { allowCustom: false }));
 		if (!providers.some(p => p.id === providerArg)) {
 			throw new Error(
 				`Unknown OAuth provider '${providerArg}'. Known: ${providers

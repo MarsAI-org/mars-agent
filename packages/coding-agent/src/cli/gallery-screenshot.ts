@@ -16,6 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { $which } from "@marsai-org/utils";
 import { theme } from "@marsai-org/tui/theme";
+import type { AnsiColor } from "@marsai-org/tui/theme/schema";
 import { quotePosixArgument } from "../utils/shell-quote";
 import type { GallerySection } from "./gallery-cli";
 
@@ -185,54 +186,38 @@ function buildTape(args: TapeArgs): string {
 	].join("\n")}\n`;
 }
 
+/** VHS palette keys match the theme's `terminal.ansi` slot names. */
+const VHS_ANSI_SLOTS = [
+	"black",
+	"red",
+	"green",
+	"yellow",
+	"blue",
+	"magenta",
+	"cyan",
+	"white",
+	"brightBlack",
+	"brightRed",
+	"brightGreen",
+	"brightYellow",
+	"brightBlue",
+	"brightMagenta",
+	"brightCyan",
+	"brightWhite",
+] as const satisfies readonly AnsiColor[];
+
 /**
- * Build the VHS terminal theme. Only background/foreground/cursor matter: the
- * gallery emits truecolor (`38;2`/`48;2`) escapes, so the 16-color palette is
- * never consulted — it is filler to satisfy VHS's theme schema.
+ * Build the VHS terminal theme from the active theme. The gallery emits
+ * truecolor (`38;2`/`48;2`) escapes, so the 16-color palette is never
+ * consulted for gallery pixels — it is derived anyway so VHS's own chrome
+ * follows the theme instead of a hardcoded palette.
  */
 function buildVhsTheme(): string {
-	const isLight = theme.isLight;
-	const background = parseAnsiRgb(theme.getBgAnsi("statusLineBg")) ?? (isLight ? "#faf8f5" : "#161419");
-	const foreground = isLight ? "#161419" : "#f5f2ee";
-	const cursor = isLight ? "#b43618" : "#ff825c";
-	const selection = isLight ? "#ebe3da" : "#2b2732";
-	const ansi = isLight
-		? {
-				black: "#161419",
-				red: "#b83227",
-				green: "#1f7a4c",
-				yellow: "#9a580e",
-				blue: "#2c5985",
-				magenta: "#6d457c",
-				cyan: "#1d666e",
-				white: "#6b625c",
-				brightBlack: "#4a4440",
-				brightRed: "#d64a27",
-				brightGreen: "#28915b",
-				brightYellow: "#b46b14",
-				brightBlue: "#396ea3",
-				brightMagenta: "#845796",
-				brightCyan: "#257e87",
-				brightWhite: "#faf8f5",
-			}
-		: {
-				black: "#161419",
-				red: "#f26b6b",
-				green: "#4cc38a",
-				yellow: "#e5b567",
-				blue: "#9cb7d4",
-				magenta: "#cfa8e8",
-				cyan: "#7ec4b6",
-				white: "#f5f2ee",
-				brightBlack: "#68605c",
-				brightRed: "#ff825c",
-				brightGreen: "#6fd8a5",
-				brightYellow: "#f4d092",
-				brightBlue: "#b5cce6",
-				brightMagenta: "#dfc2f2",
-				brightCyan: "#9bd6ca",
-				brightWhite: "#ffffff",
-			};
+	const background = theme.getBgHex("statusLineBg");
+	const foreground = theme.getColorHex("text");
+	const cursor = theme.getColorHex("accent");
+	const selection = theme.getBgHex("selectedBg");
+	const ansi = Object.fromEntries(VHS_ANSI_SLOTS.map(slot => [slot, theme.getAnsiHex(slot) ?? foreground]));
 	return JSON.stringify({
 		name: "mars-gallery",
 		background,
@@ -241,14 +226,6 @@ function buildVhsTheme(): string {
 		selection,
 		...ansi,
 	});
-}
-
-/** Extract `#rrggbb` from a truecolor SGR escape (`…38;2;r;g;b…` / `…48;2;…`). */
-function parseAnsiRgb(ansi: string): string | undefined {
-	const match = /[34]8;2;(\d+);(\d+);(\d+)/.exec(ansi);
-	if (!match) return undefined;
-	const hex = (value: string) => Number(value).toString(16).padStart(2, "0");
-	return `#${hex(match[1])}${hex(match[2])}${hex(match[3])}`;
 }
 
 /**

@@ -92,7 +92,7 @@ describe("empty foreground contrast", () => {
 			const surfaceColor = getEditorTheme().surfaceColor;
 			if (!surfaceColor) throw new Error("Editor surface color is unavailable");
 
-			expect(surfaceColor("typed")).toContain("\x1b[48;2;232;232;232m\x1b[38;2;0;0;0mtyped");
+			expect(surfaceColor("typed")).toContain("\x1b[48;2;253;240;235m\x1b[38;2;0;0;0mtyped");
 		} finally {
 			setThemeInstance(dark);
 		}
@@ -139,7 +139,7 @@ describe("empty foreground contrast", () => {
 
 			const styled = surfaceColor("before\x1b[39mafter-default\x1b[0mafter-full");
 			expect(styled).toContain("\x1b[39m\x1b[38;2;0;0;0mafter-default");
-			expect(styled).toContain("\x1b[0m\x1b[48;2;232;232;232m\x1b[38;2;0;0;0mafter-full");
+			expect(styled).toContain("\x1b[0m\x1b[48;2;253;240;235m\x1b[38;2;0;0;0mafter-full");
 		} finally {
 			setThemeInstance(dark);
 		}
@@ -192,15 +192,15 @@ describe("Mars Editorial Instrument brand palette contract", () => {
 		const marsAlabaster = createTheme(builtins["mars-alabaster"]!, { mode: "truecolor" });
 
 		// Brand accents & borders
-		expect(dark.getColorHex("accent")).toBe("#ff825c");
-		expect(dark.getColorHex("borderAccent")).toBe("#d64a27");
+		expect(dark.getColorHex("accent")).toBe("#e8a33d");
+		expect(dark.getColorHex("borderAccent")).toBe("#c4832a");
 		expect(marsObsidian.getColorHex("accent")).toBe("#ff825c");
 		expect(light.getColorHex("accent")).toBe("#b43618");
 		expect(light.getColorHex("borderAccent")).toBe("#d64a27");
 		expect(marsAlabaster.getColorHex("accent")).toBe("#b43618");
 
 		// Logo-Rooted Accent Rule: no competing purple on customMessageLabel
-		expect(dark.getColorHex("customMessageLabel")).toBe("#ffa082");
+		expect(dark.getColorHex("customMessageLabel")).toBe("#f6c97f");
 		expect(light.getColorHex("customMessageLabel")).toBe("#b43618");
 
 		// Distinct thinkingMax step above thinkingXhigh

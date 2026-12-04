@@ -60,11 +60,13 @@ export class ThemeSelectorComponent extends OverlayPanel {
 		// Create select items from provided themes with Mars brand themes pinned first
 		const themeItems: SelectItem[] = orderedThemes.map(name => {
 			const marsTag =
-				name === "mars-obsidian" || name === "dark"
+				name === "mars-obsidian"
 					? "Mars dark · Obsidian"
-					: name === "mars-alabaster" || name === "light"
-						? "Mars light · Alabaster"
-						: undefined;
+					: name === "dark"
+						? "Terminal Native"
+						: name === "mars-alabaster" || name === "light"
+							? "Mars light · Alabaster"
+							: undefined;
 			const description =
 				name === currentTheme
 					? marsTag
@@ -80,7 +82,7 @@ export class ThemeSelectorComponent extends OverlayPanel {
 			};
 		});
 
-		// Create selector with Mars terracotta left focus rail on the selected row
+		// Create selector with the Mars accent left focus rail on the selected row
 		const baseTheme = getSelectListTheme();
 		const focusRail = ascii ? "| " : "▎ ";
 		this.#selectList = new SelectList(themeItems, 10, {

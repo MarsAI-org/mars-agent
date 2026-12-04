@@ -351,6 +351,43 @@ export interface TurnRecoveryHost {
 	withBashBranchTransition<T>(operation: () => T): T;
 }
 
+/**
+ * Statuses a gateway uses for a momentary outage of one model: a 400
+ * `invalid_request_error` for "model ... currently unavailable", plus a 429 or
+ * a retryable 5xx. A 404 is excluded on purpose — it names a retired or
+ * misspelled model, which a retry cannot fix.
+ */
+const TRANSIENT_MODEL_UNAVAILABLE_STATUSES: ReadonlySet<number> = new Set([400, 408, 429, 500, 502, 503, 504]);
+
+/**
+ * Matches a model that is momentarily unavailable, the shape proxy gateways
+ * report as HTTP 400 `invalid_request_error` (English `"model ... is currently
+ * unavailable"` / `model_not_available`, or Russian `"400 Модель
+ * minimax-m3.1-flash сейчас недоступна."`). The free-form branches require a
+ * temporal qualifier so a permanent condition ("this model is unavailable in
+ * your region") is not retried.
+ */
+const MODEL_TEMPORARILY_UNAVAILABLE_RE =
+	/\bmodel\b[^\n]{0,120}\b(?:currently|temporarily|momentarily)\s+(?:unavailable|not\s+available)\b|\bmodel_(?:not_available|unavailable)\b|модел[ьи][^\n]{0,120}(?:сейчас|временно|в\s+данный\s+момент)\s+недоступн/iu;
+
+/**
+ * True when a provider/proxy error reports that a specific model is currently
+ * unavailable (even when wrapped in HTTP 400 `invalid_request_error`), so
+ * retry + fallback-chain failover should handle it instead of aborting. An
+ * error carrying a non-transient status (404 retired model, 401, ...) is never
+ * classified as transient; a synthesized error without a status falls back to
+ * the text alone.
+ */
+export function isTransientModelUnavailableError(
+	message: Pick<AssistantMessage, "errorStatus" | "errorMessage">,
+): boolean {
+	const text = message.errorMessage;
+	if (!text) return false;
+	const { errorStatus } = message;
+	if (typeof errorStatus === "number" && !TRANSIENT_MODEL_UNAVAILABLE_STATUSES.has(errorStatus)) return false;
+	return MODEL_TEMPORARILY_UNAVAILABLE_RE.test(text);
+}
+
 /** Construction-time retry state restored from model selection. */
 export interface TurnRecoveryOptions {
 	initialRetryFallback?: InitialRetryFallbackState;
@@ -1681,7 +1718,13 @@ export class TurnRecovery {
 				AIError.retriable(id)) &&
 			this.#unexecutedToolCallsReplaySafe(message);
 		if (this.#hasReplayUnsafeOutput(message) && !replaySafeUnexecutedTools) return false;
-		if (AIError.is(id, AIError.Flag.AccountPolicy) || this.isClassifierRefusal(message)) return true;
+		if (
+			AIError.is(id, AIError.Flag.AccountPolicy) ||
+			this.isClassifierRefusal(message) ||
+			isTransientModelUnavailableError(message)
+		) {
+			return true;
+		}
 		return AIError.retriable(id);
 	}
 
@@ -2546,6 +2589,79 @@ export class TurnRecovery {
 		return false;
 	}
 
+	/**
+	 * When `retry.maxRetries < 0` (unlimited) and a full pass through the
+	 * fallback chain has been exhausted, switch back to the chain's original
+	 * primary model so the next pass can walk Primary -> Fallbacks again after
+	 * backoff.
+	 */
+	async #tryCycleBackToPrimaryModel(
+		currentSelector: string,
+		failedMessage: AssistantMessage,
+		options?: { preserveFailedTurn?: boolean; signal?: AbortSignal },
+	): Promise<boolean> {
+		const active = this.#activeRetryFallback;
+		if (!active || active.pinned) return false;
+		const originalSelector = parseRetryFallbackSelector(active.originalSelector, this.#host.modelRegistry);
+		if (!originalSelector || originalSelector.raw === currentSelector) return false;
+		const resolved = resolveModelOverride([originalSelector.raw], this.#host.modelRegistry, this.#host.settings);
+		const candidate = resolved.model ?? this.#host.modelRegistry.find(originalSelector.provider, originalSelector.id);
+		if (!candidate) return false;
+		const currentModel = this.#host.model();
+		if (cfgOffline.get(this.#host.settings) && candidate.provider !== currentModel?.provider) return false;
+		if (!this.#host.contextFitsModel(candidate, options?.preserveFailedTurn ? undefined : failedMessage)) {
+			return false;
+		}
+		// The chain walk refuses a hop that would leave the request unchanged; a
+		// cycle must apply the same guard, or it "switches" onto the failing model
+		// and claims progress it did not make.
+		if (this.#isNoOpRetryFallback(candidate, originalSelector)) return false;
+		let apiKey: string | undefined;
+		try {
+			apiKey = await this.#host.modelRegistry.getApiKey(candidate, this.#host.sessionId(), {
+				signal: options?.signal,
+			});
+		} catch (error) {
+			if (!(error instanceof AIError.MissingApiKeyError)) throw error;
+		}
+		if (!apiKey) return false;
+		if (options?.signal?.aborted) return false;
+		// Only once the target proved viable: drop the cooldowns recorded during
+		// the pass that just finished so the next pass may reuse those models. A
+		// cycle that cannot happen must not disturb unrelated cooldowns.
+		this.#clearRetryFallbackCooldowns(currentSelector, originalSelector, currentModel);
+		return await this.applyRetryFallbackCandidate(active.role, originalSelector, currentSelector, {
+			apiKey,
+			signal: options?.signal,
+			reason: `Unlimited retry cycle returning to primary after chain pass: ${failedMessage.errorMessage ?? "provider returned an error without details"}`,
+		});
+	}
+
+	/**
+	 * Clears the retry-fallback cooldowns covering the active chain, its cycle
+	 * target, and the hop that just failed.
+	 */
+	#clearRetryFallbackCooldowns(
+		currentSelector: string,
+		originalSelector: RetryFallbackSelector,
+		currentModel: Model | undefined,
+	): void {
+		const registry = this.#host.modelRegistry;
+		registry.clearSuppressedSelector(originalSelector.raw);
+		// Candidate lookup starts after an entry, so a hop's own cooldown is never
+		// among the candidates of its chain, and a hop reached through another
+		// chain key is absent from the cycle target's candidates. Clear it
+		// explicitly or the next pass skips the model that just failed.
+		registry.clearSuppressedSelector(currentSelector);
+		for (const from of [currentSelector, originalSelector.raw]) {
+			for (const role of this.retryFallbackChainKeys(from)) {
+				for (const selector of this.findRetryFallbackCandidates(role, from, currentModel)) {
+					registry.clearSuppressedSelector(selector.raw);
+				}
+			}
+		}
+	}
+
 	/** The active model when it is a Fireworks Fast (`-fast`) variant, else undefined. */
 	#activeFireworksFastModel(): Model | undefined {
 		const model = this.#host.model();
@@ -3160,6 +3276,7 @@ export class TurnRecovery {
 			});
 		}
 
+		let cycledToPrimary = false;
 		if (
 			!staleOpenAIResponsesReplayError &&
 			!switchedCredential &&
@@ -3226,12 +3343,34 @@ export class TurnRecovery {
 							!this.isRetryableError(message)
 						) &&
 						!billingCap &&
-						!exceedsDelayCap(
-							usageLimitWaitMs === undefined && parsedRetryAfterMs && parsedRetryAfterMs > delayMs
-								? parsedRetryAfterMs
-								: delayMs,
-						),
+						(unlimitedRetries ||
+							!exceedsDelayCap(
+								usageLimitWaitMs === undefined && parsedRetryAfterMs && parsedRetryAfterMs > delayMs
+									? parsedRetryAfterMs
+									: delayMs,
+							)),
 				});
+				if (
+					!switchedModel &&
+					unlimitedRetries &&
+					!classifierRefusal &&
+					!accountPolicyDenial &&
+					!billingCap &&
+					this.#activeRetryFallback &&
+					!this.#activeRetryFallback.pinned
+				) {
+					const retrySignal =
+						this.#retryAbortController !== undefined && !this.#retryAbortController.signal.aborted
+							? this.#retryAbortController.signal
+							: undefined;
+					cycledToPrimary = await this.#tryCycleBackToPrimaryModel(currentSelector, message, {
+						preserveFailedTurn,
+						signal: retrySignal,
+					});
+					if (cycledToPrimary) {
+						switchedModel = true;
+					}
+				}
 			}
 			// Auto fallback from a Fireworks Fast variant to its base model. Independent
 			// of the role-fallback setting: it's intrinsic to the Fast contract (speed
@@ -3240,7 +3379,7 @@ export class TurnRecovery {
 			if (!switchedModel && allowModelFallback && options?.fireworksFastFallback) {
 				switchedModel = await this.#tryFireworksFastFallback(currentSelector);
 			}
-			if (switchedModel) {
+			if (switchedModel && !cycledToPrimary) {
 				delayMs = 0;
 			} else if (usageLimitWaitMs === undefined && parsedRetryAfterMs && parsedRetryAfterMs > delayMs) {
 				delayMs = parsedRetryAfterMs;
@@ -3317,8 +3456,22 @@ export class TurnRecovery {
 			return false;
 		}
 
+		// An unlimited budget may not fragment a provider-stated wait that exceeds
+		// the cap: clamping it to `maxDelayMs` would probe the exhausted account
+		// every few minutes instead of sleeping the wait once (when
+		// `retry.waitForUsageReset` opts in) or surfacing the reset it named.
+		const providerWaitBeyondCap =
+			effectiveUsageLimitWaitMs !== undefined && maxDelayMs > 0 && effectiveUsageLimitWaitMs > maxDelayMs;
+		if (!providerWaitBeyondCap && unlimitedRetries && !billingCap && maxDelayMs > 0 && delayMs > maxDelayMs) {
+			delayMs = maxDelayMs;
+		}
+
 		// The fail-fast cap (`exceedsDelayCap`, defined above the chain consult).
-		if (!switchedCredential && !switchedModel && (billingCap || exceedsDelayCap(delayMs))) {
+		if (
+			!switchedCredential &&
+			!switchedModel &&
+			(billingCap || ((!unlimitedRetries || providerWaitBeyondCap) && exceedsDelayCap(delayMs)))
+		) {
 			const attempt = this.#retryAttempt;
 			this.#retryAttempt = 0;
 			await this.#closeRetrySaga(

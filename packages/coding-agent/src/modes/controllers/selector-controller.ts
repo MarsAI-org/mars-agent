@@ -43,6 +43,7 @@ import {
 } from "../../extensibility/plugins/marketplace";
 import { getAvailableThemes, getSymbolTheme, previewTheme, theme } from "@marsai-org/tui/theme";
 import type { AgentHubOpenOptions, InteractiveModeContext, ResumeSessionOptions } from "../../modes/types";
+import { applyCustomEndpointResult, detectContextWindowsForWizard } from "../../modes/custom-endpoint-apply";
 import type { SessionOAuthAccountList } from "../../session/agent-session-types";
 import type { ResetCreditAccountStatus, ResetCreditRedeemOutcome } from "../../session/auth-storage";
 import { credentialStoreLabel } from "../../session/auth-broker-config";
@@ -104,7 +105,7 @@ import {
 	type ComboModelChoice,
 } from "@marsai-org/tui/apps/combo-launcher";
 import {
-	applyModelCombo,
+	applyModelComboToSession,
 	buildModelComboFromSelectors,
 	deleteCombo,
 	formatComboPreviewLines,
@@ -113,8 +114,10 @@ import {
 	listCombos,
 	listCombosSync,
 	type ModelCombo,
+	type ModelComboSessionSnapshot,
 	renameCombo,
 	type ResolvedCombo,
+	restoreModelComboSession,
 	saveCombo,
 	testModelCombo,
 } from "../../combos";
@@ -166,13 +169,15 @@ import { cfgTaskAgentModelOverrides } from "../../task/settings";
 
 /** First-use boundary for provider auth catalog and dialog components. */
 async function loadProviderAuthUi() {
-	const [{ PASTE_CODE_LOGIN_PROVIDERS }, oauth, loginDialog, logoutSelector, oauthSelector] = await Promise.all([
-		import("@marsai-org/ai"),
-		import("@marsai-org/ai/oauth"),
-		import("@marsai-org/tui/overlays/login-dialog"),
-		import("@marsai-org/tui/overlays/logout-account-selector"),
-		import("@marsai-org/tui/overlays/oauth-selector"),
-	]);
+	const [{ PASTE_CODE_LOGIN_PROVIDERS }, oauth, loginDialog, logoutSelector, oauthSelector, customEndpointWizard] =
+		await Promise.all([
+			import("@marsai-org/ai"),
+			import("@marsai-org/ai/oauth"),
+			import("@marsai-org/tui/overlays/login-dialog"),
+			import("@marsai-org/tui/overlays/logout-account-selector"),
+			import("@marsai-org/tui/overlays/oauth-selector"),
+			import("@marsai-org/tui/overlays/custom-endpoint-wizard"),
+		]);
 	return {
 		PASTE_CODE_LOGIN_PROVIDERS,
 		getOAuthProviders: oauth.getOAuthProviders,
@@ -180,6 +185,8 @@ async function loadProviderAuthUi() {
 		LoginDialogComponent: loginDialog.LoginDialogComponent,
 		LogoutAccountSelectorComponent: logoutSelector.LogoutAccountSelectorComponent,
 		OAuthSelectorComponent: oauthSelector.OAuthSelectorComponent,
+		CUSTOM_ENDPOINT_PROVIDER_ID: oauthSelector.CUSTOM_ENDPOINT_PROVIDER_ID,
+		CustomEndpointWizardComponent: customEndpointWizard.CustomEndpointWizardComponent,
 	};
 }
 
@@ -208,6 +215,8 @@ export class SelectorController {
 	 */
 	#openMenus = new Map<MenuKind, OpenMenu>();
 	#activatingCombo = false;
+	/** Settings a session-scoped combo replaced, so leaving it restores the user's config view. */
+	#comboSession: { name: string; snapshot: ModelComboSessionSnapshot } | undefined;
 
 	constructor(private ctx: InteractiveModeContext) {}
 	/**
@@ -1000,17 +1009,16 @@ export class SelectorController {
 	 * transcript exceeds the target's context window, mirroring an over-context
 	 * pick in the alt+p picker. Failures surface as status errors.
 	 */
-	async switchSessionModel(model: Model, thinkingLevel?: ConfiguredThinkingLevel): Promise<void> {
+	async switchSessionModel(model: Model, thinkingLevel?: ConfiguredThinkingLevel): Promise<boolean> {
 		const contextTokens = this.ctx.viewSession.getContextUsage()?.tokens ?? 0;
 		const contextWindow = model.contextWindow ?? 0;
 		const overContext = contextWindow > 0 && contextTokens > contextWindow;
 		try {
 			await this.#applySessionModel(model, `${model.provider}/${model.id}`, thinkingLevel, overContext);
-			if (!this.#activatingCombo && !this.ctx.focusedAgentId) {
-				this.ctx.statusLine.setActiveCombo?.(null);
-			}
+			return true;
 		} catch (error) {
 			this.ctx.showError(error instanceof Error ? error.message : String(error));
+			return false;
 		}
 	}
 
@@ -1031,6 +1039,9 @@ export class SelectorController {
 		thinkingLevel: ConfiguredThinkingLevel | undefined,
 		compactFirst: boolean,
 	): Promise<void> {
+		// A manual model switch leaves the combo: restore what it overrode so the
+		// session does not keep its fallback chain or retry ceiling by accident.
+		if (!this.#activatingCombo && !this.ctx.focusedAgentId) this.#deactivateComboSession();
 		const target = this.ctx.viewSession;
 		const focusedAgentId = this.ctx.focusedAgentId;
 		const apply = async () => {
@@ -1075,15 +1086,18 @@ export class SelectorController {
 	/**
 	 * Shared Model Combo activation path used by `/combo use`, Combo Launcher
 	 * `Enter`/`Activate`, `Alt+K` Command Palette, `/model`, and `Alt+P`.
-	 * Applies role/thinking/fallback settings, switches the live session model
-	 * to `modelRoles.default`, invalidates the status line, and surfaces an
+	 * Applies the combo to the live session only — roles, thinking, fallback
+	 * chains and retry ceiling become runtime overrides, never config writes —
+	 * switches the session model to `modelRoles.default`, and surfaces an
 	 * actionable error if the target model is not available.
 	 */
 	async activateCombo(resolved: ResolvedCombo): Promise<void> {
-		const result = applyModelCombo(resolved.combo, this.ctx.settings);
 		const defaultRole = resolved.combo.modelRoles.default;
-		let switchedSelector: string | undefined;
+		let targetModel: Model | undefined;
+		let targetThinkingLevel: ConfiguredThinkingLevel | undefined;
 
+		// Validate the target before touching anything, so a bad combo cannot
+		// replace the profile the session is already using.
 		if (defaultRole) {
 			const available = this.ctx.session.modelRegistry.getAvailable();
 			const match = resolveModelRoleValue(defaultRole, available, { settings: this.ctx.settings });
@@ -1095,16 +1109,33 @@ export class SelectorController {
 				this.ctx.ui.requestRender();
 				return;
 			}
+			targetModel = match.model;
+			targetThinkingLevel = match.thinkingLevel;
+		}
+
+		// Leaving the previous combo restores the user's effective settings
+		// before this one layers on top.
+		this.#deactivateComboSession();
+		const { result, snapshot } = applyModelComboToSession(resolved.combo, this.ctx.settings);
+		this.#comboSession = { name: resolved.combo.name, snapshot };
+
+		let switchedSelector: string | undefined;
+		if (targetModel) {
 			const configuredThinking =
-				match.thinkingLevel ??
+				targetThinkingLevel ??
 				(result.appliedThinkingLevel ? parseConfiguredThinkingLevel(result.appliedThinkingLevel) : undefined);
 			this.#activatingCombo = true;
 			try {
-				await this.switchSessionModel(match.model, configuredThinking);
+				if (!(await this.switchSessionModel(targetModel, configuredThinking))) {
+					this.#comboSession = undefined;
+					restoreModelComboSession(snapshot, this.ctx.settings);
+					this.ctx.ui.requestRender();
+					return;
+				}
 			} finally {
 				this.#activatingCombo = false;
 			}
-			switchedSelector = `${match.model.provider}/${match.model.id}`;
+			switchedSelector = `${targetModel.provider}/${targetModel.id}`;
 		}
 
 		const fallbackCount = resolved.combo.fallbackChains?.default?.length ?? 0;
@@ -1126,6 +1157,16 @@ export class SelectorController {
 		const targetLabel = switchedSelector ? ` -> ${switchedSelector}` : "";
 		this.ctx.showStatus(`Activated model combo "${resolved.combo.name}"${targetLabel}${extra}`);
 		this.ctx.ui.requestRender();
+	}
+
+	/** Restore the settings a session-scoped combo replaced and drop its statusline tag. */
+	#deactivateComboSession(): void {
+		const active = this.#comboSession;
+		if (!active) return;
+		this.#comboSession = undefined;
+		restoreModelComboSession(active.snapshot, this.ctx.settings);
+		if (!this.ctx.focusedAgentId) this.ctx.statusLine.setActiveCombo?.(null);
+		this.ctx.statusLine.invalidate();
 	}
 
 	async #activateComboByName(name: string): Promise<void> {
@@ -1276,6 +1317,9 @@ export class SelectorController {
 			this.ctx.session.scopedModels,
 			{
 				onAssign: async (model, role, thinkingLevel, selector, scope?: ModelRoleSelectionScope) => {
+					// Editing roles by hand leaves the session combo, so the user's
+					// explicit assignment is not masked by a runtime override.
+					this.#deactivateComboSession();
 					const releaseDefaultMutation = role === "default" ? await this.#acquireDefaultRoleMutation() : undefined;
 					const configuredStorage = cfgModelRoleStorage.get(this.ctx.settings);
 					const targetScope = configuredStorage === "project" ? (scope ?? "project") : "global";
@@ -2729,7 +2773,7 @@ export class SelectorController {
 			return;
 		}
 
-		const { getOAuthProviders, OAuthSelectorComponent } = await loadProviderAuthUi();
+		const { getOAuthProviders, OAuthSelectorComponent, CUSTOM_ENDPOINT_PROVIDER_ID } = await loadProviderAuthUi();
 		if (mode === "logout") {
 			await this.#refreshOAuthProviderAuthState();
 			const oauthProviders = getOAuthProviders();
@@ -2750,7 +2794,11 @@ export class SelectorController {
 					selector.stopValidation();
 					done();
 					if (mode === "login") {
-						await this.#handleOAuthLogin(selectedProviderId);
+						if (selectedProviderId === CUSTOM_ENDPOINT_PROVIDER_ID) {
+							await this.showCustomEndpointWizard();
+						} else {
+							await this.#handleOAuthLogin(selectedProviderId);
+						}
 					} else {
 						await this.#showOAuthLogoutAccountSelector(selectedProviderId);
 					}
@@ -2775,6 +2823,41 @@ export class SelectorController {
 				},
 			);
 			return { component: selector, focus: selector };
+		});
+	}
+
+	/** `/login custom` and `/endpoint`: base URL + key for a provider outside the catalogue. */
+	async showCustomEndpointWizard(): Promise<void> {
+		const { CustomEndpointWizardComponent } = await loadProviderAuthUi();
+		this.showSelector(done => {
+			const wizard = new CustomEndpointWizardComponent(
+				async result => {
+					done();
+					try {
+						const message = await applyCustomEndpointResult(result, {
+							settings: this.ctx.session.settings,
+							authStorage: this.ctx.session.modelRegistry.authStorage,
+							modelRegistry: this.ctx.session.modelRegistry,
+						});
+						this.ctx.showStatus(`✓ ${message}`);
+					} catch (error) {
+						this.ctx.showError(
+							`Failed to configure custom endpoint: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+					this.ctx.ui.requestRender();
+				},
+				() => {
+					done();
+					this.ctx.ui.requestRender();
+				},
+				() => {
+					this.ctx.ui.requestRender();
+				},
+				undefined,
+				{ detectContextWindows: detectContextWindowsForWizard },
+			);
+			return { component: wizard, focus: wizard };
 		});
 	}
 

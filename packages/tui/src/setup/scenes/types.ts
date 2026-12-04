@@ -41,6 +41,12 @@ export interface SetupHost extends SetupUiHost {
 	saveColorBlindMode(enabled: boolean): void;
 	saveTheme(mode: "dark" | "light", name: string): void;
 	/**
+	 * Open the custom-endpoint flow from the sign-in scene. The host owns the
+	 * overlay because the setup wizard already occupies the screen, so the
+	 * scene cannot reuse the in-session editor slot.
+	 */
+	openCustomEndpoint(): void;
+	/**
 	 * Whether this omp can install its own updates; false where something else
 	 * owns them: Tern (which updates its omp itself), Nix, a source checkout.
 	 */
