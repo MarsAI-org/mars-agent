@@ -178,8 +178,14 @@ describe("windows native addon staging", () => {
 		const futureVersion = `${currentMajor + 1}.0.0`;
 		// Two release versions strictly older than the current one; the newer of
 		// the two is touched after staging so the cleanup grace window keeps it.
-		const freshVersion = currentPatch > 0 ? `${currentMajor}.${currentMinor}.${currentPatch - 1}` : `${currentMajor}.${Math.max(0, currentMinor - 1)}.9`;
-		const staleVersion = currentPatch > 1 ? `${currentMajor}.${currentMinor}.${currentPatch - 2}` : `${currentMajor}.${Math.max(0, currentMinor - 1)}.8`;
+		const freshVersion =
+			currentPatch > 0
+				? `${currentMajor}.${currentMinor}.${currentPatch - 1}`
+				: `${currentMajor}.${Math.max(0, currentMinor - 1)}.9`;
+		const staleVersion =
+			currentPatch > 1
+				? `${currentMajor}.${currentMinor}.${currentPatch - 2}`
+				: `${currentMajor}.${Math.max(0, currentMinor - 1)}.8`;
 		try {
 			await fs.mkdir(path.join(nativesDir, staleVersion));
 			await fs.mkdir(path.join(nativesDir, freshVersion));
