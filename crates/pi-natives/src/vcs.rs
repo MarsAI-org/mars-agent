@@ -476,7 +476,12 @@ impl TryFrom<VcsHunkSelection> for core::HunkSelection {
 fn catch_panic<T>(tag: &'static str, f: impl FnOnce() -> pi_vcs::Result<T>) -> pi_vcs::Result<T> {
 	// AssertUnwindSafe: the captured repo handles are read-mostly caches; an
 	// abandoned operation cannot leave them logically corrupt.
-	match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+	// Declare the recovery boundary to the crash handler: this panic is mapped
+	// to a structured error below, so the hook must log it instead of chaining
+	// to the process-wide hook (which would fail a test or end the process).
+	match crate::crash_handler::blocking_task_panic_scope(|| {
+		std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+	}) {
 		Ok(result) => result,
 		Err(payload) => {
 			// Extract the message BEFORE disposal: disposal is the one

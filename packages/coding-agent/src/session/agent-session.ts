@@ -593,6 +593,7 @@ import { cfgInterruptMode } from "../modes/settings";
 import { cfgFollowUpMode } from "../modes/settings";
 import { cfgSteeringMode } from "../modes/settings";
 import { cfgDisabledProviders, cfgModelRoles } from "../config/model-settings";
+import { cfgProvidersContextWindows } from "../config/provider-context-window-settings";
 import { cfgEvalJs, cfgEvalPy, cfgEvalToolsEnabled, cfgEvalWorkpoolFreshAgents } from "../eval/settings";
 import { cfgExtensions, type SkillsSettings } from "../extensibility/settings";
 import {
@@ -3348,6 +3349,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#watchModelAvailabilitySettings(): void {
 		cfgDisabledProviders.listen(this, () => this.#modelRegistry.reapplyModelPolicies());
+		// A `providers.contextWindows` write must rebuild the live catalog: the
+		// registry is usually constructed before the session, so nothing else
+		// routes the new window to already-loaded models.
+		cfgProvidersContextWindows.listen(this, () => this.#modelRegistry.reapplyModelPolicies());
 		if (this.#agentKind !== "main") return;
 		cfgPrewalkEnabled.listen(this, enabled => {
 			if (!enabled) {

@@ -87,8 +87,8 @@ describe("windows native addon staging", () => {
 	});
 
 	it("prepends versionedDir candidates ahead of node_modules when staging on Windows", () => {
-		const versionedDir = "C:\\Users\\Admin\\.omp\\natives\\15.0.1";
-		const userDataDir = "C:\\Users\\Admin\\AppData\\Local\\omp";
+		const versionedDir = String.raw`C:\Users\Admin\.mars\natives\15.0.1`;
+		const userDataDir = "C:\\Users\\Admin\\AppData\\Local\\mars";
 		const candidates = resolveLoaderCandidates({
 			addonFilenames: getAddonFilenames({ tag: "win32-x64", arch: "x64", variant: "baseline" }),
 			isCompiledBinary: false,
@@ -174,10 +174,12 @@ describe("windows native addon staging", () => {
 
 	it("removes only older version directories after the current native version loads", async () => {
 		const nativesDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-natives-cache-"));
-		const currentMajor = Number.parseInt(packageJson.version, 10);
+		const [currentMajor, currentMinor, currentPatch] = packageJson.version.split(".").map(Number);
 		const futureVersion = `${currentMajor + 1}.0.0`;
-		const staleVersion = "15.10.11";
-		const freshVersion = "15.10.12";
+		// Two release versions strictly older than the current one; the newer of
+		// the two is touched after staging so the cleanup grace window keeps it.
+		const freshVersion = currentPatch > 0 ? `${currentMajor}.${currentMinor}.${currentPatch - 1}` : `${currentMajor}.${Math.max(0, currentMinor - 1)}.9`;
+		const staleVersion = currentPatch > 1 ? `${currentMajor}.${currentMinor}.${currentPatch - 2}` : `${currentMajor}.${Math.max(0, currentMinor - 1)}.8`;
 		try {
 			await fs.mkdir(path.join(nativesDir, staleVersion));
 			await fs.mkdir(path.join(nativesDir, freshVersion));

@@ -2254,7 +2254,7 @@ export class SessionManager {
 
 	/**
 	 * The spill manager: the adopted parent's, else one over this session's
-	 * `local://` root — `<session>/local`, or `$TMPDIR/omp-local/<sessionId>`
+	 * `local://` root — `<session>/local`, or `$TMPDIR/mars-local/<sessionId>`
 	 * without a session file. Rebuilt when that root moves.
 	 */
 	#artifactManagerForSession(): ArtifactManagerApi {
