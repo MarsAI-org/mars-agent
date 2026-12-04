@@ -1,10 +1,8 @@
 <p align="center">
-  <img src="assets/mars-logo.png" alt="Mars">
+  <img src="assets/mars-logo.svg" width="380" alt="Mars">
 </p>
 
-<p align="center">
-  <strong>A coding agent with the IDE wired in.</strong>
-</p>
+<p align="center"><strong>A coding agent with the IDE wired in.</strong></p>
 
 <p align="center">
   <a href="https://github.com/MarsAI-org/mars-agent/releases"><img src="https://img.shields.io/github/v/release/MarsAI-org/mars-agent?style=flat&colorA=222222&colorB=E05735" alt="GitHub release"></a>
@@ -17,444 +15,248 @@
 </p>
 
 <p align="center">
-  A coding agent with the IDE wired in — a fork of
-  <a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a> and
-  <a href="https://github.com/badlogic/pi-mono">Pi</a>.
+  <sub>Terminal-first · editor-drivable · native where it counts</sub>
 </p>
 
-Continuously tuned by real-world use — complete out of the box, open all the
-way down.
+<p align="center">
+  <strong>84</strong> providers &nbsp;·&nbsp; <strong>33</strong> built-in tools &nbsp;·&nbsp; <strong>9</strong> model roles &nbsp;·&nbsp; one native binary
+</p>
 
-**75** providers · **34** built-in tools · **~300k** lines of Rust core ·
-**~50k** more vendored in-process.
+<p align="center">
+  A fork of <a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a> by can1357,
+  itself a fork of <a href="https://github.com/badlogic/pi-mono">Pi</a> by Mario Zechner.
+</p>
 
-> [!NOTE]
-> Pull requests are **temporarily open to everyone** as a trial. We previously
-> required a vouch before accepting PRs; that requirement is lifted for now
-> while we evaluate how open contributions go. Depending on the results, the
-> vouch system may return.
+Mars is a coding agent for the terminal and the editor: a full TUI, a one-shot CLI, a
+JSON-RPC server, an ACP endpoint, and an embeddable TypeScript SDK — one session engine
+underneath, tuned for real repositories.
 
-## Install
+> Continuously tuned by real-world use — complete out of the box, open all the way down.
 
-**macOS & Linux**
+| Start | Deep dive | Reference |
+| --- | --- | --- |
+| [Quickstart](#quickstart) | [Model Combos](#model-combos) | [Models & providers](#models--providers) |
+| [Why Mars](#why-mars) | [Live Swarm](#live-swarm) | [Entry points](#entry-points) |
+| [Toolbelt](#the-toolbelt) | [Declarative Swarm](#declarative-swarm) | [Architecture](#architecture) |
+| [Development](#development) | [Trust](#trust--philosophy) | [License](#license) |
 
-```sh
-curl -fsSL https://getmars.eu.cc/install | sh
-```
+## Quickstart
 
-**Windows (PowerShell)**
-
-```powershell
-irm https://getmars.eu.cc/install.ps1 | iex
-```
-
-Raw GitHub mirror URLs for the same scripts:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/scripts/install.sh | sh
-```
-
-```powershell
-irm https://raw.githubusercontent.com/MarsAI-org/mars-agent/main/scripts/install.ps1 | iex
-```
-
-Both installers download the matching standalone binary from [GitHub Releases](https://github.com/MarsAI-org/mars-agent/releases), verify it fail-closed against `SHA256SUMS.txt`, run a `--version` smoke check, and install to `~/.local/bin` (POSIX) or `%LOCALAPPDATA%\mars` (Windows):
-
-- `MARS_INSTALL_DIR` — override the installation directory (`PI_INSTALL_DIR` is still honored as a legacy fallback).
-- `MARS_ALLOW_UNVERIFIED=1` — explicit opt-out when `SHA256SUMS.txt` cannot be fetched or no local SHA-256 tool (`sha256sum`/`shasum`) is available. Checksum mismatches always abort.
-
-**GitHub Releases (manual)**
-
-Standalone binaries and `SHA256SUMS.txt` are published directly to [GitHub Releases](https://github.com/MarsAI-org/mars-agent/releases) covering `mars-linux-x64`, `mars-linux-arm64`, `mars-linux-musl-x64`, `mars-linux-musl-arm64`, `mars-darwin-x64`, `mars-darwin-arm64`, `mars-windows-x64.exe`, and `mars-windows-arm64.exe`. Download the binary for your platform, verify its checksum against `SHA256SUMS.txt`, make it executable (on POSIX), and place it on your `PATH` as `mars` (or `mars.exe`).
-
-> **Alpine / musl:** the prebuilt musl binary links `libstdc++`/`libgcc`
-> dynamically, which stock Alpine does not ship. Install them first:
-> `apk add libstdc++ libgcc`.
-
-**Nix**
+| Platform | Install |
+| --- | --- |
+| macOS / Linux | `curl -fsSL https://getmars.eu.cc/install \| sh` |
+| Windows | `irm https://getmars.eu.cc/install.ps1 \| iex` |
+| Nix | `nix run github:MarsAI-org/mars-agent` |
+| mise | `mise use -g github:MarsAI-org/mars-agent` |
+| Source | `curl -fsSL https://getmars.eu.cc/install \| sh -s -- --source` |
 
 ```sh
-# Run without installing
-nix run github:MarsAI-org/mars-agent
-
-# Or install into the active profile
-nix profile install github:MarsAI-org/mars-agent
+cd your-repo
+mars                            # interactive TUI
+mars -p "map the request path"  # one-shot, then exit
 ```
 
-Flake consumers can use `packages.<system>.mars`, `overlays.default`,
-`nixosModules.default`, or `homeManagerModules.default`. A Home Manager
-configuration can install Mars and own its settings declaratively:
+First run picks a provider and model. `mars setup` reopens the picker, and `mars models`
+shows what is available.
 
-```nix
-{
-  inputs.mars.url = "github:MarsAI-org/mars-agent";
+Both installers download the matching standalone binary from
+[GitHub Releases](https://github.com/MarsAI-org/mars-agent/releases), verify it fail-closed
+against `SHA256SUMS.txt`, run a `--version` smoke check, and install to `~/.local/bin`
+(POSIX) or `%LOCALAPPDATA%\mars` (Windows).
 
-  # In your Home Manager module:
-  imports = [ inputs.mars.homeManagerModules.default ];
-  programs.mars = {
-    enable = true;
-    settings.startup.quiet = true;
-  };
-}
-```
+- `MARS_INSTALL_DIR` overrides the install directory (`PI_INSTALL_DIR` remains a legacy fallback).
+- `MARS_ALLOW_UNVERIFIED=1` is the explicit opt-out when checksums cannot be fetched. A checksum mismatch always aborts.
 
-**Pinned versions (mise)**
+Manual binaries cover Linux (x64/arm64, glibc/musl), macOS (x64/arm64), and Windows
+(x64/arm64). Mirror scripts: `scripts/install.sh` and `scripts/install.ps1`.
 
-```sh
-mise use -g github:MarsAI-org/mars-agent
-```
+> **Alpine / musl:** the musl binary links `libstdc++` and `libgcc` dynamically. Install
+> them first: `apk add libstdc++ libgcc`.
 
-**Build from source**
+For Nix, `nix profile install github:MarsAI-org/mars-agent` installs into the active profile.
+Flake outputs: `packages.<system>.mars`, `overlays.default`, `nixosModules.default`, and
+`homeManagerModules.default`; Home Manager can own `programs.mars.settings`.
 
-Requires `git`, Rust (`cargo`), and Bun ≥ 1.3.14. The installer clones to `~/.mars/src` (override with `MARS_SOURCE_DIR`) and runs `bun run setup`:
-
-```sh
-curl -fsSL https://getmars.eu.cc/install | sh -s -- --source
-```
-
-```powershell
-& ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Source
-```
-
-Pass `--ref <tag|branch|commit>` (POSIX) or `-Ref <ref>` (PowerShell) to build a specific ref, or clone the repository and run `bun run setup` locally.
-
-macOS · Linux · Windows — standalone binaries require no runtime; source builds require `git`, Rust, and Bun ≥ 1.3.14.
+Source builds need `git`, Rust, and Bun ≥ 1.3.14. The installer clones to `~/.mars/src`
+(override with `MARS_SOURCE_DIR`), runs `bun run setup`, and accepts `--ref <tag|branch|commit>`.
+PowerShell: `& ([scriptblock]::Create((irm https://getmars.eu.cc/install.ps1))) -Source`.
 
 ### Shell completions
 
-`mars` generates its own completion scripts for **bash**, **zsh**, and **fish**
-from the live command/flag metadata, so they never drift from the actual CLI.
-Subcommands, flags, and enum values complete statically; model names
-(`--model`, `--smol`, `--slow`, `--plan`) resolve against the bundled model
-catalog and `--resume` against your on-disk sessions.
+Generated from live command metadata, so flags, model names, and `--resume` sessions stay current.
 
 ```sh
-# zsh — add to ~/.zshrc (or write the output into a file on your $fpath)
-eval "$(mars completions zsh)"
-
-# bash — add to ~/.bashrc
-eval "$(mars completions bash)"
-
-# fish
+eval "$(mars completions zsh)"    # ~/.zshrc
+eval "$(mars completions bash)"   # ~/.bashrc
 mars completions fish > ~/.config/fish/completions/mars.fish
 ```
 
-## Every tool, tuned for real work.
-
-Reads that summarize files instead of dumping their content. Searches over
-files, globs, and internal URLs. Language intelligence wired into every write.
-Pick any model — Mars aims to get it right.
-
-- `read` : summarized snippets · ideal defaults · selector hit rate
-- `grep` : in-process regex search
-- `lsp` : everything your IDE knows, the agent knows
-- `prompts` : adjusted relentlessly for each model
-
-## The harness, with **batteries included**.
-
-Built on [Mario Zechner](https://github.com/mariozechner)'s
-[Pi](https://github.com/badlogic/pi-mono) and
-[can1357](https://github.com/can1357)'s
-[oh-my-pi](https://github.com/can1357/oh-my-pi), Mars adds the pieces a coding
-session needs day to day.
-
-### 01 · Code execution w/ tool-calling
-
-Most harnesses give the agent a Python sandbox and call it done. Ours runs
-persistent Python and a Bun worker, and either kernel can call back into the
-agent's own tools — read, search, task — over a loopback bridge. The agent loads
-a CSV with tool.read from inside Python, charts it from JavaScript, and never
-leaves the cell.
-
-![Mars TUI running Python code and rendering a chart.](assets/python.webp)
-
-### 02 · LSP wired into every write
-
-Ask for a rename and you get a rename. The call goes through
-workspace/willRenameFiles, so re-exports, barrel files, and aliased imports
-update before the file moves. Everything your IDE knows, the agent knows.
-
-![Mars TUI with TypeScript and Biome language servers active.](assets/lspv.webp)
-
-_[Read the LSP config docs](docs/lsp-config.md)_
-
-### 03 · Drives a real debugger
-
-A C binary segfaults: the agent attaches lldb, steps to the bad pointer, reads
-the frame. A Go service hangs: it attaches dlv and walks the goroutines. A
-Python process is wedged: debugpy, pause, inspect, evaluate. Most agents are
-still sprinkling print statements.
-
-### 04 · Time-traveling stream rules
-
-Your rules sit dormant until the model goes off-script. A regex match aborts the
-stream mid-token, injects the rule as a system reminder, and retries from the
-same point. You get course-correction without paying context tax on every turn.
-Injections survive compaction, so the fix sticks.
-
-![Mars TUI: agent reading src.rs and about to write Box::leak when the request aborts (red `Error: Request was aborted`), an amber `⚠ Injecting rule: box-leak` card injects the rule body `Don't reach for Box::leak in production code paths`, and the agent then course-corrects by proposing `Arc<str>` and asking the user to confirm.](assets/ttsr.webp)
-
-### 05 · First-class subagents
-
-Split a job across workers and get typed results back. `task` fans out into
-isolated worktrees, each worker runs its own tool surface, and the final yield
-is a schema-validated object the parent reads directly. No prose to parse, no
-merge conflicts between siblings, no orphaned edits.
-
-![Mars TUI showing `task` spawning two subagents with per-subagent status cards and a final findings section.](assets/task.webp)
-
-Watch the fan-out while it runs: `Alt+A` opens [Agent Hub](docs/agent-hub.md),
-where the roster shows current activity and usage for every subagent. Open one
-to read its live transcript, type a steering message, revive a parked worker,
-or kill a stuck one without aborting the parent session.
-
-### 06 · A second model, watching every turn.
-
-Pair a reviewer model to the 'advisor' role and it reads every turn the main
-agent takes, injecting notes inline — a quiet aside, a concern, or a hard
-blocker. It runs on its own context and its own model, so it catches what the
-doer rushed past. The main agent sees the note and course-corrects, or tells you
-why it won't.
-
-### 07 · Hand someone the link, they're in.
-
-`/collab` puts your live session on a relay and hands back a link — and a QR. A
-teammate joins from another terminal with `mars join`, or just opens it in a
-browser. Share read-write to pair on the same agent, or `/collab view` for a
-read-only link anyone can watch but no one can steer. Frames are sealed
-client-side; the relay never sees your keys.
-
-### 08 · Read a pdf on arxiv, why not?
-
-`web_search` chains twenty-three ranked providers and hands whatever URLs it
-finds straight to `read`. Arxiv PDFs, GitHub pages, Stack Overflow threads come
-back as structured markdown with anchors intact — the same tool surface you use
-on local files. Cite, follow, quote, never lose where you came from.
-
-![Mars TUI: web_search returns ranked sources, the agent picks an arxiv paper and calls read on it.](assets/arxiv.webp)
-
-### 09 · Unapologetically native. Even on Windows.
-
-Other agents shell out to rg, grep, find, and bash. On many machines those
-binaries don't exist, and on the ones where they do, every call costs a
-fork-exec round-trip. Mars links the real implementations into the process.
-ripgrep, glob, find: in-process. brush is the bash — with sessions that survive
-across calls, and the common command-line utilities (ls, sed, sort, xargs, jq)
-ported into the builtins crate and run in-process. The same `mars` binary runs
-on macOS, Linux, and Windows — no WSL bridge.
-
-### 10 · Code review with priorities and a verdict
-
-Get a clear verdict on whether the change ships, with every issue ranked P0
-through P3 and scored for confidence. `/review` spawns dedicated reviewer
-subagents that sweep branches, single commits, or uncommitted work in parallel.
-You tackle what blocks release first; nothing important hides in a wall of prose.
-
-![Mars TUI: a code review card with ranked issues and a verdict.](assets/review.webp)
-
-Want to steer the review yourself? `/annotate code-review` opens the diff so you
-can pin notes to lines before the reviewers run. `/annotate` also takes the
-latest reply, a session message, a file, or quoted text and pastes your notes
-into the prompt. See
-[`/annotate`](docs/slash-command-internals.md#12-bundled-command-note-annotate).
-
-### 11 · Hashline: edit by content hash
-
-The model points at anchors instead of retyping the lines it wants to change, so
-whitespace battles and string-not-found loops just stop happening. Edit a stale
-file and the anchors diverge — the patch is rejected before it corrupts
-anything.
-
-### 12 · GitHub is just another filesystem
-
-Other harnesses bolt on `gh_issue_view`, `gh_pr_view`, `gh_search` — each with
-its own parameters the agent has to learn and you have to debug. We skipped
-that. `read` already handles paths; PRs are paths. One interface to teach the
-model, one surface to keep correct.
-
-### 13 · Memory the agent curates
-
-The agent remembers your codebase between sessions. It writes facts mid-run with
-`retain`, captures reusable lessons with `learn`, pulls them back with `recall`,
-and compresses each session into a mental model that loads on the first turn of
-the next one. Pick the engine with `memory.backend` — local, Hindsight, or
-Mnemopi. Project-scoped by default, so what it learns about this repo stays with
-this repo.
-
-### 14 · ACP: editor-drivable agent
-
-Run Mars inside Zed and you get the same agent you drive from the terminal —
-reading the buffer you're actually looking at, writing through the editor's save
-path, spawning shells in the editor's terminal. Destructive tools pause for a
-permission prompt you can answer once and forget. No bridge, no plugin, no second
-brain to keep in sync.
-
-### 15 · Inherits what your other tools already wrote
-
-Every other agent ships an importer and expects you to convert. Mars reads the
-eight formats already on disk in their native shape — Cursor MDC, Cline
-`.clinerules`, Codex `AGENTS.md`, Copilot `applyTo`, and the rest. No migration
-script, no YAML-to-TOML port, no "supported subset" footnotes. The config your
-team wrote last quarter still works tonight.
-
-### 16 · `mars commit`: atomic splits, validated messages
-
-Mars reads the working tree through `git_overview`, `git_file_diff`, and
-`git_hunk`, then splits unrelated changes into atomic commits ordered by their
-dependencies. Cycles are rejected before anything is written. Source files score
-above tests, docs, and configs, so the headline commit is the one that matters.
-Lock files are excluded from analysis entirely.
-
-### 17 · Read PRs. _Walk skills._ Pull JSON out of subagents.
-
-Sixteen internal schemes — `pr://`, `issue://`, `agent://`, `skill://`,
-`ssh://`, and the rest — resolve transparently inside every FS-shaped tool the
-agent already calls. `read pr://1428` returns the same shape as
-`read src/foo.ts`. `grep` walks a diff like a directory.
-`agent://<id>/findings.0.path` pulls a field out of a subagent's output by path.
-
-### 18 · Conflict resolution, made easy.
-
-Each merge conflict becomes one URL. The agent writes `@theirs`, `@ours`, or
-`@base` to `conflict://N` and the file resolves cleanly. Bulk form:
-`conflict://*`.
-
-### 19 · Preview, then accept.
-
-`ast_edit` returns a _(proposed)_ card with the replacement count. The change is
-staged. The agent writes a one-line reason to `xd://resolve`; the TUI turns it
-into an **Accept** card and the disk move happens — atomic, all or nothing.
-
-### 20 · Drives a _real browser_. _Or your Slack?_
-
-Eval's `browser.open(...)` returns a tab handle with direct navigation,
-inspection, interaction, and element helpers; `tab.run(...)` handles custom
-JavaScript. It drives Chromium or Electron in an isolated tab runtime. Stealth
-is on by default, while the browser relay can adopt Chrome tabs you already have
-open without stealing focus.
-
-### 21 · Hands on the desktop itself
-
-Eval's `computer` helpers — `computer.window(...)`, `win.screenshot()`,
-`win.ax()`, `el.press()`, plus `computer.run(fnOrCode, options)` for multi-step
-scripts — control the real host: enumerate windows and displays, capture
-screenshots, send native input, walk the OS accessibility tree, and use the
-clipboard. It exposes no browser DOM.
-
-## Whatever the task needs, _it's already in the box_.
-
-Core tools live in the same namespace as `read` and `bash`. Pin the active set
-with `--tools read,edit,bash,…`; rarely used discoverable tools stay behind
-`xd://` devices. `read xd://` lists them, and `write xd://<tool>` runs one when
-`tools.xdev` is enabled.
-
-**Files & search**
-
-- `read` — files, dirs, archives, SQLite, PDFs, notebooks, URLs, remote `ssh://` paths, and internal `://` schemes through one path.
-- `write` — create or overwrite a file, archive entry, or SQLite row.
-- `edit` — hashline patches with content-hash anchors and stale-anchor recovery.
-- `ast_edit` — structural rewrites previewed before apply, via ast-grep.
-- `ast_grep` — structural code queries over 50+ tree-sitter grammars.
-- `grep` — regex over files, globs, and internal URLs.
-- `glob` — glob-based path lookup; reach for `grep` when you need content matches.
-
-**Runtime**
-
-- `bash` — workspace shell with 46 in-process coreutils, optional PTY, and background-job dispatch.
-- `eval` — persistent Python and JavaScript cells with shared prelude and tool re-entry.
-
-**Code intelligence**
-
-- `lsp` — diagnostics, navigation, symbols, renames, code actions, raw requests.
-- `debug` — drive a DAP session — breakpoints, stepping, threads, stack, variables.
-- `security_scan` — plan and run native security reviews; drives Codex Security cloud scans.
-
-**Coordination**
-
-- `task` — fan out subagents in parallel, optionally workspace-isolated.
-- `wait` — block until the next background result, peer message, or steering interrupt; message peers and control jobs via `agent://` and `proc://`.
-- `todo` — ordered mutations over the session todo list with phase tracking.
-- `ask` — structured follow-up questions for interactive runs.
-
-**Desktop & web**
-
-- `browser` — Puppeteer tabs over headless Chromium, CDP-attached apps, or your own Chrome via the relay.
-- `computer` — persistent JS against the host desktop: windows, screenshots, native input, AX tree, clipboard.
-- `web_search` — one query across configured providers, returning answer plus citations.
-- `github` — GitHub CLI ops — repo, PR, issues, code search, Actions run-watch.
-- `generate_image` — generate or edit raster images via Gemini, GPT, or xAI Grok image models.
-- `tts` — text-to-speech via xAI Grok Voice — five built-in voices, WAV or MP3.
-
-**Memory & skills**
-
-- `checkpoint` — mark conversation state for a later collapse-and-report.
-- `rewind` — prune exploratory context, keep a concise report.
-- `retain` — queue durable facts into the active memory bank.
-- `recall` — search the memory bank for raw memories.
-- `reflect` — synthesize an answer over the bank.
-- `memory_edit` — update, forget, or invalidate stored memories by id.
-- `learn` — capture a reusable lesson; optionally promote it into a managed skill.
-- `manage_skill` — create, update, or delete an isolated managed skill.
-
-Setting-gated, off by default: `github`, `security_scan`, `generate_image`,
-`tts`, `checkpoint`, `rewind`, and the memory tools (`retain`/`recall`/
-`reflect`/`memory_edit`, per `memory.backend`).
-
-[Full reference →](docs/tools)
-
-### Prompt controls
-
-Three standalone, lowercase words opt a turn into specialized agent behavior:
-
-- `ultrathink` — request careful multi-step reasoning and the highest supported automatic thinking effort.
-- `orchestrate` — run substantial independent work through parallel subagents and verify each phase.
-- `workflowz` — build a deterministic multi-subagent workflow with the active `task` tool.
-
-They trigger only in prose, not inside code spans, fenced code blocks, XML/HTML
-sections, identifiers, or paths. See [Magic keywords](docs/magic-keywords.md)
-for exact matching rules and configuration.
+## Why Mars
+
+| Lever | What it changes |
+| --- | --- |
+| **Model Combos** | One named profile for model roles, thinking level, fallback chains, and retry ceiling. [Details](#model-combos) |
+| **Live Swarm** | A read-only coordinator spawns persistent workers on a shared board. [Details](#live-swarm) |
+| **Declarative Swarm** | YAML or JSON specs become a DAG with leases, verification, and resume. [Details](#declarative-swarm) |
+| **IDE wired in** | LSP runs through every write; DAP drives lldb, dlv, and debugpy. [LSP](docs/lsp-config.md) · [Debug](docs/tools/debug.md) |
+| **Resilient routing** | Fallback chains, path-scoped model sets, and round-robin credentials. [Providers](docs/providers.md) |
+| **Real browser, real desktop** | Chromium or Electron tabs via `eval`, plus native windows, input, and the AX tree. [Computer use](docs/computer-use.md) · [Browser](docs/tools/browser.md) |
+| **Subagents and Agent Hub** | `task` fans out into optionally isolated worktrees and returns typed results; Alt+A steers, revives, or kills. [Agent Hub](docs/agent-hub.md) |
+| **Memory and skills** | Retains facts, recalls them, and promotes lessons into managed skills. Backends: local, Hindsight, Mnemopi, or Sharpshooter. [Memory](docs/memory.md) · [Skills](docs/skills.md) |
+
+### In the terminal
+
+|  |  |
+| --- | --- |
+| <img src="assets/lspv.webp" width="430" alt="Mars TUI with TypeScript and Biome language servers active"> | <img src="assets/task.webp" width="430" alt="Mars task tool spawning two subagents with status cards"> |
+| LSP wired into every write | Parallel subagents, typed results |
+| <img src="assets/review.webp" width="430" alt="Mars code review card with ranked issues and a verdict"> | <img src="assets/ask.webp" width="430" alt="Mars structured multi-select question in the TUI"> |
+| Ranked review, clear verdict | The agent asks when it should |
+
+## Model Combos
+
+A combo is a named profile: role-to-model assignments, an optional thinking level,
+fallback chains, and a retry ceiling. Activate one and the whole session changes shape.
+
+```sh
+/combo                                      # launcher
+/combo create daily anthropic/claude-sonnet-4-5 openai/gpt-5.1
+/combo use daily                            # session-scoped
+/combo retries daily 2
+```
+
+- `default`, `smol`, `slow`, `plan`, `commit`, `vision`, `task`, `advisor`, `tiny` — set once, reused everywhere.
+- Activation is session-scoped: `use` applies the profile in memory, and leaving it restores your configured defaults.
+- Manage profiles with `/combo create|edit|save|delete|rename|retries|test`; saved combos also appear in `/model` and Alt+P.
+- Outside the TUI, `mars combo list|show|validate|use` inspects profiles. CLI `use` is a preview only; activate live with `/combo use <name>`.
+
+## Live Swarm
+
+`/swarm <prompt>` turns the session into a live coordinator. It reads the repository and
+delegates; workers are persistent sessions with their own tool surface and, optionally,
+their own worktree.
+
+```sh
+/swarm add rate limiting to the HTTP layer, then tests for it
+/swarm board        # or Alt+S
+```
+
+- The coordinator runs read-only with four swarm tools; `swarm` adds workers, shows worktree diffs, lands branches, revives stalled workers, and manages tasks.
+- The shared board carries tasks, `@name` and `@all` mentions, usage rollup, and `revive` for stalled workers.
+- Board keys: `Ctrl+X` stops everything (land pending work first), `k`/`K` kills a worker, `l` lands a worktree branch, `m` posts.
+- Manage the session with `/swarm on|off|status|mode|workers|board|runs|run|resume`.
+
+## Declarative Swarm
+
+For work worth repeating, write the graph down. `mars swarm` runs the same engine without
+an interactive session.
+
+```yaml
+name: auth-refactor
+goal: Extract token verification and add tests
+mode: dag
+maxConcurrency: 4
+verificationChecks:
+  - bun run check
+workers:
+  - id: backend
+    agent: task
+    model: "@default"
+    tools: [read, edit, write, grep, glob]
+    isolated: true
+tasks:
+  - id: extract
+    title: Extract token verification
+    description: Move verification into src/auth/verify.ts
+    targetFiles: [src/auth/middleware.ts, src/auth/verify.ts]
+    worker: backend
+```
+
+```sh
+mars swarm validate ./swarm.yaml
+mars swarm run ./swarm.yaml --dry-run
+mars swarm run ./swarm.yaml --workers 4 --mode parallel
+mars swarm list
+mars swarm status <planId>
+mars swarm resume <planId>
+```
+
+- DAG or pipeline mode. Tasks start when dependencies finish and their file leases are free.
+- Verification checks run against each isolated branch before integration; failures retry with the check output attached.
+- Completed branches merge in topological order. With `orchestrator.conflictResolution: "integrator-agent"`, a bundled subagent resolves conflicts.
+- Token, request, and wall-clock budgets are enforced. Every run persists under `~/.mars/agent/swarms/<planId>/` with per-task logs.
+
+## The toolbelt
+
+Thirty-three built-ins — thirty addressable names plus three internal tools — live in one
+namespace. Pin the active set with `--tools read,edit,bash`; the rest stay reachable through
+`xd://` (`read xd://` lists, `write xd://<tool>` runs one when `tools.xdev` is enabled).
+
+| Group | Tools |
+| --- | --- |
+| Files & search | `read` · `write` · `edit` · `ast_edit` · `ast_grep` · `grep` · `glob` · `find` |
+| Runtime | `bash` · `eval` |
+| Code intelligence | `lsp` · `debug` · `security_scan` |
+| Coordination | `task` · `orchestrate` · `wait` · `todo` · `ask` |
+| Desktop & web | `web_search` · `github` |
+| Context & memory | `retain` · `recall` · `reflect` · `memory_edit` · `learn` · `manage_skill` · `checkpoint` · `rewind` · `context_notes` · `new_context` |
+
+`browser` and `computer` are surfaces of `eval`, and `generate_image` / `tts` mount as
+tool commands when enabled. Off by default: `github`, `security_scan`, `checkpoint`,
+`rewind`, `ast_grep`, `context_notes`, `new_context`, `learn`, `manage_skill`, and the
+memory tools. `find` appears when a judge model is available; `orchestrate` appears when
+orchestrator mode is on.
+
+The same path parser resolves internal schemes — `pr://`, `issue://`, `agent://`, `skill://`,
+`ssh://`, `conflict://` — so `read pr://1428` looks like `read src/foo.ts`, and
+`agent://<id>/findings.0.path` pulls a field out of a subagent's result.
+
+`mars commit` reads the working tree and splits unrelated changes into atomic commits,
+ordered by dependency; cycles are rejected before anything is written.
+
+[Full tool reference →](docs/tools)
 
 ### Session controls
 
-Slash commands shift how a whole session runs:
+| Command | What it does |
+| --- | --- |
+| `/review` | Dedicated reviewer subagents rank findings P0–P3 with confidence, then give a verdict. |
+| `/annotate code-review` | Pin notes to diff lines before reviewers run. [Rules](docs/slash-command-internals.md#12-bundled-command-note-annotate) |
+| `/collab` | Put the live session on a relay and hand back a link and QR. [Collab](docs/collab.md) |
+| `/vibe` | Direct persistent `fast`/`good` workers from a minimal director toolset. [Vibe mode](docs/vibe-mode.md) |
+| `/fresh` | Reset provider stream state without changing the transcript. [Session operations](docs/session-operations-export-share-fork-resume.md#fresh) |
 
-- `/vibe` — enter [Vibe mode](docs/vibe-mode.md): act as a director driving persistent `fast`/`good` worker sessions with a `read`-only toolset.
-- `/fresh` — reset the provider stream state (stale prompt cache, wedged stream) without changing the local transcript. See [Session operations](docs/session-operations-export-share-fork-resume.md#fresh).
+Six prose words retune a turn: `ultrathink`, `chillax`, `orchestrate`, `swarm`,
+`workflowz`, and `jevify`. [Exact matching rules](docs/magic-keywords.md).
 
-## Sixty-plus providers, a thousand models, _one /model away_.
+### Web search
 
-Nine roles route work by intent. `default` for normal turns. `smol` for cheap
-subagent fan-out. `slow` for deep reasoning. `plan` for plan mode. `commit` for
-changelogs. Plus `vision`, `task`, `advisor`, and `tiny` for their namesakes.
-Override at launch with `--smol`, `--slow`, or `--plan`; cycle through the
-configured models for the active role with `Ctrl+P`. Swap the active model
-mid-session with the `/model` slash command.
+`web_search` walks a long backend chain or pins one by name (`perplexity`, `exa`, `tavily`,
+`brave`, `kagi`, `firecrawl`, `searxng`, and more). Site-aware extraction returns structured
+markdown for GitHub, package registries, arXiv, Stack Overflow, docs pages, and CVE data
+instead of stripped HTML. [Reference](docs/tools/web_search.md)
 
-Auth tags below: `oauth` signs in with your provider account, `plan` routes
-through a coding-plan subscription, `local` runs against a local server with the
-key optional.
+## Models & providers
 
-### Frontier APIs
+**84 bundled providers. 6,000+ model entries. One `/model` away.** Direct APIs and
+gateways, coding plans, and local engines: Anthropic, OpenAI, Gemini, xAI, DeepSeek,
+Mistral, Groq, OpenRouter, Bedrock, Vertex, Azure, Cursor, Copilot, Kimi Code, Z.AI,
+Qwen, Ollama, LM Studio, llama.cpp, vLLM, and dozens more. [Full list](docs/providers.md).
 
-Direct APIs and gateways. Mix providers per role.
+Nine primary roles route work by intent:
 
-Anthropic `oauth` · OpenAI · OpenAI Codex `oauth` · Google Gemini · Google Vertex · Google Antigravity `oauth` · xAI · SuperGrok `oauth` · DeepSeek · Mistral · Groq · Cerebras · Fireworks · Together · Baseten · DeepInfra · Hugging Face · NVIDIA · Meta · Amazon Bedrock · Azure OpenAI · SiliconFlow · GMI Cloud · CoreWeave · Sakana AI · Command Code · Charm Hyper · StepFun · Helmcode · OpenRouter · Synthetic · Vercel AI Gateway · Cloudflare AI Gateway · Wafer Serverless
+| Role | Use | Role | Use | Role | Use |
+| --- | --- | --- | --- | --- | --- |
+| `default` | normal turns | `smol` | cheap fan-out | `slow` | deep reasoning |
+| `plan` | plan mode | `commit` | changelogs | `vision` | images |
+| `task` | subagents | `advisor` | second model | `tiny` | tiny inference |
 
-### Coding plans
-
-Subscription-routed. `/login` attaches the session.
-
-Cursor `oauth` · GitHub Copilot `oauth` · GitLab Duo · Devin `oauth` · Kimi Code `plan` · Moonshot · MiniMax Coding Plan `plan` · MiniMax Coding Plan CN `plan` · Alibaba Coding Plan `plan` · Qwen Portal `oauth` · Z.AI / GLM Coding Plan `plan` · Zhipu Coding Plan `plan` · Xiaomi MiMo · Qianfan · Umans `plan` · NanoGPT · Novita · Venice · Kilo · ZenMux · OpenCode Go · OpenCode Zen
-
-### Run it yourself
-
-OpenAI-compatible `/v1/models`. Local instances skip the key.
-
-Ollama `local` · Ollama Cloud · LM Studio `local` · llama.cpp `local` · vLLM `local` · LiteLLM
+`--smol`, `--slow`, and `--plan` override at launch. `Ctrl+P` cycles configured models for
+the active role; `/model` swaps the active model mid-session.
 
 ### Custom OpenAI-compatible providers
 
-Define custom providers in `~/.mars/agent/models.yml`:
+Declare anything that speaks `openai-completions` in `~/.mars/agent/models.yml`:
 
 ```yaml
 providers:
@@ -469,174 +271,55 @@ providers:
         maxTokens: 32000
 ```
 
-Run `mars models spark` to verify discovery. Then run `mars setup` and choose the
-model in the default-model step, or open `/model` in a session and assign it to
-the `default` role.
+Run `mars models spark` to verify discovery, then choose it in `mars setup` or assign it
+with `/model`. To skip the picker, set `modelRoles.default: spark/minimax-m3` in
+`~/.mars/agent/config.yml`.
 
-To preconfigure the default without the picker, add the selector to
-`~/.mars/agent/config.yml`:
+- **Fallback chains** — per-role or per-model chains under `retry.fallbackChains`; the next entry takes the rest of the turn and the primary restores on cooldown.
+- **Path-scoped models** — prefix `enabledModels` and `disabledProviders` entries with `path:` to pin a model set to one repo tree.
+- **Round-robin credentials** — stack API keys per provider; the runtime rotates with session affinity and per-credential backoff.
+- **Custom protocols** — beyond `openai-completions`, the runtime also accepts `openai-responses`, `anthropic-messages`, `bedrock-converse-stream`, `google-generative-ai`, `google-vertex`, and the other wire formats listed in the provider reference.
 
-```yaml
-modelRoles:
-  default: spark/minimax-m3
+## Architecture
+
+```text
+TUI · one-shot · RPC · ACP · SDK
+              |
+              v
+agent runtime (TypeScript)
+tools · routing · sessions · subagents
+              |
+              v
+Rust core (in-process, N-API)
+grep · shell · AST · edit · VCS · ...
 ```
 
-### Four knobs that make routing useful
+Roughly 240,000 lines of Rust (non-blank, non-comment, `src/` only) across twelve
+first-party crates, plus ~50k vendored for the bash engine and coreutils, link into one
+platform-tagged N-API addon. Search, shell, AST, highlighting, PTY, desktop control,
+image decode, BPE counting, prediction, VCS, and voice all run in-process on the libuv
+pool — no fork/exec on the hot path.
 
-- **Custom providers** — Declare anything that speaks `openai-completions`, `openai-responses`, `openai-codex-responses`, `azure-openai-responses`, `anthropic-messages`, `bedrock-converse-stream`, `google-generative-ai`, `google-gemini-cli`, `google-vertex`, `typesafe`, or `openrouter-decisions` (the two judge APIs) in `~/.mars/agent/models.yml`.
-- **Fallback chains** — Per-role or per-model chains under `retry.fallbackChains`. When the primary throws 429s or hits a quota wall, the next entry takes the rest of the turn — restored on cooldown.
-- **Path-scoped models** — Scope `enabledModels` and `disabledProviders` entries to a `path:` prefix to pin a different model set on one repo without touching the global config. Scoped entries cover the path and everything under it.
-- **Round-robin credentials** — Stack API keys per provider and the runtime rotates with session affinity and per-credential backoff. Useful when one key would burn its quota by lunch.
+Contributor map: [docs/native-crates.md](docs/native-crates.md).
 
-Full provider & routing reference at [docs/providers.md](docs/providers.md).
+## Entry points
 
-## Twenty-three backends. _One tool the agent already knows_.
+| Surface | Start it | Use it for |
+| --- | --- | --- |
+| Interactive | `mars` | Tool cards, previews, pickers, the full session. |
+| One-shot | `mars -p "..."` | Scripted answers and CI checks. |
+| RPC | `mars --mode rpc` | Non-Node hosts, process isolation. |
+| ACP | `mars acp` | Zed and other Agent Client Protocol editors. |
+| SDK | `@marsai-org/coding-agent` | Embedding the session in Node or TypeScript. |
 
-`web_search` is built in, not bolted on. `auto` walks a twenty-three-provider
-chain; pin one by name if you already pay for it. Behind every hit, site-aware
-extraction turns GitHub, registries, arXiv, Stack Overflow, and docs into
-structured markdown — anchors and link targets survive.
+The interactive TUI renders tool calls as cards, previews edits before they land, and
+routes ambiguity through `ask`. The same picker surfaces over ACP. Alt+A opens
+[Agent Hub](docs/agent-hub.md) to watch or steer the roster.
 
-### Search providers
-
-Twenty-three backends. Pin one, or let `auto` walk the chain in order.
-
-| provider     | auth                                      |
-| ------------ | ----------------------------------------- |
-| `auto`       | chain                                     |
-| `perplexity` | `PERPLEXITY_API_KEY` (anonymous fallback) |
-| `gemini`     | oauth                                     |
-| `anthropic`  | oauth                                     |
-| `codex`      | oauth                                     |
-| `xai`        | oauth or `XAI_API_KEY`                    |
-| `zai`        | `ZAI_API_KEY`                             |
-| `exa`        | `EXA_API_KEY` (or mcp)                    |
-| `tinyfish`   | `TINYFISH_API_KEY`                        |
-| `jina`       | `JINA_API_KEY`                            |
-| `kagi`       | `KAGI_API_KEY`                            |
-| `tavily`     | `TAVILY_API_KEY`                          |
-| `firecrawl`  | `FIRECRAWL_API_KEY` (keyless fallback)    |
-| `brave`      | `BRAVE_API_KEY`                           |
-| `kimi`       | `/login kimi-code` or search key          |
-| `parallel`   | `PARALLEL_API_KEY`                        |
-| `synthetic`  | `SYNTHETIC_API_KEY`                       |
-| `searxng`    | self-hosted                               |
-| `duckduckgo` | no key                                    |
-| `startpage`  | no key                                    |
-| `google`     | no key (browser)                          |
-| `ecosia`     | no key (browser)                          |
-| `mojeek`     | no key (browser)                          |
-| `public`     | no key (all of the above, consolidated)   |
-
-Exa also accepts a stored API key through `/login exa`; explicit keyless
-selection uses the public MCP fallback.
-
-### Specialised handlers
-
-The agent gets structured content, not stripped HTML.
-
-- **Code hosts** — github, gitlab
-- **Package registries** — npm, PyPI, crates.io, Hex, Hackage, NuGet, Maven, RubyGems, Packagist, pub.dev, Go packages
-- **Research sources** — arxiv, semantic scholar
-- **Forums** — stack overflow, reddit, hn
-- **Docs** — mdn, readthedocs, docs.rs
-
-Pages convert to markdown with link structure intact. The agent can cite,
-follow, and quote without losing anchors.
-
-### Security databases
-
-Vuln lookups answer with vendor data, not blog summaries.
-
-- **NVD** — national vulnerability database
-- **OSV** — open source vuln feed
-- **CISA KEV** — known exploited vulns
-
-[`web_search` reference →](docs/tools/web_search.md)
-
-## Roughly **240,000** lines of Rust, doing the work other harnesses shell out for.
-
-Twelve crates, one platform-tagged N-API addon. Search, shell, AST, highlight,
-PTY, desktop control, image decode, BPE counting, prediction, VCS, voice — all
-in-process on the libuv pool, with no fork/exec on the hot path. Another ~50k
-lines ride along vendored: the brush bash fork, plus the common command-line
-utilities — coreutils, findutils, sed, jq, ripgrep-backed grep, fd, diff,
-moreutils — ported into the builtins crate and compiled straight into the shell.
-
-Line counts below are non-blank, non-comment lines under each crate's `src/`.
-
-- Crates: `pi-natives`, `pi-shell`, `pi-ast`, `pi-iso`, `pi-voice`, `pi-walker`, `pi-edit`, `pi-vcs`, `pi-diff`, `pi-vfs`, `pi-predict`, `pi-builtins`
-- Platforms: `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`, `win32-arm64` — x64 ships dual AVX2 and baseline binaries
-
-Per crate, code lines only (non-blank, non-comment lines under `src/`):
-
-| Crate         | What it does                                                                           |   ~LoC |
-| ------------- | -------------------------------------------------------------------------------------- | -----: |
-| pi-builtins   | Bash builtins plus in-process coreutils, findutils, sed, jq, grep, fd, diff, moreutils | 77,700 |
-| pi-natives    | The N-API surface — every module in the table below                                    | 67,100 |
-| pi-shell      | Embedded bash engine · persistent sessions · in-process coreutils dispatch · minimizer | 32,200 |
-| pi-edit       | Edit engine · line-anchored patch/hashline modes · streaming previews · atomic apply    | 21,100 |
-| pi-vcs        | In-process git (gitoxide) and jj (jj-lib) behind one interface                          | 11,200 |
-| pi-predict    | Word-completion engines behind the prompt composer                                      |  6,500 |
-| pi-walker     | Parallel ignore-aware walker + scan cache shared by grep · glob · workspace · shell    |  5,800 |
-| pi-vfs        | Injectable async filesystem shared by the embedded shell and its coreutils             |  5,100 |
-| pi-iso        | Workspace isolation · apfs · btrfs · zfs · reflink · overlayfs · projfs · rcopy        |  3,800 |
-| pi-ast        | tree-sitter + ast-grep matching, block resolution, structural summaries                |  3,800 |
-| pi-voice      | Audio capture/playback · Opus · live WebRTC                                            |  3,000 |
-| pi-diff       | jsdiff-compatible diff primitives, Myers core, line/word/patch helpers                  |    900 |
-
-Inside `pi-natives`, the per-module breakdown (glue and tests omitted):
-
-| Module        | What it does                                                                      | Powered by                                |   ~LoC |
-| ------------- | --------------------------------------------------------------------------------- | ----------------------------------------- | -----: |
-| desktop       | Window/display enumeration · screenshot · native input · AX tree for `computer`   | xcap · enigo · OS AX FFI                  | 10,600 |
-| grep          | Regex search · parallel/sequential · glob & type filters · fuzzy find             | grep-regex · grep-searcher                |  3,280 |
-| text          | ANSI-aware width · truncation · column slicing · SGR-preserving wrap              | unicode-width · segmentation              |  2,070 |
-| snapcompact   | Bitmap-frame rasterization + PNG encode for context compression                   | image · png                               |  1,760 |
-| keys          | Kitty keyboard protocol with xterm fallback · PHF perfect-hash lookup             | phf                                       |  1,740 |
-| ast           | ast-grep pattern matching and structural rewrites                                 | ast-grep-core                             |  1,510 |
-| diff          | Structured file diffing for tools and previews                                    | in-tree                                   |  1,030 |
-| pty           | Native PTY allocation for sudo · ssh interactive prompts                          | portable-pty                              |    630 |
-| crash_handler | Native crash capture and reporting                                                | in-tree                                   |    610 |
-| highlight     | Syntax highlighting · 11 semantic categories · 30+ aliases                        | syntect                                   |    550 |
-| appearance    | Mode 2031 + native macOS dark/light via CoreFoundation FFI                        | core-foundation                           |    450 |
-| task          | Blocking work on libuv thread pool · cancellation · timeout · profiling           | tokio · napi                              |    440 |
-| glob          | Discovery with glob · type filters · mtime sort · gitignore respect               | ignore · globset                          |    430 |
-| fd            | Filesystem walker for find-tool replacement                                       | ignore                                    |    385 |
-| clipboard     | Text copy and image read from system clipboard · no xclip/pbcopy                   | arboard                                   |    370 |
-| workspace     | Workspace walker with gitignore + AGENTS.md discovery in one pass                 | ignore                                    |    275 |
-| power         | macOS power-assertion API for idle/system/display-sleep prevention                | IOKit FFI                                 |    270 |
-| prof          | Circular buffer profiler with folded-stack and SVG flamegraph output              | inferno                                   |    240 |
-| file_lock     | Cross-process advisory file locking                                               | in-tree                                   |    210 |
-| ps            | Cross-platform process-tree kill and descendant listing                           | libc · libproc · CreateToolhelp32Snapshot |    195 |
-| tokens        | O200k / Cl100k BPE token counting · both tables embedded                          | tiktoken-rs                               |     70 |
-| html          | HTML to Markdown with optional content cleaning                                   | html-to-markdown-rs                       |     60 |
-| sixel         | Terminal image rendering · decode PNG · JPEG · WebP · GIF · resize · SIXEL encode | icy_sixel · image                         |     55 |
-
-## Four entry points: _interactive_, _one-shot_, RPC, and ACP.
-
-Same engine, four wrappers. `mars` runs the TUI. `mars -p` answers a single
-prompt and exits. The Node SDK embeds the session in your process. `mars --mode
-rpc` and `mars acp` hand the wheel to another program over stdio.
-
-### Interactive — when in doubt, the agent asks
-
-The TUI is the default surface. Tool calls render as cards, edits preview before
-they land, and ambiguity routes through the `ask` tool — a structured option
-picker the agent can call mid-turn. The keyboard handles the rest.
-
-The same prompt cards surface over ACP, so editors get the picker without
-writing one.
-
-![Mars TUI showing a multi-select question from the ask tool.](assets/ask.webp)
-
-### SDK — embed in Node
-
-`@marsai-org/coding-agent`
-
-Node and TypeScript hosts pull the engine in directly. The package exposes
-`ModelRegistry`, `SessionManager`, `createAgentSession`, and
-`discoverAuthStorage`; the session emits typed events you subscribe to.
+```sh
+mars -p "list .ts files"
+mars -p "summarize the staged diff" --approval-mode always-ask
+```
 
 ```ts
 import {
@@ -658,120 +341,67 @@ const { session } = await createAgentSession({
 await session.prompt("list .ts files");
 ```
 
-### RPC — drive over stdio
-
-`mars --mode rpc`
-
-For non-Node embedders, or when you want process isolation. NDJSON commands in,
-response and event frames out; each prompt ends with its own `prompt_result`.
-`--mode rpc-ui` adds tool cards, selectors, and dialogs as
-`extension_ui_request` frames the host must answer; `--no-ui` keeps even
-extension dialogs off the wire for hosts with no UI.
-
-```
+```sh
 $ mars --mode rpc --no-session
 > {"id":"r1","type":"prompt","message":"list .ts files"}
-< {"id":"r1","type":"response", ...}
-> {"id":"r2","type":"set_model","provider":"anthropic","modelId":"sonnet-4.5"}
+< {"id":"r1","type":"response","command":"prompt","success":true}
+> {"id":"r2","type":"set_model","provider":"anthropic","modelId":"claude-sonnet-4-5"}
 > {"id":"r3","type":"abort"}
 ```
 
-### ACP — speak to editors
+`mars --mode rpc-ui` adds tool cards, selectors, and dialogs as `extension_ui_request`
+frames; `--no-ui` keeps extension dialogs off the wire. ACP routes tool I/O through the editor:
 
-`mars acp`
+| Mars tool | ACP route |
+| --- | --- |
+| `bash` | `terminal/create` + `terminal/output`; `session/request_permission` when the policy prompts |
+| `read` | `fs/read_text_file` |
+| `write` | `fs/write_text_file` |
 
-The [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
-over JSON-RPC. When the editor advertises capabilities, tool I/O routes through
-it and writes are gated by `session/request_permission`.
+Full references: [docs/sdk.md](docs/sdk.md) and [docs/rpc.md](docs/rpc.md).
 
-| mars tool     | ACP route                           |
-| ------------- | ----------------------------------- |
-| `bash`        | `terminal/create + terminal/output` |
-| `read`        | `fs/read_text_file`                 |
-| `write`       | `fs/write_text_file`                |
-| `edit, bash`  | `session/request_permission`        |
+## Trust & philosophy
 
-Full reference: [docs/sdk.md](docs/sdk.md).
+- Keep interactive, terminal-first UX for real coding work.
+- Include practical built-ins: tools, sessions, branching, subagents, extensibility.
+- Make advanced behavior configurable rather than hidden.
 
-## A harness worth keeping is one you _don't_ outgrow.
+Opening a repository loads its project inputs by design: settings, extensions, hooks,
+tools, commands, skills, rules, and project MCP configuration. Narrow that surface
+without changing the trust model:
 
-Pick it up on [GitHub](https://github.com/MarsAI-org/mars-agent).
+| Flag | Effect |
+| --- | --- |
+| `--config <file>` | YAML overlay; turn project MCP off with a nested key. |
+| `--no-extensions` | Skip ambient extension discovery. |
+| `--trusted-extension <path>` | Allowlist one exact extension file. |
+| `--no-tools` | Disable built-in tools; project tool modules remain a separate surface. |
 
-Mars is a fork of [Pi](https://github.com/badlogic/pi-mono) by
-[Mario Zechner](https://github.com/mariozechner) and
-[oh-my-pi](https://github.com/can1357/oh-my-pi) by
-[can1357](https://github.com/can1357), rewritten as a coding-first surface:
-sessions, subagents, slash commands, extensions — all TypeScript, all MIT, all
-on [GitHub](https://github.com/MarsAI-org/mars-agent). Shape it from config,
-hook it from outside, or read the source when you need to.
-
-### Primitives
-
-An extension is a TypeScript module. Same tool API, same slash-command registry,
-same hotkey table, same TUI primitives the built-ins use. Nothing is reserved.
-
-### Discovery
-
-On first run Mars inherits whatever is already on disk: rules, skills, and MCP
-servers from `.claude`, `.cursor`, `.windsurf`, `.gemini`, `.codex`, `.cline`,
-`.github/copilot`, and `.vscode`. No migration script.
-
-### Extensibility
-
-Ask Mars to write the piece you're missing, then `/reload-plugins`. Keep it
-local, ship it in a `marketplace`, or publish it to npm.
-
-## Philosophy
-
-Mars is a fork of [pi-mono](https://github.com/badlogic/pi-mono) by
-[Mario Zechner](https://github.com/mariozechner) and
-[oh-my-pi](https://github.com/can1357/oh-my-pi), extended with a
-batteries-included coding workflow.
-
-Key ideas:
-
-- Keep interactive terminal-first UX for real coding work
-- Include practical built-ins (tools, sessions, branching, subagents, extensibility)
-- Make advanced behavior configurable rather than hidden
-
-### Project inputs and trust
-
-Opening a repository loads its project inputs by design: settings, extensions,
-hooks, tools, commands, skills, rules, and project MCP configuration. To exclude
-project `.mcp.json` for one invocation, pass `--config <file>` pointing at a
-YAML overlay with nested keys (a flat `mcp.enableProjectConfig: false` line is
-ignored):
+A flat `mcp.enableProjectConfig: false` line is ignored. Use the nested form:
 
 ```yaml
 mcp:
   enableProjectConfig: false
 ```
 
-Use `--no-extensions` to skip ambient extension discovery; or use
-`--trusted-extension /absolute/path/to/file.ts` for an exact extension
-allowlist. `--no-tools` disables built-in tools, but project tool modules remain
-a separate discovery surface. These flags narrow inputs without changing the
-repository-trust model.
+Approvals are tiered (`read`, `write`, `exec`) and configurable with `tools.approvalMode`:
+`always-ask`, `always-ask-cached`, `write`, or `yolo`. `tools.restrictedFolders` keeps
+listed paths prompting even under `yolo`. [Approval reference](docs/approval-mode.md)
 
----
+Everything is an extension: same tool API, command registry, hotkeys, and TUI primitives as the built-ins. On first run Mars inherits rules, skills, and MCP servers from `.claude`, `.cursor`, `.windsurf`, `.gemini`, `.codex`, `.cline`, `.github/copilot`, and `.vscode`. Ask for the missing piece, then `/reload-plugins`.
+[Extensions](docs/extensions.md) · [Hooks](docs/hooks.md) · [Marketplace](docs/marketplace.md)
 
 ## Development
 
-### Getting started from source
-
-Fresh clones need both workspace dependencies and the local Rust/N-API addon
-before the source CLI can start.
+Fresh clones need workspace dependencies and the native addon before the source CLI starts.
 
 ```sh
 bun run setup
 bun run dev
 ```
 
-`bun run setup` installs Bun workspaces and builds `@marsai-org/natives`. Re-run
-`bun run build:native` after changing Rust crates or `packages/natives`.
-
-Nix users get the pinned Bun and Rust toolchains plus all native build
-dependencies:
+`bun run build:native` after changing Rust crates or `packages/natives`. Nix users get the
+pinned Bun and Rust toolchains:
 
 ```sh
 nix develop
@@ -779,99 +409,54 @@ bun run setup
 bun run dev
 ```
 
-Build and smoke-test the distributable Nix package with `nix build .#mars`.
-Wayland screencast support is off by default (linking libpipewire adds ~750 MB
-of runtime closure); enable it with
-`mars.override { withWaylandScreencast = true; }`. `nix/bun.nix` is generated
-only when `bun.lock` changes; releases regenerate it automatically. For
-dependency changes, run:
+| Check | Command |
+| --- | --- |
+| TypeScript + Rust typecheck | `bun check` |
+| TypeScript tests | `bun test` |
+| Rust tests | `bun run test:rs` |
+| Python tests | `bun run test:py` |
+| Non-interactive smoke | `bun run dev -- --version` |
 
-```sh
-bun run gen:nix
-```
+`nix build .#mars` builds the distributable package. Wayland screencast support is off by default; enable it with `mars.override { withWaylandScreencast = true; }`. Regenerate `nix/bun.nix` with `bun run gen:nix` after dependency changes — never edit it manually.
 
-The command uses `bun2nix` from `nix develop` when available, otherwise enters
-the development shell through Nix, then falls back to the pinned
-`bunx bun2nix@2.1.2`. Do not edit `nix/bun.nix` manually.
+`/debug` opens tools for debugging, reporting, and profiling. Architecture and contribution
+guidelines: [packages/coding-agent/DEVELOPMENT.md](packages/coding-agent/DEVELOPMENT.md).
 
-For a non-interactive smoke check:
+## Packages
 
-```sh
-bun run dev -- --version
-```
+| Layer | Packages |
+| --- | --- |
+| Surfaces | [`coding-agent`](packages/coding-agent) · [`tui`](packages/tui) · [`stats`](packages/stats) |
+| Runtime | [`agent`](packages/agent) · [`ai`](packages/ai) · [`catalog`](packages/catalog) |
+| Native | [`natives`](packages/natives) |
+| Sharing | [`wire`](packages/wire) · [`collab-web`](packages/collab-web) · [`browser-relay`](packages/browser-relay) |
+| Memory & evaluation | [`mnemopi`](packages/mnemopi) · [`snapcompact`](packages/snapcompact) · [`metaharness`](packages/metaharness) · [`typescript-edit-benchmark`](packages/typescript-edit-benchmark) |
+| Foundations | [`omptype`](packages/omptype) · [`utils`](packages/utils) |
 
-### Debug Command
+### Rust crates
 
-`/debug` opens tools for debugging, reporting, and profiling.
+Twelve first-party crates, all behind `@marsai-org/natives`.
 
-For architecture and contribution guidelines, see
-[packages/coding-agent/DEVELOPMENT.md](packages/coding-agent/DEVELOPMENT.md).
-
----
-
-## Monorepo Packages
-
-| Package                                                                       | Description                                                                 |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| **[@marsai-org/collab-web](packages/collab-web)**                               | Browser guest client, mock host, and local relay for collab live sessions   |
-| **[@marsai-org/ai](packages/ai)**                                            | Multi-provider LLM client with streaming and model/provider integration     |
-| **[@marsai-org/catalog](packages/catalog)**                                  | Model catalog: bundled model database, provider descriptors, and identity   |
-| **[@marsai-org/agent-core](packages/agent)**                                 | Agent runtime with tool calling and state management                        |
-| **[@marsai-org/coding-agent](packages/coding-agent)**                        | Interactive coding agent CLI and SDK                                        |
-| **[@marsai-org/tui](packages/tui)**                                          | Terminal UI library with differential rendering                             |
-| **[@marsai-org/natives](packages/natives)**                                  | N-API bindings for grep, shell, image, text, syntax highlighting, and more  |
-| **[@marsai-org/stats](packages/stats)**                                      | Local observability dashboard for AI usage statistics (`mars-stats`)       |
-| **[@marsai-org/omptype](packages/omptype)**                                  | ArkType-compatible schema validation with lazy JIT compilation              |
-| **[@marsai-org/utils](packages/utils)**                                      | Shared utilities (logging, streams, dirs/env/process helpers)               |
-| **[@marsai-org/wire](packages/wire)**                                        | Shared collab live-session protocol types and relay constants               |
-| **[@marsai-org/mnemopi](packages/mnemopi)**                                  | Local SQLite memory engine for Mars agents                                 |
-| **[@marsai-org/snapcompact](packages/snapcompact)**                          | Bitmap-frame context compression package and SQuAD eval suite               |
-| **[@marsai-org/browser-relay](packages/browser-relay)**                      | Chrome extension that lets the Eval browser API drive your existing tabs    |
-| **[@marsai-org/metaharness](packages/metaharness)**                          | Unified benchmark runners, Harbor run storage, REST/SSE API, live dashboard |
-| **[@marsai-org/typescript-edit-benchmark](packages/typescript-edit-benchmark)** | Edit benchmark suite built on TypeScript source mutations                   |
-
-### Rust Crates
-
-| Crate                                              | Description                                                                                         |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| **[pi-natives](crates/pi-natives)**                | Core Rust native addon (N-API `cdylib`) used by `@marsai-org/natives`; aggregates the crates below |
-| **[pi-shell](crates/pi-shell)**                    | Embedded shell / PTY / process management split out of `pi-natives` (wraps `brush-*`)               |
-| **[pi-ast](crates/pi-ast)**                        | tree-sitter-based code summarizer and AST utilities (50+ language grammars)                         |
-| **[pi-iso](crates/pi-iso)**                        | Task isolation backend resolver: APFS clones, btrfs/zfs reflinks, overlayfs, projfs, rcopy          |
-| **[pi-voice](crates/pi-voice)**                    | Audio capture/playback, Opus codecs, and live WebRTC streaming primitives                           |
-| **[pi-walker](crates/pi-walker)**                  | Parallel ignore-aware filesystem walker with the scan cache shared by grep, glob, and workspace     |
-| **[pi-edit](crates/pi-edit)**                      | Edit engine behind the `edit` tool: line-anchored patch/hashline modes, streaming previews, atomic apply |
-| **[pi-vcs](crates/pi-vcs)**                        | In-process Git (`gitoxide`) and Jujutsu (`jj-lib`) operations behind one interface                  |
-| **[pi-diff](crates/pi-diff)**                      | jsdiff-compatible diff primitives, Myers core, and line/word/patch helpers                          |
-| **[pi-vfs](crates/pi-vfs)**                        | Injectable async virtual filesystem shared by the embedded shell and its coreutils                  |
-| **[pi-predict](crates/pi-predict)**                | Word-completion engines behind the prompt composer                                                  |
-| **[brush-core](crates/vendor/brush-core)**         | Vendored fork of [brush-shell](https://github.com/reubeno/brush) for embedded bash execution        |
-| **[pi-builtins](crates/pi-builtins)**              | Bash builtins (cd, echo, test, printf, read, export, …) plus 67 in-process command-line utilities |
+| Crate | Role | Crate | Role |
+| --- | --- | --- | --- |
+| **[pi-natives](crates/pi-natives)** | N-API `cdylib` | **[pi-shell](crates/pi-shell)** | embedded bash, PTY |
+| **[pi-ast](crates/pi-ast)** | tree-sitter, ast-grep | **[pi-edit](crates/pi-edit)** | hashline edit engine |
+| **[pi-walker](crates/pi-walker)** | parallel walker, scan cache | **[pi-vcs](crates/pi-vcs)** | Git and Jujutsu |
+| **[pi-diff](crates/pi-diff)** | jsdiff-compatible diff | **[pi-vfs](crates/pi-vfs)** | injectable filesystem |
+| **[pi-iso](crates/pi-iso)** | APFS, btrfs, ZFS, overlayfs | **[pi-voice](crates/pi-voice)** | audio, Opus, WebRTC |
+| **[pi-predict](crates/pi-predict)** | word completion | **[pi-builtins](crates/pi-builtins)** | coreutils, sed, jq, grep |
 
 ## Contributing
 
-Issues and pull requests are open to everyone. Open PRs are currently a
-**trial** — the previous vouch requirement is lifted while we evaluate how it
-goes, and it may return. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for
-guidelines on contributing.
-
----
+Issues and pull requests are open to everyone. Open PRs are currently a **trial** — the previous vouch requirement is lifted while we evaluate open contributions, and it may return. See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## License
 
 Mars is licensed under the [MIT License](LICENSE).
 
-Third-party and vendored code, including `crates/vendor/brush-core` and the
-third-party portions identified in `crates/pi-builtins/LICENSE`, remains under
-its respective upstream license. See `THIRD-PARTY-NOTICES.txt` and
-component-local notices for attribution and additional terms.
+Third-party and vendored code remains under its respective upstream license. See [CREDITS.md](CREDITS.md), [packages/coding-agent/THIRD-PARTY-NOTICES.txt](packages/coding-agent/THIRD-PARTY-NOTICES.txt), [packages/natives/THIRD-PARTY-NOTICES.txt](packages/natives/THIRD-PARTY-NOTICES.txt), and component-local notices such as [crates/pi-builtins/LICENSE](crates/pi-builtins/LICENSE).
 
-See [CREDITS.md](CREDITS.md) for upstream attribution.
-
-© 2025 Mario Zechner  
-© 2025-2026 Can Bölük  
-© 2026 Stencil Labs, Inc.  
-© 2026 MarsAI-org
+© 2025 Mario Zechner · © 2025-2026 Can Bölük · © 2026 Stencil Labs, Inc. · © 2026 MarsAI-org
 
 _made for terminals that stay open_
 
@@ -882,11 +467,11 @@ _made for terminals that stay open_
 
 ## Credits
 
-Mars is a fork of oh-my-pi by can1357, which is a fork of Pi by Mario Zechner. Both are MIT licensed.
+Mars is a fork of oh-my-pi by can1357, which is a fork of Pi by Mario Zechner. Both are
+MIT licensed.
 
 - [oh-my-pi](https://github.com/can1357/oh-my-pi) by [can1357](https://github.com/can1357)
 - [Pi](https://github.com/badlogic/pi-mono) by [Mario Zechner](https://github.com/mariozechner)
 
 Full attribution, including vendored and third-party notices, lives in
 [CREDITS.md](CREDITS.md).
-
