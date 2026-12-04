@@ -1288,7 +1288,7 @@ async def test_git_fetch_pr_head_rejects_unsafe_head_ref(
     # refs/pull/<n>/head fetch, and must surface the deferred rejection as a
     # 400 once the fallback is eligible (staged pool + head_sha present).
     _stage_pool(proxy_settings, upstream_repo)
-    app = _build_app(proxy_settings)
+    app = _build_app(proxy_settings, allow_local_remotes=True)
     endpoint = "/gh/v1/git/fetch_pr_head"
     body = json.dumps(
         {
@@ -1317,7 +1317,7 @@ async def test_git_fetch_pr_head_falls_back_to_safe_branch(
     _git(["branch", head_ref, "main"], pool_dir)
     head = _git(["rev-parse", head_ref], pool_dir).stdout.strip()
     _git(["push", "origin", f"refs/heads/{head_ref}"], pool_dir)
-    app = _build_app(proxy_settings)
+    app = _build_app(proxy_settings, allow_local_remotes=True)
     endpoint = "/gh/v1/git/fetch_pr_head"
     body = json.dumps(
         {
@@ -1339,9 +1339,7 @@ async def test_git_fetch_pr_head_falls_back_to_safe_branch(
 
 
 @pytest.mark.parametrize("pr_number", [0, -1])
-async def test_git_fetch_pr_head_rejects_nonpositive_pr_number(
-    proxy_settings: Settings, pr_number: int
-) -> None:
+async def test_git_fetch_pr_head_rejects_nonpositive_pr_number(proxy_settings: Settings, pr_number: int) -> None:
     app = _build_app(proxy_settings)
     endpoint = "/gh/v1/git/fetch_pr_head"
     body = json.dumps({"repo": "octo/widget", "pr_number": pr_number}).encode()
@@ -1363,7 +1361,7 @@ async def test_git_fetch_pr_head_ignores_branch_when_pr_ref_present(
     pool_dir = _stage_pool(proxy_settings, upstream_repo)
     head = _git(["-C", str(pool_dir), "rev-parse", "main"], pool_dir).stdout.strip()
     _git(["-C", str(pool_dir), "push", "origin", "refs/heads/main:refs/pull/7/head"], pool_dir)
-    app = _build_app(proxy_settings)
+    app = _build_app(proxy_settings, allow_local_remotes=True)
     endpoint = "/gh/v1/git/fetch_pr_head"
     body = json.dumps(
         {

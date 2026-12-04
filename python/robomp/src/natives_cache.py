@@ -118,6 +118,36 @@ def _git_safe_directory_env(repo_dir: Path) -> dict[str, str]:
     return env
 
 
+def is_workspace_clean_for_capture(repo_dir: Path) -> bool:
+    """Return True iff the repo's cache-key input paths have no uncommitted changes.
+
+    Prevents capturing natives built from dirty/uncommitted changes under the
+    clean ``HEAD`` tree-hash key, which would otherwise poison clean checkouts.
+    Build outputs under ``packages/natives/native`` are excluded so freshly
+    built artifacts do not look dirty.
+    """
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "status",
+                "--porcelain",
+                "--",
+                *CACHE_KEY_PATHS,
+                ":(exclude)packages/natives/native",
+            ],
+            cwd=str(repo_dir),
+            text=True,
+            capture_output=True,
+            check=False,
+            env=_git_safe_directory_env(repo_dir),
+            timeout=120.0,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return proc.returncode == 0 and proc.stdout.strip() == ""
+
+
 def compute_key(repo_dir: Path, *, target: str | None = None) -> str:
     """Deterministic sha256 over the git tree-hashes of cache-key paths.
 
@@ -493,5 +523,6 @@ __all__ = [
     "CacheHit",
     "NativesCache",
     "compute_key",
+    "is_workspace_clean_for_capture",
     "target_triple",
 ]

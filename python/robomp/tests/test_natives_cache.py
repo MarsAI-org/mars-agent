@@ -20,6 +20,7 @@ from robomp.natives_cache import (
     CACHE_KEY_PATHS,
     NativesCache,
     compute_key,
+    is_workspace_clean_for_capture,
 )
 
 REPO = "octo/widget"
@@ -87,6 +88,24 @@ def _populate_built_artifacts(repo_dir: Path, *, body: bytes = b"\x7fELF...nativ
     (native_dir / "index.js").write_text("export const X = 1;\n")
     (native_dir / "embedded-addon.js").write_text("export const embeddedAddon = null;\n")
     return native_dir
+
+
+# ---- is_workspace_clean_for_capture ----
+
+
+def test_is_workspace_clean_for_capture_checks_only_cache_key_inputs(tmp_path: Path) -> None:
+    repo = _seed_repo(tmp_path / "repo")
+    assert is_workspace_clean_for_capture(repo) is True
+
+    # A dirty cache-key input poisons the clean HEAD key.
+    (repo / "Cargo.toml").write_text("[workspace]\nmembers = []\n")
+    assert is_workspace_clean_for_capture(repo) is False
+    _git(["-C", str(repo), "checkout", "--", "Cargo.toml"], cwd=repo)
+
+    # Freshly built natives and unrelated dirty files never block capture.
+    (repo / "packages" / "natives" / "native" / "built.node").write_bytes(b"\x7fELF")
+    (repo / "README.md").write_text("scratch\n")
+    assert is_workspace_clean_for_capture(repo) is True
 
 
 # ---- compute_key ----

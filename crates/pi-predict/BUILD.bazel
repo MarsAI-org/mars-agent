@@ -9,7 +9,7 @@ exports_files(["Cargo.toml"])
 # wraps them in the `TextPredictor` N-API class served by the text-prediction
 # daemon.
 rust_library(
-    name = "predict",
+    name = "pi-predict",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     # include_str!/include_bytes! inputs: the SmolLM2 preamble and the ngram
@@ -27,7 +27,7 @@ rust_library(
 
 rust_test(
     name = "predict_test",
-    crate = ":predict",
+    crate = ":pi-predict",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True),

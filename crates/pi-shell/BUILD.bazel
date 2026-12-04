@@ -18,7 +18,7 @@ cargo_build_script(
 )
 
 rust_library(
-    name = "shell",
+    name = "pi-shell",
     srcs = glob(
         ["src/**/*.rs"],
         exclude = ["src/bin/**"],
@@ -67,7 +67,7 @@ rust_binary(
         "//conditions:default": [],
     }),
     version = "18.15.0",
-    deps = all_crate_deps(normal = True) + [":shell"],
+    deps = all_crate_deps(normal = True) + [":pi-shell"],
 )
 
 # Unit tests, including the engine, host and pi-host suites under
@@ -81,7 +81,7 @@ rust_test(
         "src/bash/vm/zle/testdata/**",
         "src/testkit/fixtures/**",
     ]),
-    crate = ":shell",
+    crate = ":pi-shell",
     data = glob(["src/testkit/fixtures/**"]),
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
@@ -101,7 +101,7 @@ rust_test(
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro = True) + all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal = True) + all_crate_deps(normal_dev = True) + [
-        ":shell",
+        ":pi-shell",
         "//crates/pi-vfs",
     ],
 )
@@ -111,7 +111,7 @@ rust_test(
     srcs = ["tests/session_commands.rs"],
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro = True) + all_crate_deps(proc_macro_dev = True),
-    deps = all_crate_deps(normal = True) + all_crate_deps(normal_dev = True) + [":shell"],
+    deps = all_crate_deps(normal = True) + all_crate_deps(normal_dev = True) + [":pi-shell"],
 )
 
 rust_test(
@@ -120,5 +120,5 @@ rust_test(
     data = glob(["tests/fixtures/minimizer/**"]),
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
-    deps = all_crate_deps(normal_dev = True) + [":shell"],
+    deps = all_crate_deps(normal_dev = True) + [":pi-shell"],
 )

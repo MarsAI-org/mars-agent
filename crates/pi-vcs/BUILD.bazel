@@ -6,7 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files(["Cargo.toml"])
 
 rust_library(
-    name = "vcs",
+    name = "pi-vcs",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     crate_name = "pi_vcs",
@@ -20,7 +20,7 @@ rust_library(
 
 rust_test(
     name = "vcs_test",
-    crate = ":vcs",
+    crate = ":pi-vcs",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True),

@@ -8,7 +8,7 @@ exports_files(["Cargo.toml"])
 # First-party: the in-process command-line utilities and process builtins the
 # shell ships. Feature list mirrors cargo's resolved default set.
 rust_library(
-    name = "builtins",
+    name = "pi-builtins",
     srcs = glob(["src/**/*.rs"]),
     aliases = aliases(),
     compile_data = glob([
@@ -137,7 +137,7 @@ rust_library(
 
 rust_test(
     name = "builtins_test",
-    crate = ":builtins",
+    crate = ":pi-builtins",
     edition = "2024",
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
     deps = all_crate_deps(normal_dev = True) + ["//crates/vendor/grep-searcher"],
