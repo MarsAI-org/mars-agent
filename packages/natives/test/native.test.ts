@@ -1143,10 +1143,10 @@ try {
 		});
 
 		it("should reject depth-truncated HTML", async () => {
-			const html = `${"<div>".repeat(90)}<p>deep-content</p>${"</div>".repeat(90)}`;
+			const html = `${"<div>".repeat(1100)}<p>deep-content</p>${"</div>".repeat(1100)}`;
 
 			await expect(htmlToMarkdown(html, { cleanContent: true })).rejects.toThrow(
-				/Conversion error: .*effective depth limit of 64/,
+				/Conversion error: .*effective depth limit of 1024/,
 			);
 		});
 
