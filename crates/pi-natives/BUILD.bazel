@@ -203,6 +203,14 @@ rust_shared_library(
         ],
         "@platforms//os:linux": [
             "-Clink-arg=-Wl,-z,nodelete",
+            # rustc already passes its own auto-generated --version-script (the
+            # #[no_mangle] libc shims in src/bundled_libc.rs) together with
+            # --no-undefined-version. Under gold that turns our map's export
+            # into a hard "version script assignment of to symbol
+            # napi_register_module_v1 failed" error, so re-allow undefined
+            # version entries here; the addon smoke test still proves the
+            # entry point loads.
+            "-Clink-arg=-Wl,--undefined-version",
             "-Clink-arg=-Wl,--version-script=$(execpath :exports_map)",
         ],
         "//conditions:default": [],
