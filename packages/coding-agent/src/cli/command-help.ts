@@ -45,7 +45,7 @@ export const collabHelp = {
 
 export const comboHelp = {
 	description:
-		"List, inspect, validate, activate, export, or import saved Mars model combos (roles, thinking, fallbacks)",
+		"List, inspect, validate, activate, create, delete, export, or import saved Mars model combos (roles, thinking, fallbacks)",
 } satisfies CommandMetadata;
 
 export const clipHelp = {

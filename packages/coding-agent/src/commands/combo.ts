@@ -1,11 +1,13 @@
 /**
  * CLI interface for Mars Model Combos
- * (`mars combo [list|show|validate|use|export|import]`).
+ * (`mars combo [list|show|validate|use|create|delete|export|import]`).
  */
 
 import { Args, Command, Flags } from "@marsai-org/utils/cli";
 import { comboHelp as commandHelp } from "../cli/command-help";
 import {
+	buildModelComboFromSelectors,
+	deleteCombo,
 	formatComboDetails,
 	formatComboDryRun,
 	formatComboSummaryTag,
@@ -16,6 +18,7 @@ import {
 	listCombosInScope,
 	type ComboWriteScope,
 	type ModelCombo,
+	saveCombo,
 	validateComboImport,
 	validateComboFiles,
 } from "../combos";
@@ -38,14 +41,21 @@ export default class Combo extends Command {
 		"mars combo export --all --out combos.json",
 		"mars combo import coding.json --scope project",
 		"mars combo import combos.json --dry-run",
+		"mars combo create coding anthropic/claude-opus-4-6 openai/gpt-5.2",
+		"mars combo delete coding --scope project",
 	];
 	static args = {
 		action: Args.string({
-			description: "Action: list (default), show, validate, use, export, or import",
+			description: "Action: list (default), show, validate, use, create, delete, export, or import",
 			required: false,
 		}),
 		name: Args.string({
-			description: "Model combo name (show/use/export), or JSON file (import; `-` reads stdin)",
+			description: "Model combo name (show/use/create/delete/export), or JSON file (import; `-` reads stdin)",
+			required: false,
+		}),
+		models: Args.string({
+			description: "Model selectors for create: primary, then fallbacks",
+			multiple: true,
 			required: false,
 		}),
 	};
@@ -53,7 +63,11 @@ export default class Combo extends Command {
 		json: Flags.boolean({ description: "Output JSON" }),
 		"dry-run": Flags.boolean({ char: "n", description: "Preview a combo, or validate an import without writing" }),
 		"agent-dir": Flags.string({ description: "Override agent directory" }),
-		scope: Flags.string({ description: "Storage scope for export/import", options: ["global", "project"] }),
+		scope: Flags.string({
+			description: "Storage scope for create/delete/export/import",
+			options: ["global", "project"],
+		}),
+		description: Flags.string({ description: "Combo description (create; default derives from the selectors)" }),
 		out: Flags.string({ description: "Write the exported document to a file instead of stdout" }),
 		all: Flags.boolean({ description: "Export every saved combo (export only)" }),
 	};
@@ -290,8 +304,70 @@ export default class Combo extends Command {
 			return;
 		}
 
+		if (action === "create") {
+			const scope = resolveScope(flags.scope);
+			if (flags.scope !== undefined && scope === undefined) {
+				process.stderr.write('error: --scope must be "global" or "project".\n');
+				process.exitCode = 1;
+				return;
+			}
+			if (!args.name) {
+				process.stderr.write(
+					"error: missing combo name. Usage: mars combo create <name> <primary> [fallback...] [--scope global|project] [--description <text>]\n",
+				);
+				process.exitCode = 1;
+				return;
+			}
+			const selectors = (args.models ?? []).map(selector => selector.trim()).filter(Boolean);
+			if (selectors.length === 0) {
+				process.stderr.write("error: create needs at least one model selector as the primary.\n");
+				process.exitCode = 1;
+				return;
+			}
+			try {
+				const combo = buildModelComboFromSelectors(args.name, selectors, flags.description);
+				const saved = await saveCombo(ctx, combo, scope ?? "global");
+				process.stdout.write(`Saved model combo "${combo.name}" to ${saved.path}\n`);
+			} catch (err) {
+				const detail = err instanceof Error ? err.message : String(err);
+				process.stderr.write(`error: ${detail}\n`);
+				process.exitCode = 1;
+			}
+			return;
+		}
+
+		if (action === "delete" || action === "remove") {
+			const scope = resolveScope(flags.scope);
+			if (flags.scope !== undefined && scope === undefined) {
+				process.stderr.write('error: --scope must be "global" or "project".\n');
+				process.exitCode = 1;
+				return;
+			}
+			if (!args.name) {
+				process.stderr.write(
+					"error: missing combo name. Usage: mars combo delete <name> [--scope global|project]\n",
+				);
+				process.exitCode = 1;
+				return;
+			}
+			try {
+				const result = await deleteCombo(ctx, args.name, scope ?? "global");
+				if (!result.deleted) {
+					process.stderr.write(`error: model combo "${args.name}" not found in the ${scope ?? "global"} store.\n`);
+					process.exitCode = 1;
+					return;
+				}
+				process.stdout.write(`Deleted model combo "${args.name}" from ${result.path}\n`);
+			} catch (err) {
+				const detail = err instanceof Error ? err.message : String(err);
+				process.stderr.write(`error: ${detail}\n`);
+				process.exitCode = 1;
+			}
+			return;
+		}
+
 		process.stderr.write(
-			`error: unknown action "${action}". Expected list, show, validate, use, export, or import.\n`,
+			`error: unknown action "${action}". Expected list, show, validate, use, create, delete, export, or import.\n`,
 		);
 		process.exitCode = 1;
 	}

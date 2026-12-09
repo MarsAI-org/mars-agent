@@ -5,6 +5,7 @@
 ### Added
 
 - Added `mars combo export` / `mars combo import` for sharing model combos as portable JSON: `export --all` dumps a whole scope and `import --dry-run` validates before writing.
+- Added `mars combo create <name> <primary> [fallback...]` and `mars combo delete <name>` so scripts can manage combos without the TUI; `/combo export` and `/combo import` bring the same sharing round trip into the session.
 
 ### Changed
 

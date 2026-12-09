@@ -5,11 +5,13 @@ import {
 	type ComboStoreContext,
 	type ComboWriteScope,
 	deleteCombo,
+	exportComboDocument,
 	formatComboDetails,
 	formatComboDryRun,
 	formatComboSummaryTag,
 	getCombo,
 	getComboInScope,
+	importCombos,
 	isValidComboName,
 	listCombos,
 	type ModelCombo,
@@ -19,13 +21,14 @@ import {
 	saveCombo,
 	snapshotCurrentModelCombo,
 	testModelCombo,
+	validateComboImport,
 } from "../combos";
 import { clearSubmittedText } from "./helpers/draft";
 import { commandConsumed, parseSubcommand, usage } from "./helpers/parse";
 import type { SlashCommandResult, SlashCommandRuntime, SlashCommandSpec, TuiSlashCommandRuntime } from "./types";
 
 const COMBO_USAGE =
-	"Usage: /combo [new|list|show <name>|use <name> [--dry-run]|edit <name>|retries <name> <n|unlimited> [--project]|test <name>|save <name> [--project]|create <name> <primary> [fallback...] [--retries <n|unlimited>] [--project]|rename <old> <new> [--project]|delete <name> [--project]]";
+	"Usage: /combo [new|list|show <name>|use <name> [--dry-run]|edit <name>|retries <name> <n|unlimited> [--project]|test <name>|save <name> [--project]|create <name> <primary> [fallback...] [--retries <n|unlimited>] [--project]|rename <old> <new> [--project]|delete <name> [--project]|export <name> <file> [--project]|import <file> [--project] [--dry-run]]";
 
 /** Parse `/combo use <name> [--dry-run]` arguments. */
 export function parseComboUseArgs(rest: string): { name: string; dryRun: boolean } | { error: string } {
@@ -381,6 +384,72 @@ async function handleComboSubcommand(
 		return commandConsumed();
 	}
 
+	if (verb === "export") {
+		// `/combo export <name> <file> [--project]` — a shareable document for
+		// `mars combo import` or another project's `.mars/combos.json`.
+		const { tokens, scope } = parseScopedFlagArgs(rest);
+		const name = tokens[0]?.trim().toLowerCase();
+		const file = tokens[1]?.trim();
+		if (!name || !file || tokens.length > 2) {
+			await emit("Usage: /combo export <name> <file> [--project]");
+			return commandConsumed({ failed: true });
+		}
+		const resolved = await getCombo(ctx, name);
+		if (!resolved) {
+			await emit(`Model combo "${name}" not found. Run /combo list to see saved combos.`);
+			return commandConsumed({ failed: true });
+		}
+		await Bun.write(file, `${JSON.stringify(exportComboDocument(resolved.combo), null, 2)}\n`);
+		await emit(`Exported model combo "${resolved.combo.name}" (${resolved.source}) -> ${file}`);
+		return commandConsumed();
+	}
+
+	if (verb === "import") {
+		// `/combo import <file> [--project] [--dry-run]` — same all-or-nothing
+		// contract as `mars combo import`.
+		const tokens: string[] = [];
+		let dryRun = false;
+		let scope: ComboWriteScope = "global";
+		for (const raw of rest.trim().split(/\s+/).filter(Boolean)) {
+			if (raw === "--dry-run" || raw === "-n") dryRun = true;
+			else if (raw === "--project") scope = "project";
+			else if (raw === "--global") scope = "global";
+			else tokens.push(raw);
+		}
+		const file = tokens[0]?.trim();
+		if (!file || tokens.length > 1) {
+			await emit("Usage: /combo import <file> [--project] [--dry-run]");
+			return commandConsumed({ failed: true });
+		}
+		let payload: unknown;
+		try {
+			payload = JSON.parse(await Bun.file(file).text());
+		} catch (err) {
+			const detail = err instanceof Error ? err.message : String(err);
+			await emit(`Cannot read ${file} as JSON: ${detail}`);
+			return commandConsumed({ failed: true });
+		}
+		if (dryRun) {
+			const validated = validateComboImport(payload);
+			if (!validated.valid) {
+				await emit(`Import rejected; nothing would be written:\n- ${validated.errors.join("\n- ")}`);
+				return commandConsumed({ failed: true });
+			}
+			await emit(
+				`Would import ${validated.combos.length} model combo(s) into the ${scope} store: ${validated.combos.map(combo => combo.name).join(", ")}`,
+			);
+			return commandConsumed();
+		}
+		const result = await importCombos(ctx, payload, scope);
+		if (result.errors.length > 0) {
+			await emit(`Import rejected; nothing was written:\n- ${result.errors.join("\n- ")}`);
+			return commandConsumed({ failed: true });
+		}
+		const names = result.saved.map(combo => combo.name).join(", ");
+		await emit(`Imported ${result.saved.length} model combo(s) into ${scope} store (${result.path}): ${names}`);
+		return commandConsumed();
+	}
+
 	await emit(COMBO_USAGE);
 	return commandConsumed({ failed: true });
 }
@@ -392,7 +461,7 @@ export const BUILTIN_COMBO_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 		icon: "agents",
 		description: "Open Mars Model Combos launcher or manage/activate saved model combos",
 		acpDescription: "List, inspect, create, or activate saved Mars model combos",
-		inlineHint: "[new|list|show|use|edit|retries|test|save|create|rename|delete]",
+		inlineHint: "[new|list|show|use|edit|retries|test|save|create|rename|delete|export|import]",
 		subcommands: [
 			{ name: "new", description: "Open interactive 3-step model combo creator" },
 			{ name: "list", description: "List saved model combos" },
@@ -413,6 +482,16 @@ export const BUILTIN_COMBO_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 			},
 			{ name: "rename", description: "Rename a saved model combo", usage: "<old> <new> [--project]" },
 			{ name: "delete", description: "Delete a saved model combo", usage: "<name> [--project]" },
+			{
+				name: "export",
+				description: "Write a combo as a portable JSON document for `mars combo import`",
+				usage: "<name> <file> [--project]",
+			},
+			{
+				name: "import",
+				description: "Import combos from a portable JSON document (all-or-nothing)",
+				usage: "<file> [--project] [--dry-run]",
+			},
 		],
 		subcommandOptional: true,
 		allowArgs: true,

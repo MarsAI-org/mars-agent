@@ -4,7 +4,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Model } from "@marsai-org/ai";
 import { buildModelComboFromSelectors, type ResolvedCombo, saveCombo } from "../../src/combos";
+import { getCombo } from "../../src/combos";
 import { Settings } from "../../src/config/settings";
+import { getAgentDir, setAgentDir } from "@marsai-org/utils";
 import { SelectorController } from "../../src/modes/controllers/selector-controller";
 import { cfgDefaultThinkingLevel, cfgRetryFallbackChains, cfgRetryMaxRetries } from "../../src/session/settings";
 import type { InteractiveModeContext } from "../../src/modes/types";
@@ -23,13 +25,18 @@ async function makeTempDir(): Promise<string> {
 	return dir;
 }
 
+const originalAgentDir = getAgentDir();
+
 afterEach(async () => {
+	setAgentDir(originalAgentDir);
 	while (tempDirs.length > 0) {
 		await fs.rm(tempDirs.pop()!, { recursive: true, force: true });
 	}
 });
 
 function createRuntime(cwd: string, outputs: string[]): SlashCommandRuntime {
+	// Global combos follow the agent dir; keep every test's store inside its temp cwd.
+	setAgentDir(path.join(cwd, "agent"));
 	return {
 		cwd,
 		settings: Settings.isolated({
@@ -109,6 +116,52 @@ describe("Mars /combo model-only slash command", () => {
 		expect(outputs[7]).toContain('Deleted model combo "coding-pro" from project store');
 
 		expect(formatComboListText([])).toContain("No model combos saved yet");
+	});
+
+	test("exports a combo to a file and imports it back, all-or-nothing, with a dry run", async () => {
+		const cwd = await makeTempDir();
+		const outputs: string[] = [];
+		const runtime = createRuntime(cwd, outputs);
+		const file = path.join(cwd, "shared.json");
+
+		await comboSpec.handle?.(
+			{
+				name: "combo",
+				args: "create share-me anthropic/claude-opus-4-6 openai/gpt-5.2 --project",
+				text: "/combo create share-me",
+			},
+			runtime,
+		);
+		await comboSpec.handle?.(
+			{ name: "combo", args: `export share-me ${file} --project`, text: "/combo export share-me" },
+			runtime,
+		);
+		expect(outputs.at(-1)).toContain('Exported model combo "share-me" (project)');
+		// Remove the project copy so the global import is observable (project shadows global).
+		await comboSpec.handle?.(
+			{ name: "combo", args: "delete share-me --project", text: "/combo delete share-me" },
+			runtime,
+		);
+		expect(await getCombo({ cwd }, "share-me")).toBeUndefined();
+
+		// Dry run validates and lists without writing.
+		await comboSpec.handle?.({ name: "combo", args: `import ${file} --dry-run`, text: "/combo import dry" }, runtime);
+		expect(outputs.at(-1)).toContain("Would import 1 model combo(s) into the global store: share-me");
+		expect(await getCombo({ cwd }, "share-me")).toBeUndefined();
+
+		// The imported combo lands in the global store under the same name.
+		await comboSpec.handle?.({ name: "combo", args: `import ${file}`, text: "/combo import" }, runtime);
+		expect(outputs.at(-1)).toContain("Imported 1 model combo(s) into global store");
+		const resolved = await getCombo({ cwd }, "share-me");
+		expect(resolved?.source).toBe("global");
+		expect(resolved?.combo.modelRoles.default).toBe("anthropic/claude-opus-4-6");
+
+		// A corrupt payload rejects atomically: nothing is written, nothing lost.
+		const bad = path.join(cwd, "bad.json");
+		await Bun.write(bad, JSON.stringify([{ name: "Bad Name", description: "x", modelRoles: { default: "a/b" } }]));
+		await comboSpec.handle?.({ name: "combo", args: `import ${bad}`, text: "/combo import bad" }, runtime);
+		expect(outputs.at(-1)).toContain("Import rejected");
+		expect((await getCombo({ cwd }, "share-me"))?.source).toBe("global");
 	});
 
 	test("supports --retries unlimited on /combo create and /combo retries <name> <n|unlimited|default>", async () => {
