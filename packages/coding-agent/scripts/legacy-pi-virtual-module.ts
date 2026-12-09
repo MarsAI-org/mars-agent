@@ -34,29 +34,67 @@ type RootWildcard = "flat" | "nested" | null;
 
 interface BundledPackage {
 	readonly dir: string;
-	/** Directory of the package under the `@oh-my-pi` scope in an npm install (`agent` ships as `pi-agent-core`). */
+	/** Directory of the package under the `@oh-my-pi` scope in a legacy install (`agent` ships as `pi-agent-core`). */
 	readonly npmDir: string;
+	/** Package name under the current `@marsai-org` scope. */
+	readonly marsName: string;
 	readonly identifier: string;
 	readonly rootShim: string | null;
 	readonly rootWildcard: RootWildcard;
 }
 
 const BUNDLED_PACKAGES: readonly BundledPackage[] = [
-	{ dir: "agent", npmDir: "pi-agent-core", identifier: "PiAgentCore", rootShim: null, rootWildcard: null },
-	{ dir: "ai", npmDir: "pi-ai", identifier: "PiAi", rootShim: "legacy-pi-ai-shim.ts", rootWildcard: null },
-	{ dir: "catalog", npmDir: "pi-catalog", identifier: "PiCatalog", rootShim: null, rootWildcard: "flat" },
+	{
+		dir: "agent",
+		npmDir: "pi-agent-core",
+		marsName: "agent-core",
+		identifier: "PiAgentCore",
+		rootShim: null,
+		rootWildcard: null,
+	},
+	{
+		dir: "ai",
+		npmDir: "pi-ai",
+		marsName: "ai",
+		identifier: "PiAi",
+		rootShim: "legacy-pi-ai-shim.ts",
+		rootWildcard: null,
+	},
+	{
+		dir: "catalog",
+		npmDir: "pi-catalog",
+		marsName: "catalog",
+		identifier: "PiCatalog",
+		rootShim: null,
+		rootWildcard: "flat",
+	},
 	{
 		dir: "coding-agent",
 		npmDir: "pi-coding-agent",
+		marsName: "coding-agent",
 		identifier: "PiCodingAgent",
 		rootShim: "legacy-pi-coding-agent-shim.ts",
 		rootWildcard: null,
 	},
-	{ dir: "natives", npmDir: "pi-natives", identifier: "PiNatives", rootShim: null, rootWildcard: null },
+	{
+		dir: "natives",
+		npmDir: "pi-natives",
+		marsName: "natives",
+		identifier: "PiNatives",
+		rootShim: null,
+		rootWildcard: null,
+	},
 	// pi-tui keeps stateful singletons (`TERMINAL`, theme, figure settings) in
 	// root-level and nested modules; extensions must share the host's records.
-	{ dir: "tui", npmDir: "pi-tui", identifier: "PiTui", rootShim: "legacy-pi-tui-shim.ts", rootWildcard: "nested" },
-	{ dir: "utils", npmDir: "pi-utils", identifier: "PiUtils", rootShim: null, rootWildcard: "flat" },
+	{
+		dir: "tui",
+		npmDir: "pi-tui",
+		marsName: "tui",
+		identifier: "PiTui",
+		rootShim: "legacy-pi-tui-shim.ts",
+		rootWildcard: "nested",
+	},
+	{ dir: "utils", npmDir: "pi-utils", marsName: "utils", identifier: "PiUtils", rootShim: null, rootWildcard: "flat" },
 ];
 
 const TYPEBOX_MODULE_KEY = "typebox";
@@ -135,27 +173,34 @@ async function resolveInstalledPackage(
 	pkg: BundledPackage,
 	layout: LegacyPiLayout,
 ): Promise<{ root: string; manifest: unknown }> {
-	const specifier = `@oh-my-pi/${pkg.npmDir}`;
-	let entry: string;
-	try {
-		entry = Bun.resolveSync(specifier, path.join(layout.packageDir, "package.json"));
-	} catch (error) {
-		throw new Error(`Bundled Pi package ${specifier} is not installed for ${layout.packageDir}`, { cause: error });
-	}
-	// The entry lives inside the package; walk up to the manifest that names it.
-	let dir = path.dirname(entry);
-	while (true) {
+	const specifiers = [`@marsai-org/${pkg.marsName}`, `@oh-my-pi/${pkg.npmDir}`];
+	const from = path.join(layout.packageDir, "package.json");
+	for (const specifier of specifiers) {
+		let entry: string;
 		try {
-			const manifest: unknown = await Bun.file(path.join(dir, "package.json")).json();
-			if (isRecord(manifest) && manifest.name === specifier) return { root: dir, manifest };
-		} catch (error) {
-			if (!isEnoent(error)) throw error;
+			entry = Bun.resolveSync(specifier, from);
+		} catch {
+			continue;
 		}
-		const parent = path.dirname(dir);
-		if (parent === dir) break;
-		dir = parent;
+		// The entry lives inside the package; walk up to the manifest that names it.
+		let dir = path.dirname(entry);
+		while (true) {
+			try {
+				const manifest: unknown = await Bun.file(path.join(dir, "package.json")).json();
+				if (isRecord(manifest) && typeof manifest.name === "string" && specifiers.includes(manifest.name)) {
+					return { root: dir, manifest };
+				}
+			} catch (error) {
+				if (!isEnoent(error)) throw error;
+			}
+			const parent = path.dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
+		}
 	}
-	throw new Error(`Bundled Pi package manifest not found for ${specifier} (resolved to ${entry})`);
+	throw new Error(
+		`Bundled Pi package ${specifiers[0]} (or legacy ${specifiers[1]}) is not installed for ${layout.packageDir}`,
+	);
 }
 
 /**
@@ -201,15 +246,19 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 		if (!isRecord(manifest) || typeof manifest.name !== "string") {
 			throw new Error(`Bundled Pi package manifest has no name: ${manifestPath}`);
 		}
+		// Registry keys are canonical (`@marsai-org/*`): the compat layer remaps
+		// every historical scope onto them. The import specifiers stay the names
+		// the installed copy actually ships under, so the bundler resolves them.
+		const canonicalName = `@marsai-org/${pkg.marsName}`;
 		const exportsField = isRecord(manifest.exports) ? manifest.exports : {};
 		const rootSpecifier = pkg.rootShim ? shimSpecifier(pkg.rootShim, layout) : manifest.name;
-		addEntry(manifest.name, `bundled${pkg.identifier}`, rootSpecifier);
+		addEntry(canonicalName, `bundled${pkg.identifier}`, rootSpecifier);
 
 		for (const exportKey in exportsField) {
 			if (!exportKey.startsWith("./") || exportKey === "." || exportKey.includes("*")) continue;
 			const subpath = exportKey.slice(2);
-			const key = `${manifest.name}/${subpath}`;
-			addEntry(key, bindingForSubpath(pkg.identifier, subpath), key);
+			const key = `${canonicalName}/${subpath}`;
+			addEntry(key, bindingForSubpath(pkg.identifier, subpath), `${manifest.name}/${subpath}`);
 		}
 
 		for (const exportKey in exportsField) {
@@ -248,8 +297,8 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 					if (segments.some(segment => segment.startsWith(".") || segment.startsWith("_"))) continue;
 					if (!isSafeWildcardBasename(segments.at(-1) ?? "")) continue;
 					const subpath = `${pattern.exportPrefix}${basename}${pattern.exportSuffix}`;
-					const key = `${manifest.name}/${subpath}`;
-					addEntry(key, bindingForSubpath(pkg.identifier, subpath), key);
+					const key = `${canonicalName}/${subpath}`;
+					addEntry(key, bindingForSubpath(pkg.identifier, subpath), `${manifest.name}/${subpath}`);
 				}
 			} catch (error) {
 				if (!isEnoent(error)) throw error;

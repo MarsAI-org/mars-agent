@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseCodeStatus } from "@marsai-org/natives";
-import { computeRepairRegion, repairParseRegression } from "./auto-repair";
+import { computeRepairRegion, repairParseRegression } from "../../src/edit/auto-repair";
 
 const PATH = "/repo/src/sample.ts";
 

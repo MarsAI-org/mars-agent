@@ -950,7 +950,7 @@
 		// survives innerHTML serialization and cloneNode round trips.
 
 		const TOOL_VIEW_DATA = new Map();
-		globalThis.__OMP_TOOL_VIEW_DATA = TOOL_VIEW_DATA;
+		globalThis.__MARS_TOOL_VIEW_DATA = TOOL_VIEW_DATA;
 		let toolViewSeq = 0;
 
 		function renderToolCall(call, sctx, blockId) {

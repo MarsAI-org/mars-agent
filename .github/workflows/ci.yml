@@ -753,13 +753,17 @@ jobs:
       timeout-minutes: 15
       steps:
          - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-         - uses: actions/setup-python@v5
+         - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.5.0
            with:
               python-version: "3.12"
          - name: Install packages
            # robomp depends on the SDK by name, so install the local checkout,
            # never a registry copy.
-           run: python -m pip install ./sdk/python/omp-rpc "./python/robomp[dev]"
+           run: python -m pip install ./sdk/python/omp-rpc "./python/robomp[dev]" ruff
+         - name: Lint
+           run: |
+              ruff check python sdk/python
+              ruff format --check python sdk/python
          - name: Run suites
            # Two separate invocations, not one: both trees ship a `tests`
            # package, so a single pytest run imports whichever it saw first and

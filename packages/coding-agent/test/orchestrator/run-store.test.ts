@@ -316,3 +316,34 @@ describe("LiveSwarmRun registry", () => {
 		expect(getActiveSwarmRun()).toBeUndefined();
 	});
 });
+
+describe("run status classification", () => {
+	test("reports a budget stop as failed even though queued tasks were cancelled", async () => {
+		const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "mars-run-budget-status-"));
+		try {
+			const store = new SwarmRunStore({ baseDir, now: () => 1_000 });
+			const plan = samplePlan("run-budget");
+			await store.saveRunStart(plan, baseDir);
+			const outcomes = new Map<string, TaskOutcomeRecord>([
+				["setup", { state: "completed" }],
+				["service", { state: "cancelled" }],
+				["routes", { state: "cancelled" }],
+			]);
+			await store.saveRunComplete(
+				plan,
+				{
+					planId: plan.id,
+					stoppedReason: "token budget exceeded (10 >= 10)",
+					usage: sampleUsage(),
+					outcomes,
+					messages: [],
+				},
+				baseDir,
+			);
+
+			expect((await store.loadRun(plan.id))?.status).toBe("failed");
+		} finally {
+			await fs.rm(baseDir, { recursive: true, force: true });
+		}
+	});
+});

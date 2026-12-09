@@ -219,3 +219,20 @@ export function validateComboFile(raw: unknown): ComboFileValidationResult {
 
 	return { valid: errors.length === 0, combos, errors };
 }
+
+/**
+ * Validate an imported combo payload. Accepts everything {@link validateComboFile}
+ * accepts, plus a single bare combo definition (the shape `mars combo export`
+ * writes into a document, or a hand-written one-off combo).
+ */
+export function validateComboImport(raw: unknown): ComboFileValidationResult {
+	if (!Array.isArray(raw) && !(isRecord(raw) && Array.isArray(raw.combos))) {
+		const single = validateComboDefinition(raw, "combo");
+		return {
+			valid: single.valid,
+			combos: single.valid ? [single.combo] : [],
+			errors: single.valid ? [] : single.errors,
+		};
+	}
+	return validateComboFile(raw);
+}

@@ -1,4 +1,4 @@
-/** Maps omp's per-step transcript onto one stateful agy turn. */
+/** Maps mars's per-step transcript onto one stateful agy turn. */
 import { createHash } from "node:crypto";
 import { prompt, stableStringifyJson } from "@marsai-org/utils";
 import type { ContentBlock } from "@marsai-org/utils/acp";

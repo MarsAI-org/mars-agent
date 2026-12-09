@@ -2896,7 +2896,7 @@ function sendShellStreamExitFromResult(
 	}
 }
 
-/** Frames that mutate files: omp runs `edit`, `write` and `delete` alone. */
+/** Frames that mutate files: mars runs `edit`, `write` and `delete` alone. */
 const EXCLUSIVE_EXEC_CASES: Partial<Record<NonNullable<ExecServerMessage["message"]["case"]>, true>> = {
 	writeArgs: true,
 	deleteArgs: true,

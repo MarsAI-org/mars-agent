@@ -1,5 +1,4 @@
 /**
- * TODO(rebrand): no Mars domain decided — see HANDOFF.md
  * Regression for https://github.com/can1357/oh-my-pi/issues/3238.
  *
  * On macOS x64 (Intel), `mars stats` builds only the `modern`

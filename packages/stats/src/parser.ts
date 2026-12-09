@@ -836,21 +836,26 @@ export async function listSessionFolders(): Promise<string[]> {
 }
 
 /**
- * Name prefix of the scratch directories `omp gc --compress` creates beside
+ * Name prefix of the scratch directories `mars gc --compress` creates beside
  * the files it copies on APFS. Their `.jsonl` files are transient copies of
  * transcripts, never transcripts of their own; a killed run can leave one
- * behind until the next `omp gc --compress --apply` removes it.
+ * behind until the next `mars gc --compress --apply` removes it.
  */
 export const COMPRESS_SCRATCH_PREFIX = ".mars-gc-compress-";
 
+/** Scratch prefix from before the rebrand; still excluded so an old leftover is never read as a transcript. */
+export const LEGACY_COMPRESS_SCRATCH_PREFIX = ".omp-gc-compress-";
+
 /** Whether `relativePath` (from any ancestor directory) lies inside a compress scratch directory. */
 export function isCompressScratchPath(relativePath: string): boolean {
-	return relativePath.split(/[\\/]/).some(part => part.startsWith(COMPRESS_SCRATCH_PREFIX));
+	return relativePath
+		.split(/[\\/]/)
+		.some(part => part.startsWith(COMPRESS_SCRATCH_PREFIX) || part.startsWith(LEGACY_COMPRESS_SCRATCH_PREFIX));
 }
 
 /**
  * List all session files in a folder, excluding copies inside
- * `omp gc --compress` scratch directories.
+ * `mars gc --compress` scratch directories.
  */
 export async function listSessionFiles(folderPath: string): Promise<string[]> {
 	try {

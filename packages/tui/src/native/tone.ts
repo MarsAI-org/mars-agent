@@ -50,7 +50,7 @@ export function backgroundChrome(bg: ThemeBg | undefined): BackgroundChrome {
 	}
 }
 
-/** The omp theme colour an ANSI renderer draws a TSP tone with (the inverse of {@link colorTone}). */
+/** The mars theme colour an ANSI renderer draws a TSP tone with (the inverse of {@link colorTone}). */
 export function toneColor(tone: TspTone): ThemeColor {
 	switch (tone) {
 		case "neutral":

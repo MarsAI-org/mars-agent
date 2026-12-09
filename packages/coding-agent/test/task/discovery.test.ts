@@ -41,7 +41,7 @@ const CLAUDE_AGENT_MD = [
 ].join("\n");
 
 async function writeOmpPluginAgent(home: string): Promise<void> {
-	const userPluginsRoot = path.join(home, ".omp", "plugins");
+	const userPluginsRoot = path.join(home, ".mars", "plugins");
 	const pluginRoot = path.join(userPluginsRoot, "node_modules", "loom");
 	await fs.mkdir(path.join(pluginRoot, "agents"), { recursive: true });
 	await fs.writeFile(
@@ -91,9 +91,9 @@ async function writeOmpMarketplacePlugin(
 	const wantsOmp = options.manifest === "omp" || options.manifest === "both";
 	const wantsClaude = options.manifest === "claude" || options.manifest === "both";
 	if (wantsOmp) {
-		await fs.mkdir(path.join(pluginRoot, ".omp-plugin"), { recursive: true });
+		await fs.mkdir(path.join(pluginRoot, ".mars-plugin"), { recursive: true });
 		await fs.writeFile(
-			path.join(pluginRoot, ".omp-plugin", "plugin.json"),
+			path.join(pluginRoot, ".mars-plugin", "plugin.json"),
 			JSON.stringify({ name: options.agentName }),
 		);
 	}
@@ -105,7 +105,7 @@ async function writeOmpMarketplacePlugin(
 		);
 	}
 
-	const registryDir = path.join(home, ".omp", "plugins");
+	const registryDir = path.join(home, ".mars", "plugins");
 	await fs.mkdir(registryDir, { recursive: true });
 	await fs.writeFile(
 		path.join(registryDir, "installed_plugins.json"),
@@ -331,7 +331,7 @@ describe("discoverAgents", () => {
 	});
 
 	test("leaves Claude Code tool names untouched on an OMP-native plugin agent", async () => {
-		// Same frontmatter under `.omp-plugin/plugin.json`: OMP-native agents use
+		// Same frontmatter under `.mars-plugin/plugin.json`: Mars-native agents use
 		// OMP names, so only legacy-alias normalization applies.
 		enableProvider("claude-plugins");
 		await writeOmpMarketplacePlugin(tempHome, {

@@ -61,7 +61,7 @@ if (Bun.semver.order(Bun.version, MIN_BUN_VERSION) < 0) {
 }
 
 // On Windows `process.title` is the shared console title, not a process name
-// (see `setProcessName`): every omp child would retitle the pane's tab.
+// (see `setProcessName`): every mars child would retitle the pane's tab.
 if (process.platform !== "win32") {
 	try {
 		process.title = APP_NAME;
@@ -432,9 +432,9 @@ async function runIpcSubprocessWorker<In, Out>(
 
 /**
  * Hidden subcommand that boots the ONNX tiny-model worker for one model over
- * stdin/stdout; the daemon's `infer` units host it, shared by every omp
+ * stdin/stdout; the daemon's `infer` units host it, shared by every mars
  * process on the machine. It exists so `onnxruntime-node` (loaded transitively by
- * `@huggingface/transformers`) never runs in an omp address space — its NAPI
+ * `@huggingface/transformers`) never runs in a Mars address space — its NAPI
  * finalizer segfaults Bun on Windows (issue #1606).
  */
 async function runTinyWorker(): Promise<void> {
@@ -447,7 +447,7 @@ let runningCommand: string | undefined;
 
 /** Run the CLI with the given argv (no `process.argv` prefix). */
 export async function runCli(argv: string[]): Promise<void> {
-	// `omp zsh|bash|sh [args...]`: the whole argv belongs to the shell (`--help`,
+	// `mars zsh|bash|sh [args...]`: the whole argv belongs to the shell (`--help`,
 	// `--profile`, `-c` included), so it dispatches before profile bootstrap,
 	// prepaint, network setup and the command table.
 	if (isNativeShell(argv[0])) {
@@ -478,7 +478,7 @@ export async function runCli(argv: string[]): Promise<void> {
 			// invalid value to avoid an uncaught throw before this try/catch is in
 			// scope (see `readProfileFromEnvSafe` in dirs.ts), and callers may set
 			// MARS_PROFILE after importing this module (profile aliases/tests). Surfacing
-			// validation here turns `MARS_PROFILE=.. omp --version` into a clean error;
+			// validation here turns `MARS_PROFILE=.. mars --version` into a clean error;
 			// calling setProfile keeps every later path helper on the env-selected
 			// profile instead of the default agent directory.
 			setProfile(resolveProfileEnv(process.env.MARS_PROFILE, process.env.PI_PROFILE));
@@ -587,6 +587,11 @@ export async function runCli(argv: string[]): Promise<void> {
 		await runSmokeTest();
 		return;
 	}
+	if (resolvedArgv[0] === "--platform-check") {
+		const { runPlatformCheck } = await import("./platform-check");
+		await runPlatformCheck(resolvedArgv);
+		return;
+	}
 
 	try {
 		const [{ run }, { commands, resolveCliArgv }] = await Promise.all([
@@ -622,7 +627,7 @@ export async function runCli(argv: string[]): Promise<void> {
 if (isProcessEntry || !Bun.isMainThread) {
 	const postmortem: typeof Postmortem = require("@marsai-org/utils/postmortem.js");
 	postmortem.installProcessHandlers();
-	// A one-shot CLI run (`omp --help | head`, `omp --version | true`, `omp <sub> | grep -m1`)
+	// A one-shot CLI run (`mars --help | head`, `mars --version | true`, `mars <sub> | grep -m1`)
 	// whose stdout consumer closes before the write drains gets an EPIPE that Bun surfaces as
 	// an unhandled rejection. Treat a vanished stdout peer as an ordinary Unix disconnect
 	// (graceful exit) rather than the fatal path. Interactive launches register their own

@@ -39,6 +39,13 @@ omp_rpc = ["py.typed"]
 [tool.ruff.lint.per-file-ignores]
 "src/omp_rpc/_wire.py" = ["ALL"]
 "src/omp_rpc/_wire_runtime.py" = ["TRY004"]
+# The client owns child-process and socket lifecycles: teardown and notification
+# delivery must swallow arbitrary transport errors so one failure cannot strand
+# a process or drop a listener. Those broad catches are the contract.
+"src/omp_rpc/client.py" = ["BLE001", "S110", "S112"]
+# Tests intentionally probe every failure mode, including BaseException (a
+# worker killed mid-request) and nested context managers.
+"tests/test_client.py" = ["BLE001", "SIM117"]
 
 [tool.ruff.format]
 exclude = ["src/omp_rpc/_wire.py"]

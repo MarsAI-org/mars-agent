@@ -1,5 +1,5 @@
 /**
- * Shared wire types for the omp collab live-session protocol.
+ * Shared wire types for the mars collab live-session protocol.
  *
  * Dependency-free JSON shapes produced by `@marsai-org/coding-agent`
  * (`src/collab/protocol.ts` and friends). Browser and test clients import this
@@ -476,11 +476,17 @@ export function takeAutoRejoin(history: number[], now = Date.now()): boolean {
 	return true;
 }
 
-/** Default public relay; bare `<roomId>.<key>` links resolve against it. */
-export const DEFAULT_RELAY_URL = "wss://my.omp.sh";
+/**
+ * Default public relay. Mars does not operate one, so there is no default:
+ * set `collab.relayUrl` (or pass a relay inline) to enable `/collab`.
+ */
+export const DEFAULT_RELAY_URL = "";
 
-/** Default share viewer/upload base; `/share` links resolve against `<base>/<id>#<key>`. */
-export const DEFAULT_SHARE_URL = "https://my.omp.sh/s";
+/**
+ * Default share viewer/upload base. Mars does not operate one, so there is no
+ * default: set `share.serverUrl` to enable `/share`.
+ */
+export const DEFAULT_SHARE_URL = "";
 
 export interface ParsedCollabLink {
 	/** wss://host[:port]/r/<roomId> — no query, no fragment. */

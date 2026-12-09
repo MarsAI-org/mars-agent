@@ -319,13 +319,13 @@ export class SshProtocolHandler implements ProtocolHandler {
 		});
 		if (fileResult.truncated) {
 			throw new Error(
-				`ssh://: ${remotePath} exceeds the 1 MiB limit; ssh:// supports text files up to 1 MiB — use an sshfs mount for larger files`,
+				`ssh://: ${remotePath} exceeds the 1 MiB limit; ssh:// supports text files up to 1 MiB — use \`bash\` with a remote SSH command for larger files`,
 			);
 		}
 		const content = decodeUtf8Text(fileResult.bytes);
 		if (content === null) {
 			throw new Error(
-				`ssh://: ${remotePath} is a binary or non-UTF-8 file; ssh:// supports UTF-8 text only — use \`bash\` with a remote SSH command or an \`sshfs\` mount`,
+				`ssh://: ${remotePath} is a binary or non-UTF-8 file; ssh:// supports UTF-8 text only — use \`bash\` with a remote SSH command`,
 			);
 		}
 		// No `sourcePath`: keeps search on the virtual-resource path so the

@@ -1,5 +1,4 @@
 /**
- * TODO(rebrand): no Mars domain decided — see HANDOFF.md
  * Wire contract for Skillshare (`skills.omp.sh`): an npm-style registry for
  * Mars skills. Shared by the Mars CLI (`mars skill …`), the Go server
  * (`stencil/apps/skills`), and its web UI (which mirrors this file).
@@ -16,10 +15,10 @@
  */
 
 /**
- * Default registry; `skills.registryUrl` overrides it.
- * TODO(rebrand): upstream service URL pending domain decision — see HANDOFF.md and Issue #11.
+ * Default registry. Mars does not operate one, so there is no default: set
+ * `skills.registryUrl` to enable `mars skill`.
  */
-export const DEFAULT_SKILLS_URL = "https://skills.omp.sh";
+export const DEFAULT_SKILLS_URL = "";
 
 /** Scopes are Stencil usernames (or registry orgs): lowercase letters, digits, underscores; 3–32 chars. */
 export const SKILL_SCOPE_RE = /^[a-z0-9][a-z0-9_]{2,31}$/;
@@ -74,7 +73,6 @@ export const SKILL_HEADERS = {
 
 /**
  * Audience CI must request for GitHub Actions OIDC tokens.
- * TODO(rebrand): upstream service URL pending domain decision — see HANDOFF.md and Issue #11.
  */
 export const SKILLS_OIDC_AUDIENCE = "skills.omp.sh";
 

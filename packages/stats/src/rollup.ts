@@ -8,7 +8,7 @@
  * thousand rows.
  *
  * Freshness is trigger-driven: any INSERT/UPDATE/DELETE on the raw tables — from
- * this process, a sync worker, or another omp process sharing the database —
+ * this process, a sync worker, or another mars process sharing the database —
  * records the touched hour in `rollup_dirty`. {@link refreshRollups} recomputes
  * dirty hours newest-first in short immediate transactions.
  *
@@ -220,7 +220,7 @@ export function ensureRollupSchema(database: Database): void {
 	const fresh = readMeta(ROLLUP_VERSION_KEY) !== ROLLUP_VERSION;
 	const toolAgentFresh = fresh || readMeta(TOOL_AGENT_VERSION_KEY) !== TOOL_AGENT_VERSION;
 	// Steady state touches no schema: DDL on every open would contend with
-	// other omp processes writing the same database.
+	// other mars processes writing the same database.
 	if (!fresh && !toolAgentFresh && readMeta(TRIGGER_VERSION_KEY) === TRIGGER_VERSION) return;
 	database
 		.transaction(() => {

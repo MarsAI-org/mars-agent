@@ -266,7 +266,7 @@ export function renderSetupSplash(width: number, height: number, elapsedMs: numb
 let splashNode: NativeNode | undefined;
 
 /**
- * Native splash: omp's lockup as the welcome draws it (the builtin mark
+ * Native splash: mars's lockup as the welcome draws it (the builtin mark
  * drawing on beside the wordmark and version), centered, and a quiet Enter
  * hint pinned to the bottom. The water and starfield are cell paintings with
  * no semantic counterpart. A click anywhere sends `skip`.

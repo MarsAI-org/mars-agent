@@ -2,7 +2,7 @@
 	"type": "module",
 	"name": "@marsai-org/stats",
 	"version": "0.4.0",
-	"description": "Local observability dashboard for omp AI usage statistics",
+	"description": "Local observability dashboard for Mars AI usage statistics",
 	"homepage": "https://github.com/MarsAI-org/mars-agent#readme",
 	"author": {
 		"name": "Stencil Labs, Inc.",
@@ -28,7 +28,7 @@
 	"main": "./src/index.ts",
 	"types": "./src/index.ts",
 	"bin": {
-		"omp-stats": "./src/index.ts"
+		"mars-stats": "./src/index.ts"
 	},
 	"scripts": {
 		"gen:stats": "bun scripts/generate-client-bundle.ts --generate",

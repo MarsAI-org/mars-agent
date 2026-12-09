@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `DEFAULT_RELAY_URL`, `DEFAULT_SHARE_URL`, `DEFAULT_SKILLS_URL` and `DEFAULT_STREAM_URL` are now empty: Mars does not operate a hosted relay, share viewer, skill registry or stream server. Consumers must read the configured endpoint.
+
 ## [19.1.0] - 2026-11-21
 
 ### Added

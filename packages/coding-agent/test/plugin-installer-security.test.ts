@@ -129,9 +129,9 @@ describe("plugin installer & manager security guards", () => {
 		await new PluginManager(projectDir).uninstall("demo-plugin");
 
 		expect(commands).toEqual([
-			["bun", "install", "--", "demo-plugin"],
-			["bun", "uninstall", "--", "demo-plugin"],
-			["bun", "uninstall", "--", "demo-plugin"],
+			[process.execPath, "install", "--", "demo-plugin"],
+			[process.execPath, "uninstall", "--", "demo-plugin"],
+			[process.execPath, "uninstall", "--", "demo-plugin"],
 		]);
 	});
 });

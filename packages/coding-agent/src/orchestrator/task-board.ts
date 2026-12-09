@@ -7,7 +7,7 @@
  * the same start sequence, which is what the deterministic scheduling tests
  * assert.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 4 and 5.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 4 and 5.
  */
 
 import type { OrchestratorTask, TaskState } from "./types";
@@ -101,6 +101,39 @@ export class TaskBoard {
 			visit(id);
 		}
 		return result;
+	}
+
+	/** Unknown dependency references and dependency cycles currently on the board. */
+	validateGraph(): { unknown: Array<{ taskId: string; dependency: string }>; cycles: string[][] } {
+		const unknown: Array<{ taskId: string; dependency: string }> = [];
+		for (const id of this.#order) {
+			const entry = this.#entries.get(id)!;
+			for (const dependency of entry.task.dependencies) {
+				if (!this.#entries.has(dependency)) unknown.push({ taskId: id, dependency });
+			}
+		}
+
+		const state = new Map<string, 1 | 2>();
+		const stack: string[] = [];
+		const cycles: string[][] = [];
+		const visit = (id: string): void => {
+			const seen = state.get(id);
+			if (seen === 2) return;
+			if (seen === 1) {
+				const start = stack.indexOf(id);
+				if (start >= 0) cycles.push([...stack.slice(start), id]);
+				return;
+			}
+			state.set(id, 1);
+			stack.push(id);
+			for (const dependency of this.#entries.get(id)?.task.dependencies ?? []) {
+				if (this.#entries.has(dependency)) visit(dependency);
+			}
+			stack.pop();
+			state.set(id, 2);
+		};
+		for (const id of this.#order) visit(id);
+		return { unknown, cycles };
 	}
 
 	/** Move a task to a new state; returns false for unknown, equal, or invalid transitions. */

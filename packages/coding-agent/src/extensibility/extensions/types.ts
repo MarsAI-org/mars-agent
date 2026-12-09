@@ -400,7 +400,7 @@ export interface ExtensionUIContext {
 
 	/**
 	 * Ask the transcript presenters again for the blocks with these ids (`TranscriptBlock.id`)
-	 * and redraw those whose display changed. omp re-asks on its own only when a block's data
+	 * and redraw those whose display changed. mars re-asks on its own only when a block's data
 	 * changes; call this when the presenter's own state changes (an `agent_end` handler marking a
 	 * run's calls done, say). A changed block with rows already in terminal scrollback replays the
 	 * transcript once. Interactive mode only; a no-op elsewhere.
@@ -1858,7 +1858,7 @@ export type ExtensionServiceTier<Family extends ServiceTierFamily> = Family exte
 /**
  * What holds a keyboard chord, as reported by {@link ExtensionAPI.getShortcutConflict}.
  *
- * - `reserved`: omp keeps the chord; a shortcut on it is never bound.
+ * - `reserved`: mars keeps the chord; a shortcut on it is never bound.
  * - `keybinding`: these keymap actions are bound to it in the main editor: `app.*` actions, which
  *   usually take the key first where they apply, and `tui.editor.*` / `tui.input.*` editing keys,
  *   which a shortcut on the chord would take over.
@@ -2068,7 +2068,7 @@ export interface ExtensionAPI {
 	 * What already holds `shortcut`, or `undefined` when it is free. Chords compare as the TUI matches
 	 * them (`alt+ctrl+x` is `ctrl+alt+x`; `?` also covers `shift+?`); this extension's own
 	 * registrations don't count. The first of `reserved`, `keybinding`, `extension` is reported.
-	 * Keybindings come from this session's TUI keymap (user remaps included), or omp's defaults
+	 * Keybindings come from this session's TUI keymap (user remaps included), or mars's defaults
 	 * without a TUI.
 	 *
 	 * Throws while extensions are loading, so call it from a handler, not the factory. Shortcuts are
@@ -2117,7 +2117,7 @@ export interface ExtensionAPI {
 	 * Presenters are asked in extension load order, the first answer other than `undefined` wins;
 	 * a suspended extension's presenter is skipped. One that throws or answers anything but a
 	 * {@link TranscriptPresentation} (a Promise included) is reported once and draws the block in
-	 * full. Never mutate the block's `args` or `result`: they are omp's live objects. omp may ask
+	 * full. Never mutate the block's `args` or `result`: they are mars's live objects. mars may ask
 	 * again at any time (a transcript rebuild, a data change) and keeps no earlier answer: answer
 	 * from the block and the extension's own state only, keyed by block id rather than by run. A
 	 * block the user expanded is always drawn in full, and `display.hideToolActivity` still hides
@@ -2507,7 +2507,7 @@ export interface ExtensionContextActions {
 	getPendingPlanReview?: () => PlanReviewRequestedEvent | undefined;
 	openPlanReview?: () => Promise<boolean>;
 	sessionModes?: ExtensionSessionModes;
-	/** The host's effective keymap, user remaps included; omitted outside the TUI, where omp's default keymap applies. */
+	/** The host's effective keymap, user remaps included; omitted outside the TUI, where mars's default keymap applies. */
 	keybindings?: KeybindingsManager;
 	getContextUsage: () => ContextUsage | undefined;
 	compact: (instructionsOrOptions?: string | CompactOptions) => Promise<void>;

@@ -101,12 +101,12 @@
 		"statusLineSubagents": "marsEmber",
 		"pythonMode": "yellow",
 		"btwMode": "marsEmber",
-		"link": "marsGlow"
+		"mdExtensionLink": "#eedeba"
 	},
 	"export": {
 		"pageBg": "#0b0e0d",
 		"cardBg": "#111614",
-		"infoBg": "#151b18"
+		"infoBg": "#1b231f"
 	},
 	"terminal": {
 		"background": "#0b0e0d",

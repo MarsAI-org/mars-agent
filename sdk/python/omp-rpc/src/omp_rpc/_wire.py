@@ -654,7 +654,7 @@ class SessionState:
     configured_thinking_level: ConfiguredThinkingLevel | None = None
     """The user's thinking selector: `auto` while auto mode picks the effort, else `thinkingLevel`."""
     thinking_levels: tuple[ConfiguredThinkingLevel, ...] | None = None
-    """Selectors the active model accepts, as omp's thinking selector lists them: `off`, `auto`, then its efforts."""
+    """Selectors the active model accepts, as mars's thinking selector lists them: `off`, `auto`, then its efforts."""
     is_streaming: bool = False
     is_compacting: bool = False
     steering_mode: QueueMode = "one-at-a-time"
@@ -768,7 +768,7 @@ class ModelPickerRole:
 
 @dataclass(slots=True, frozen=True, kw_only=True)
 class ModelPickerRow:
-    """One row of omp's session model picker."""
+    """One row of mars's session model picker."""
     provider: str
     id: str
     name: str
@@ -1345,7 +1345,7 @@ class PromptError:
     model: str | None = None
     http_status: int | None = None
     code: Literal["cost_cap"] | None = None
-    """`cost_cap`: the session reached `session.maxCost` (`--max-cost`) and omp did not send the next request."""
+    """`cost_cap`: the session reached `session.maxCost` (`--max-cost`) and mars did not send the next request."""
 
 
 @dataclass(slots=True, frozen=True, kw_only=True)
@@ -3721,7 +3721,7 @@ class WireClient:
         return required(expect_object(self._command("get_available_models", params), "get_available_models"), "models", array(parse_model_info), "get_available_models")
 
     def get_model_picker(self, *, query: str | None = None, limit: int | None = None) -> ModelPickerResult:
-        """Model picker rows ordered and ranked as omp's session model picker shows them; a query starting with `@` lists quick roles."""
+        """Model picker rows ordered and ranked as mars's session model picker shows them; a query starting with `@` lists quick roles."""
         params: dict[str, object] = {}
         if query is not None:
             params["query"] = query

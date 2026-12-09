@@ -2223,7 +2223,7 @@ export class PlanReviewOverlay implements Component {
 				this.#setAnnotationNote(event.comment, "");
 				return;
 			case "action":
-				// While a note is drafted in omp's editor, the draft owns the sheet.
+				// While a note is drafted in mars's editor, the draft owns the sheet.
 				if (!this.#annotating && !this.#annotationChooser) this.#handleNativeAction(event.key, event.act);
 				return;
 		}

@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@d698718aa798980d17dd749f03beae0b51183399 # v31
         with:
           extra_nix_config: |
             accept-flake-config = true

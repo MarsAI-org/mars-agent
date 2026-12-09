@@ -636,7 +636,7 @@ const KNOWN_TERMINALS = Object.freeze({
 	rex: new TerminalInfo("rex", ImageProtocol.Kitty, true, true),
 	// Tern (Stencil's terminal, `stencil-term`) sets TERM_PROGRAM=tern and
 	// implements Kitty graphics (Unicode placeholders included), OSC 8 and
-	// OSC 9/99 notifications. Whether omp renders natively (Tern Surface
+	// OSC 9/99 notifications. Whether mars renders natively (Tern Surface
 	// Protocol) is decided by the `hello` handshake alone, never by this identity.
 	tern: new TerminalInfo("tern", ImageProtocol.Kitty, true, true, NotifyProtocol.Osc99),
 	// Monstar (rockorager/monstar) is a Wayland terminal built on libghostty. It
@@ -649,7 +649,7 @@ const KNOWN_TERMINALS = Object.freeze({
 	// gets the Ghostty progress keepalive. The Ghostty initial image delay stays
 	// Ghostty-only: it works around a Ghostty app startup race, not libghostty.
 	// Monstar turns OSC 9 into a D-Bus notification with a default action;
-	// activating it focuses the Monstar window. The BEL path uses omp's own
+	// activating it focuses the Monstar window. The BEL path uses mars's own
 	// `notify-send` fallback instead, which cannot focus a window.
 	monstar: new TerminalInfo("monstar", ImageProtocol.Kitty, true, true, NotifyProtocol.Osc9, false, false, false, 2),
 });
@@ -1479,7 +1479,7 @@ const OSC99_UNSAFE = /[\x00-\x1f\x7f\x80-\x9f]/u;
 const OSC99_MAX_PAYLOAD_BYTES = 2048;
 const OSC99_APP_NAME = "Mars";
 // Kitty matches notification ids across its whole process, not per window, so
-// a bare counter would collide between omp sessions sharing one kitty instance
+// a bare counter would collide between mars sessions sharing one kitty instance
 // and turn a new notification into a silent replacement of another session's.
 const OSC99_ID_PREFIX = `omp-${crypto.randomUUID().slice(0, 8)}`;
 let nextOsc99NotificationId = 1;

@@ -1,6 +1,6 @@
 ---
 name: authoring-hooks
-description: Use when creating a new omp hook. Covers HookAPI, event catalog, blocking/overriding tool calls, and context modification.
+description: Use when creating a new mars hook. Covers HookAPI, event catalog, blocking/overriding tool calls, and context modification.
 ---
 
 # Authoring Hooks
@@ -12,9 +12,9 @@ Hooks are event-driven interceptors that run alongside the agent loop. They are 
 ## Factory signature
 
 ```ts
-import type { HookAPI } from "@oh-my-pi/pi-coding-agent/extensibility/hooks";
+import type { HookAPI } from "@marsai-org/coding-agent/extensibility/hooks";
 
-export default function myHook(omp: HookAPI): void {
+export default function myHook(mars: HookAPI): void {
 	omp.on("tool_call", async (event, ctx) => {
 		// intercept every tool call
 	});
@@ -26,7 +26,7 @@ The default export must be a function (not a class). It receives a `HookAPI` ins
 Alternatively, using `ExtensionAPI` (preferred):
 
 ```ts
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI } from "@marsai-org/coding-agent";
 
 export default function myExtension(pi: ExtensionAPI): void {
 	pi.on("tool_call", async (event, ctx) => {
@@ -160,9 +160,9 @@ Contract:
 This narrow regex matches `rm -rf` followed by any absolute path, including `/tmp/example`. It is not a shell parser or a complete safety policy.
 
 ```ts
-import type { HookAPI } from "@oh-my-pi/pi-coding-agent/extensibility/hooks";
+import type { HookAPI } from "@marsai-org/coding-agent/extensibility/hooks";
 
-export default function rmRfBlocker(omp: HookAPI): void {
+export default function rmRfBlocker(mars: HookAPI): void {
 	omp.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "bash") return;
 
@@ -186,7 +186,7 @@ export default function rmRfBlocker(omp: HookAPI): void {
 ### 2. API-key redactor
 
 ```ts
-import type { HookAPI } from "@oh-my-pi/pi-coding-agent/extensibility/hooks";
+import type { HookAPI } from "@marsai-org/coding-agent/extensibility/hooks";
 
 // Common API-key shapes. Not exhaustive — providers using bespoke formats
 // (Anthropic `sk-ant-…`, JWT-style bearers, gateway-specific prefixes, etc.)
@@ -200,7 +200,7 @@ const SECRET_PATTERNS = [
 	/\b[a-zA-Z0-9_-]{20,}\s*=\s*["']?[a-zA-Z0-9._/+=-]{20,}["']?/g,
 ];
 
-export default function apiKeyRedactor(omp: HookAPI): void {
+export default function apiKeyRedactor(mars: HookAPI): void {
 	omp.on("tool_result", async event => {
 		if (event.isError) return;
 
@@ -226,9 +226,9 @@ export default function apiKeyRedactor(omp: HookAPI): void {
 ### 3. Context filter
 
 ```ts
-import type { HookAPI } from "@oh-my-pi/pi-coding-agent/extensibility/hooks";
+import type { HookAPI } from "@marsai-org/coding-agent/extensibility/hooks";
 
-export default function contextFilter(omp: HookAPI): void {
+export default function contextFilter(mars: HookAPI): void {
 	omp.on("context", async event => {
 		const MAX_TOOL_OUTPUT_CHARS = 8_000;
 

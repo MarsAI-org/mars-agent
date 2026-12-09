@@ -1,5 +1,5 @@
 /**
- * Harness documentation index for the `mars://` protocol (`omp://` is an alias).
+ * Harness documentation index for the `mars://` protocol (`mars://` is an alias).
  *
  * Compiled binaries and the prepacked npm bundle inline a compressed index of the
  * docs (injected via `process.env.PI_DOCS_EMBED` at build time). The format is two lines:
@@ -168,7 +168,7 @@ export function getDocFilenames(): readonly string[] {
 /**
  * Filesystem root backing the corpus when the active index was read from disk
  * (a monorepo checkout), or `null` when it came from an embed, the shipped
- * bundle file, or nowhere. Renderers use this to decide whether an `omp://`
+ * bundle file, or nowhere. Renderers use this to decide whether a `mars://`
  * URL has a real file to link to: probing `docs/` unconditionally would
  * resolve into the consumer's own tree (their project's `docs/settings.md`,
  * `node_modules/docs`) on installs where the corpus is embedded.

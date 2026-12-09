@@ -48,11 +48,11 @@ CustomTool.execute(toolCallId, params, onUpdate, ctx, signal)
 `discoverAndLoadCustomTools(configuredPaths, cwd, builtInToolNames, pushPendingAction?, agentDir?)` merges:
 
 1. Capability providers (`toolCapability`), including:
-   - Native OMP config (`<agentDir>/tools`, default `~/.omp/agent/tools`; `.omp/tools`)
+   - Native OMP config (`<agentDir>/tools`, default `~/.mars/agent/tools`; `.mars/tools`)
    - Claude config (`<Claude config dir>/tools`, default `~/.claude/tools`; `.claude/tools`)
    - Codex config (`~/.codex/tools`, `.codex/tools`)
    - OMP package roots and Claude marketplace plugins
-2. Enabled installed plugin manifests (user `~/.omp/plugins` and the active project `.omp/plugins` registry via the plugin loader; project packages shadow same-named user packages)
+2. Enabled installed plugin manifests (user `~/.mars/plugins` and the active project `.mars/plugins` registry via the plugin loader; project packages shadow same-named user packages)
 3. Explicit configured paths passed to the loader
 
 ### Important behavior
@@ -71,7 +71,7 @@ CustomTool.execute(toolCallId, params, onUpdate, ctx, signal)
 A custom tool module must export a function (default export preferred):
 
 ```ts
-import type { CustomToolFactory } from "@oh-my-pi/pi-coding-agent";
+import type { CustomToolFactory } from "@marsai-org/coding-agent";
 
 const factory: CustomToolFactory = pi => ({
 	name: "repo_stats",
@@ -112,7 +112,7 @@ const factory: CustomToolFactory = pi => ({
 export default factory;
 ```
 
-Value imports of `@oh-my-pi/*` host packages (and their legacy `@mariozechner/*` / `@earendil-works/*` scopes) resolve to the copy omp itself runs, including in the compiled binary; the tool's other dependencies resolve from its own location. A tool module and its relative imports are evaluated once per process; each session calls the factory again.
+Value imports of legacy `@oh-my-pi/*` host packages (and their legacy `@mariozechner/*` / `@earendil-works/*` scopes) resolve to the copy mars itself runs, including in the compiled binary; the tool's other dependencies resolve from its own location. A tool module and its relative imports are evaluated once per process; each session calls the factory again.
 
 Parameter schemas may use the Zod-compatible omptype builder (`pi.zod`), native omptype builder (`pi.arktype`), or legacy-compatible TypeBox shim (`pi.typebox`) and flow through the shared validation/wire pipeline.
 
@@ -134,7 +134,7 @@ From `types.ts` and `loader.ts`:
 - `arktype`: injected omptype `type(...)` builder
 - `zod`: injected Zod-compatible omptype builder
 - `typebox`: compatibility shim for legacy TypeBox-style schemas
-- `pi`: injected `@oh-my-pi/pi-coding-agent` exports
+- `pi`: injected `@marsai-org/coding-agent` exports
 - `pushPendingAction(action)`: stage a preview action that is finalized by running the `resolve` or `reject` command with a plain-text reason
 
 The loader starts with a no-op UI context and `hasUI: false`. Library hosts can

@@ -39,6 +39,8 @@ export class AuthBrokerRefresher {
 	readonly #now: () => number;
 	#timer: NodeJS.Timeout | undefined;
 	#running = false;
+	/** The sweep `start()`/the interval fired and no caller awaits; {@link drain} joins it. */
+	#inflight: Promise<void> | undefined;
 	#nextSweepAt: number;
 	constructor(opts: AuthBrokerRefresherOptions) {
 		this.#storage = opts.storage;
@@ -53,10 +55,20 @@ export class AuthBrokerRefresher {
 		// Refresh sweep is best-effort; kick once immediately so freshly-booted
 		// brokers don't hand out near-expired tokens for the first interval.
 		this.#nextSweepAt = this.#now();
-		void this.tick();
+		this.#startSweep();
 		this.#timer = setInterval(() => {
-			void this.tick();
+			this.#startSweep();
 		}, this.#refreshIntervalMs);
+	}
+
+	/** Start one sweep and remember it for {@link drain}; a sweep already running is reused. */
+	#startSweep(): void {
+		if (this.#inflight) return;
+		const run = this.tick();
+		this.#inflight = run;
+		void run.finally(() => {
+			if (this.#inflight === run) this.#inflight = undefined;
+		});
 	}
 
 	stop(): void {
@@ -64,6 +76,17 @@ export class AuthBrokerRefresher {
 			clearInterval(this.#timer);
 			this.#timer = undefined;
 		}
+	}
+
+	/**
+	 * Stop the timer and wait for the sweep in flight, if any. A shutdown must
+	 * call this before closing the credential store: a refresh whose provider
+	 * response lands during shutdown still writes the rotated token, and closing
+	 * the store first would drop that write and leave a spent refresh token.
+	 */
+	async drain(): Promise<void> {
+		this.stop();
+		while (this.#inflight) await this.#inflight;
 	}
 
 	getSchedule(): AuthBrokerRefresherSchedule {

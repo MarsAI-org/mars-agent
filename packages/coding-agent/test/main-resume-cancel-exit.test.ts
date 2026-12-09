@@ -59,10 +59,11 @@ describe("runRootCommand — startup --resume picker cancellation", () => {
 		const authStorage = await AuthStorage.create(path.join(sessionDir, "auth.db"));
 		const settings = Settings.isolated({ "marketplace.autoUpdate": "off" });
 
-		// --print keeps initTheme non-interactive so no global appearance/SIGWINCH
-		// listeners leak into the rest of the suite; the picker branch is gated on
-		// `resume === true`, not on interactivity, so it still runs.
-		const parsed = parseArgs(["--resume", "--print"]);
+		// The startup picker only runs on an interactive terminal; present one so
+		// this covers the cancel branch instead of the non-interactive guard.
+		const parsed = parseArgs(["--resume"]);
+		const wasTTY = process.stdin.isTTY;
+		Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
 		parsed.noExtensions = true;
 		parsed.noSkills = true;
 		parsed.noRules = true;
@@ -80,7 +81,7 @@ describe("runRootCommand — startup --resume picker cancellation", () => {
 		let pickerCalled = false;
 		let thrown: unknown;
 		try {
-			await runRootCommand(parsed, ["--resume", "--print"], {
+			await runRootCommand(parsed, ["--resume"], {
 				discoverAuthStorage: async () => authStorage,
 				settings,
 				selectSession: async () => {
@@ -91,6 +92,7 @@ describe("runRootCommand — startup --resume picker cancellation", () => {
 		} catch (err) {
 			thrown = err;
 		} finally {
+			Object.defineProperty(process.stdin, "isTTY", { value: wasTTY, configurable: true });
 			vi.restoreAllMocks();
 			authStorage.close();
 		}

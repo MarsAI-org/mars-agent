@@ -104,6 +104,9 @@ function normalizeRelayOrigin(relayUrl: string): { origin: string } | { error: s
  * (`base64url(key ∥ writeToken)`); read-only (view) links carry the bare key.
  */
 export function formatCollabLink(relayUrl: string, roomId: string, key: Uint8Array, writeToken?: Uint8Array): string {
+	if (!relayUrl.trim()) {
+		throw new Error("No collab relay configured. Pass a relay URL or set `collab.relayUrl`.");
+	}
 	const normalized = normalizeRelayOrigin(relayUrl);
 	if ("error" in normalized) throw new Error(normalized.error);
 	let secret = key;
@@ -124,9 +127,16 @@ export function parseCollabLink(link: string): ParsedCollabLink | { error: strin
 	// Lenient input: terminals that open OSC 8 links through strict URL stacks
 	// (macOS Foundation) percent-encode the legacy second `#` to `%23`.
 	let text = link.trim().replace(/%23/gi, "#");
-	// Bare `<roomId>.<key>` (legacy `<roomId>#<key>`) → default relay.
+	// Bare `<roomId>.<key>` (legacy `<roomId>#<key>`) → default relay, when one is configured.
 	const bare = BARE_LINK_RE.exec(text);
-	if (bare) text = `${DEFAULT_RELAY_URL}/r/${bare[1]}.${bare[2]}`;
+	if (bare) {
+		if (!DEFAULT_RELAY_URL) {
+			return {
+				error: "Collab link is missing its relay host. Paste the full link or set `collab.relayUrl` and retry.",
+			};
+		}
+		text = `${DEFAULT_RELAY_URL}/r/${bare[1]}.${bare[2]}`;
+	}
 	// Scheme-less `host[:port]/r/…` → wss.
 	else if (!text.includes("://")) text = `wss://${text}`;
 	let url: URL;
@@ -137,6 +147,16 @@ export function parseCollabLink(link: string): ParsedCollabLink | { error: strin
 	}
 	if ((url.protocol === "http:" || url.protocol === "https:") && url.hash) {
 		const inner = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+		// The page is served by the relay: a bare room in its fragment names that
+		// relay, which keeps legacy web deep links working without a global default.
+		const bareInner = BARE_LINK_RE.exec(inner);
+		if (bareInner) {
+			const origin = normalizeRelayOrigin(url.origin);
+			if (!("error" in origin)) {
+				const parsed = parseCollabLink(`${origin.origin}/r/${bareInner[1]}.${bareInner[2]}`);
+				if (!("error" in parsed)) return parsed;
+			}
+		}
 		const parsed = parseCollabLink(inner);
 		if (!("error" in parsed)) return parsed;
 	}

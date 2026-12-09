@@ -68,7 +68,11 @@ export interface ActiveExposure {
 }
 
 const READY_TIMEOUT_MS = 30_000;
-const HEALTH_PATH = "/.well-known/mars-blob-health";
+/**
+ * Health endpoint the local blob server answers and exposure adapters probe.
+ * One constant so the served route and the probe cannot drift apart.
+ */
+export const BLOB_HEALTH_PATH = "/.well-known/mars-blob-health";
 const DEFAULT_HEALTH_ATTEMPTS = 5;
 const MAX_HEALTH_ATTEMPTS = 10;
 const DEFAULT_HEALTH_BACKOFF_MS = 250;
@@ -189,7 +193,7 @@ export async function probeExposureHealth(
 	const attempts = Math.max(1, boundedInteger(options.attempts, DEFAULT_HEALTH_ATTEMPTS, MAX_HEALTH_ATTEMPTS));
 	const backoffMs = boundedInteger(options.backoffMs, DEFAULT_HEALTH_BACKOFF_MS, MAX_HEALTH_BACKOFF_MS);
 	const timeoutMs = Math.max(1, boundedInteger(options.timeoutMs, DEFAULT_HEALTH_TIMEOUT_MS, MAX_HEALTH_TIMEOUT_MS));
-	const healthUrl = new URL(HEALTH_PATH, `${normalizeBaseUrl(baseUrl)}/`);
+	const healthUrl = new URL(BLOB_HEALTH_PATH, `${normalizeBaseUrl(baseUrl)}/`);
 	const destination = healthUrl.origin;
 	let finalStatus = "request failed";
 
@@ -256,6 +260,7 @@ async function spawnUrlTunnel(
 	argv: string[],
 	extract: (line: string) => string | null,
 	readyPattern?: RegExp,
+	extraEnv?: Readonly<Record<string, string>>,
 ): Promise<{ proc: Bun.Subprocess; baseUrl: string }> {
 	const logPath = path.join(
 		os.tmpdir(),
@@ -264,55 +269,74 @@ async function spawnUrlTunnel(
 	const fd = fs.openSync(logPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
 	let proc: Bun.Subprocess;
 	try {
-		proc = Bun.spawn(argv, { env: { ...spawn.env }, stdin: "ignore", stdout: fd, stderr: fd, cwd: spawn.cwd });
+		proc = Bun.spawn(argv, {
+			env: { ...spawn.env, ...extraEnv },
+			stdin: "ignore",
+			stdout: fd,
+			stderr: fd,
+			cwd: spawn.cwd,
+		});
 	} catch (error) {
 		fs.closeSync(fd);
 		removeLogFile(logPath);
 		throw error;
 	}
 	fs.closeSync(fd);
-	void proc.exited.then(() => removeLogFile(logPath));
+	// A tunnel that exits after this function returned leaves its process behind;
+	// reap the log then. While the readiness loop is still polling it owns the
+	// file: deleting it here would race a fast tunnel that prints its URL and
+	// exits in the same poll window, losing the only copy of that output.
+	let pollSettled = false;
+	void proc.exited.then(() => {
+		if (pollSettled) removeLogFile(logPath);
+	});
 
 	const deadline = Date.now() + READY_TIMEOUT_MS;
 	let scanned = 0;
 	let baseUrl: string | undefined;
-	while (Date.now() < deadline) {
-		// Capture exit before reading: a process observed dead here cannot write
-		// after the read below, so that read sees its final output. Checking exit
-		// after the read races a fast tunnel that prints its URL and then exits.
-		const exitCode = proc.exitCode;
-		let text = "";
-		try {
-			text = await Bun.file(logPath).text();
-		} catch {
-			// Log file not flushed yet; keep polling.
-		}
-		if (text.length > scanned) {
-			if (baseUrl === undefined) {
-				for (const line of text.slice(scanned).split("\n")) {
-					const url = extract(line);
-					if (url) {
-						baseUrl = normalizeBaseUrl(url);
-						break;
+	try {
+		while (Date.now() < deadline) {
+			// Capture exit before reading: a process observed dead here cannot write
+			// after the read below, so that read sees its final output. Checking exit
+			// after the read races a fast tunnel that prints its URL and then exits.
+			const exitCode = proc.exitCode;
+			let text = "";
+			try {
+				text = await Bun.file(logPath).text();
+			} catch {
+				// Log file not flushed yet; keep polling.
+			}
+			if (text.length > scanned) {
+				if (baseUrl === undefined) {
+					for (const line of text.slice(scanned).split("\n")) {
+						const url = extract(line);
+						if (url) {
+							baseUrl = normalizeBaseUrl(url);
+							break;
+						}
 					}
+					scanned = text.lastIndexOf("\n") + 1;
 				}
-				scanned = text.lastIndexOf("\n") + 1;
+				// The URL banner can precede edge registration (cloudflared prints the
+				// hostname before any connection is live); wait for the ready marker.
+				if (baseUrl !== undefined && (!readyPattern || readyPattern.test(text))) {
+					// The exited hook skipped its cleanup while this loop was polling.
+					if (exitCode !== null) removeLogFile(logPath);
+					return { proc, baseUrl };
+				}
 			}
-			// The URL banner can precede edge registration (cloudflared prints the
-			// hostname before any connection is live); wait for the ready marker.
-			if (baseUrl !== undefined && (!readyPattern || readyPattern.test(text))) {
-				return { proc, baseUrl };
+			if (exitCode !== null) {
+				removeLogFile(logPath);
+				throw new Error(`${argv[0]} exited with code ${exitCode} before reporting a tunnel URL`);
 			}
+			await Bun.sleep(150);
 		}
-		if (exitCode !== null) {
-			removeLogFile(logPath);
-			throw new Error(`${argv[0]} exited with code ${exitCode} before reporting a tunnel URL`);
-		}
-		await Bun.sleep(150);
+		killTunnelProcess(proc);
+		removeLogFile(logPath);
+		throw new Error(`${argv[0]} did not report a tunnel URL within ${READY_TIMEOUT_MS / 1000}s`);
+	} finally {
+		pollSettled = true;
 	}
-	killTunnelProcess(proc);
-	removeLogFile(logPath);
-	throw new Error(`${argv[0]} did not report a tunnel URL within ${READY_TIMEOUT_MS / 1000}s`);
 }
 
 function processExposure(kind: ExposureKind, baseUrl: string, proc: Bun.Subprocess): ActiveExposure {
@@ -496,9 +520,16 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 			if (!server) throw new Error('imageUrls exposure "bore" requires options.server');
 			const secret = credentialString(config, "secret");
 			const binary = requireBinary(spawn, "bore");
+			// The secret goes through the environment: argv is visible to every
+			// process on the host (`ps`), the child's env is not.
 			const argv = [binary, "local", String(port), "--to", server];
-			if (secret) argv.push("--secret", secret);
-			const { proc, baseUrl } = await spawnUrlTunnel(spawn, argv, line => parseBoreUrl(line, server));
+			const { proc, baseUrl } = await spawnUrlTunnel(
+				spawn,
+				argv,
+				line => parseBoreUrl(line, server),
+				undefined,
+				secret ? { BORE_SECRET: secret } : undefined,
+			);
 			return processExposure("bore", baseUrl, proc);
 		}
 		case "named-cloudflared": {
@@ -508,7 +539,7 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 			const token = credentialString(config, "tunnelToken");
 			let args: string[];
 			if (token) {
-				args = ["tunnel", "--no-autoupdate", "run", "--token", token];
+				args = ["tunnel", "--no-autoupdate", "run"];
 			} else {
 				const configFile = optionString(config, "configFile");
 				const tunnelName = optionString(config, "tunnelName");
@@ -526,12 +557,18 @@ export async function startExposure(config: ExposureConfig, port: number): Promi
 				argv,
 				() => baseUrl,
 				/Registered tunnel connection|Connection [a-z0-9-]+ registered/i,
+				token ? { TUNNEL_TOKEN: token } : undefined,
 			);
 			return processExposure("named-cloudflared", baseUrl, proc);
 		}
 		case "ssh": {
 			if (!config.publicBaseUrl) throw new Error('imageUrls exposure "ssh" requires imageUrls.publicBaseUrl');
 			if (!config.sshTarget) throw new Error('imageUrls exposure "ssh" requires imageUrls.sshTarget');
+			// A leading dash would be parsed by ssh as an option (`-oProxyCommand=…`
+			// runs a local command), so the target is a plain `[user@]host` only.
+			if (config.sshTarget.startsWith("-")) {
+				throw new Error('imageUrls.sshTarget must not start with "-"');
+			}
 			const binary = requireBinary(spawn, "ssh");
 			const remotePort = config.sshRemotePort ?? 8787;
 			const proc = Bun.spawn(

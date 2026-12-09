@@ -1,6 +1,6 @@
 # Natives Binding Contract (JavaScript/TypeScript Side)
 
-This page defines the public JS/TS boundary between `@oh-my-pi/pi-natives` callers and its N-API addon. The authoritative public root surface is `packages/natives/native/index.d.ts` plus the explicit ESM exports in `native/index.js`; Rust internals not present there are not package API.
+This page defines the public JS/TS boundary between `@marsai-org/natives` callers and its N-API addon. The authoritative public root surface is `packages/natives/native/index.d.ts` plus the explicit ESM exports in `native/index.js`; Rust internals not present there are not package API.
 
 ## Contract layers
 
@@ -17,14 +17,14 @@ There is no `NativeBindings` declaration-merging lifecycle or `packages/natives/
 
 | Entry                            | Public values                                                                                                                                                                                                                                            |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@oh-my-pi/pi-natives`           | Generated root classes, functions, and enum objects from `native/index.js` / `index.d.ts`. Importing is eager.                                                                                                                                           |
-| `@oh-my-pi/pi-natives/desktop`   | `createDesktopSession(options): DesktopSession`, `desktopEscapeStops(key): number`, `forgetDesktopEscapeStops(key): void`, `closeDesktopEventTaps(): void`, and `desktopWindowRoster(): DesktopRosterWindow[]`; addon load is deferred until invocation. |
-| `@oh-my-pi/pi-natives/clipboard` | `copyToClipboard(text)` and `readImageFromClipboard()` plus the `ClipboardImage` type; addon load is deferred until invocation.                                                                                                                          |
+| `@marsai-org/natives`           | Generated root classes, functions, and enum objects from `native/index.js` / `index.d.ts`. Importing is eager.                                                                                                                                           |
+| `@marsai-org/natives/desktop`   | `createDesktopSession(options): DesktopSession`, `desktopEscapeStops(key): number`, `forgetDesktopEscapeStops(key): void`, `closeDesktopEventTaps(): void`, and `desktopWindowRoster(): DesktopRosterWindow[]`; addon load is deferred until invocation. |
+| `@marsai-org/natives/clipboard` | `copyToClipboard(text)` and `readImageFromClipboard()` plus the `ClipboardImage` type; addon load is deferred until invocation.                                                                                                                          |
 
 Two additional public subpaths are lazy:
 
-- `@oh-my-pi/pi-natives/path`: `expandWindowsLongPath(path)` and `getWindowsShortPath(path)`; native loading occurs only on Windows, while other platforms return the input unchanged.
-- `@oh-my-pi/pi-natives/vcs`: repository discovery/requirements (`git`, `repo`, `repoForDisplay`, `require`, `requireGit`, `gitInfo`, `jj`, `isPureJj`), clone/detach/patch helpers, VCS error predicates, and `watch`. Native-backed calls load and memoize the addon. `repoForDisplay` prefers Jujutsu on equal-root ties; `repo` retains Git-safe discovery precedence.
+- `@marsai-org/natives/path`: `expandWindowsLongPath(path)` and `getWindowsShortPath(path)`; native loading occurs only on Windows, while other platforms return the input unchanged.
+- `@marsai-org/natives/vcs`: repository discovery/requirements (`git`, `repo`, `repoForDisplay`, `require`, `requireGit`, `gitInfo`, `jj`, `isPureJj`), clone/detach/patch helpers, VCS error predicates, and `watch`. Native-backed calls load and memoize the addon. `repoForDisplay` prefers Jujutsu on equal-root ties; `repo` retains Git-safe discovery precedence.
 
 Do not import unexported `native/*` implementation paths from package consumers.
 
@@ -47,7 +47,7 @@ Do not import unexported `native/*` implementation paths from package consumers.
 | Conversion and rendering | `htmlToMarkdown`, `pdfToMarkdown`, `rasterizeSvg`, `encodeSixel`, `renderSnapcompactPng`, `snapcompactSupportedChars`                                                                | `html.rs`, `pdf.rs`, `svg.rs`, `sixel.rs`, `snapcompact.rs`           | mixed sync/promise                  |
 | Tokens and system        | `countTokens`, macOS appearance, cross-platform power exports, `getWorkProfile`, `deviceCheckGenerateToken`                                                                          | `tokens.rs`, `appearance.rs`, `power.rs`, `prof.rs`, `devicecheck.rs` | mixed                               |
 | Spelling (macOS)         | `macOSCheckSpelling`, `macOSAutocorrectWord`, `macOSSpellingGuesses`, `macOSSpellCheckerAvailable`                                                                                   | `spelling.rs`                                                         | mixed sync/promise                  |
-| Word prediction          | `TextPredictor` (`ngram`, `smollm`, and macOS-only `apple` engines; served to editors by the omp daemon's `predict` module)                                                          | `predict.rs`, `crates/predict`                                        | class/promises                      |
+| Word prediction          | `TextPredictor` (`ngram`, `smollm`, and macOS-only `apple` engines; served to editors by the mars daemon's `predict` module)                                                          | `predict.rs`, `crates/predict`                                        | class/promises                      |
 | Version control          | `vcsDiscover`, `vcsGitClone`, `vcsDetachGitDir`, `vcsJoinPatches`, `vcsValidateHunkSelections`, `VcsRepo`, `VcsGitRepo`, `VcsJjWorkspace`                                            | `vcs.rs`                                                              | mixed sync/promise                  |
 | Terminal output          | `TtyWriter`, `isolateThreadStartsFromConsole`                                                                                                                                        | `tty_writer.rs`, `console_threads.rs`                                 | class, sync                         |
 | Console input (Windows)  | `enableConsoleVtInput`, `restoreConsoleInputMode`, `translateWindowsAltGrSequence`                                                                                                   | `console_input.rs`, `altgr.rs`                                        | sync                                |

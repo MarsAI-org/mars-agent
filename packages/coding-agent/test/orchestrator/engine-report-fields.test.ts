@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { OrchestrationEngine, type EngineRunner, type Integrator } from "@marsai-org/coding-agent/orchestrator/engine";
-import { NoopVerifier } from "@marsai-org/coding-agent/orchestrator/verifier";
+import { NoopVerifier, type Verifier } from "@marsai-org/coding-agent/orchestrator/verifier";
 import type { OrchestratorPlan, WorkerOutcome } from "@marsai-org/coding-agent/orchestrator/types";
 
 const plan: OrchestratorPlan = {
@@ -80,12 +80,29 @@ describe("engine report fields", () => {
 				};
 			},
 		};
+		let patchVerifierCalls = 0;
+		const neverCalledVerifier: Verifier = {
+			async verify() {
+				patchVerifierCalls += 1;
+				return {
+					ok: false,
+					checks: [{ id: "chk", command: "exit 0", ok: false, exitCode: 1, output: "", durationMs: 0 }],
+					firstFailure: "chk",
+				};
+			},
+		};
 		const patchEngine = new OrchestrationEngine({
 			runner: patchRunner,
 			integrator: conflictIntegrator,
+			verifier: neverCalledVerifier,
+			verificationChecks: [{ id: "chk", command: "exit 0" }],
+			verificationRoot: process.cwd(),
 		});
 		const patchReport = await patchEngine.run(plan);
 		expect(patchReport.outcomes.get("t1")?.state).toBe("completed");
+		// The patch was never applied, so checks must not run against the parent.
+		expect(patchVerifierCalls).toBe(0);
+		expect(patchReport.outcomes.get("t1")?.verification).toBeUndefined();
 		expect(patchEngine.changesFor("t1")?.mergeSummary).toContain("/tmp/t1.patch");
 	});
 });

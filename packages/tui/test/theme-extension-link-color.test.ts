@@ -8,10 +8,11 @@ import type { ThemeJson } from "@marsai-org/tui/theme/schema";
 function darkWith(colors: Partial<ThemeJson["colors"]>, terminal?: ThemeJson["terminal"]): Theme {
 	const json = getBuiltinThemes().dark;
 	if (!json) throw new Error("dark theme unavailable");
-	return createTheme(
-		{ ...json, colors: { ...json.colors, ...colors }, terminal: terminal ?? json.terminal },
-		{ mode: "truecolor" },
-	);
+	const merged = { ...json.colors, ...colors };
+	// The built-in themes declare their own mdExtensionLink; omit it unless the
+	// test supplies one so the derivation path is the one under test.
+	if (!("mdExtensionLink" in colors)) delete (merged as Record<string, unknown>).mdExtensionLink;
+	return createTheme({ ...json, colors: merged, terminal: terminal ?? json.terminal }, { mode: "truecolor" });
 }
 
 describe("mdExtensionLink", () => {

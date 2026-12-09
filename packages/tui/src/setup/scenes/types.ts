@@ -47,8 +47,8 @@ export interface SetupHost extends SetupUiHost {
 	 */
 	openCustomEndpoint(): void;
 	/**
-	 * Whether this omp can install its own updates; false where something else
-	 * owns them: Tern (which updates its omp itself), Nix, a source checkout.
+	 * Whether this mars can install its own updates; false where something else
+	 * owns them: Tern (which updates its mars itself), Nix, a source checkout.
 	 */
 	canAutoUpdate(): Promise<boolean>;
 	saveAutoUpdate(enabled: boolean): Promise<void>;

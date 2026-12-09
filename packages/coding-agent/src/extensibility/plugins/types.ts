@@ -59,9 +59,9 @@ export interface PluginManifestCarrier {
 }
 
 /**
- * Resolve the plugin manifest from a package's `mars`, `omp`, or `pi` key.
+ * Resolve the plugin manifest from a package's `mars`, `mars`, or `pi` key.
  *
- * `mars` is canonical. `omp` is the pre-rebrand key and stays a fallback so an
+ * `mars` is canonical. `mars` is the pre-rebrand key and stays a fallback so an
  * installed plugin that has not migrated keeps loading; `pi` remains last for
  * packages authored for the original harness.
  */

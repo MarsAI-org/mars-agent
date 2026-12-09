@@ -129,7 +129,7 @@ a viewer link. Implementation: [`../packages/coding-agent/src/export/share.ts`](
 ### TUI phase 1: custom share handler (if present)
 
 The interactive TUI's `loadCustomShare()` checks the active agent directory
-(default `~/.omp/agent`) for the first existing candidate:
+(default `~/.mars/agent`) for the first existing candidate:
 
 - `share.ts`
 - `share.js`
@@ -174,7 +174,7 @@ For headless execution, or in the TUI only when no custom share handler is found
    (`[12B IV][ciphertext+tag]`).
 4. Upload target is chosen by `share.store`:
    - **Share server** (default, `store: "blob"`) — `POST <share.serverUrl>`
-     (default `https://my.omp.sh/s`) with the raw blob, capped at 1 MB.
+     (the configured `share.serverUrl`; no default) with the raw blob, capped at 1 MB.
      Oversized snapshots are trimmed until they fit: inline images first,
      then long strings (32,768 → 8,192 → 2,048 → 512 character caps), then
      oldest entries. If the reduced snapshot still exceeds the budget, sharing
@@ -469,7 +469,7 @@ replaced under a session that went on in a sibling (see above).
 `--restore [value]` selects and opens its session exactly as `--resume [value]`
 does, then, once the interactive TUI is up, goes on with what the session's last
 process left unfinished when it ended (`task/restore.ts`, `restoreSession`). Tern's
-session daemon relaunches omp panes with it after a crash: omp reports
+session daemon relaunches mars panes with it after a crash: mars reports
 `omp_restore=1` (OSC 1337 user variable) beside its session file to say it
 understands the flag. `/restart` relaunches with it too.
 

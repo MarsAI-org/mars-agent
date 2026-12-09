@@ -57,7 +57,7 @@ beforeEach(async () => {
 	vi.spyOn(piUtils, "getPluginsDir").mockReturnValue(path.join(root, "plugins"));
 	vi.spyOn(piUtils, "getPluginsNodeModules").mockReturnValue(path.join(root, "plugins", "node_modules"));
 	vi.spyOn(piUtils, "getPluginsPackageJson").mockReturnValue(path.join(root, "plugins", "package.json"));
-	vi.spyOn(piUtils, "getPluginsLockfile").mockReturnValue(path.join(root, "plugins", "omp-plugins.lock.json"));
+	vi.spyOn(piUtils, "getPluginsLockfile").mockReturnValue(path.join(root, "plugins", "mars-plugins.lock.json"));
 	vi.spyOn(piUtils, "getMarketplacesRegistryPath").mockReturnValue(path.join(root, "marketplaces.json"));
 	vi.spyOn(piUtils, "getProjectDir").mockReturnValue(path.join(root, "project"));
 	vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void stdout.push(args.map(String).join(" ")));

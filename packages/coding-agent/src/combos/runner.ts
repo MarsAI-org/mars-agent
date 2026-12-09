@@ -56,16 +56,18 @@ export function formatComboSummaryTag(combo: ModelCombo): string {
 	const primarySpec = combo.modelRoles.default ?? entries[0]?.[1] ?? "";
 	const primary = primarySpec ? shortModelName(primarySpec) : "unassigned";
 	const defaultFallbacks = combo.fallbackChains?.default?.length ?? 0;
-	const totalFallbacks = combo.fallbackChains
-		? Object.values(combo.fallbackChains).reduce((sum, chain) => sum + chain.length, 0)
+	const roleChainCount = combo.fallbackChains
+		? Object.entries(combo.fallbackChains).filter(([role, chain]) => role !== "default" && chain.length > 0).length
 		: 0;
-	const fbCount = defaultFallbacks > 0 ? defaultFallbacks : totalFallbacks;
 
 	const parts: string[] = [];
-	if (fbCount > 0) {
-		parts.push(`${primary} -> +${fbCount} ${fbCount === 1 ? "fallback" : "fallbacks"}`);
+	if (defaultFallbacks > 0) {
+		parts.push(`${primary} -> +${defaultFallbacks} ${defaultFallbacks === 1 ? "fallback" : "fallbacks"}`);
 	} else {
 		parts.push(primary);
+	}
+	if (defaultFallbacks === 0 && roleChainCount > 0) {
+		parts.push(`${roleChainCount} fallback ${roleChainCount === 1 ? "chain" : "chains"}`);
 	}
 	if (entries.length > 1) {
 		parts.push(`${entries.length} roles`);
@@ -256,13 +258,26 @@ export interface ModelComboSessionActivation {
 	readonly snapshot: ModelComboSessionSnapshot;
 }
 
+export interface ModelComboSessionOptions {
+	/**
+	 * Drop earlier runtime overrides before applying. Use when switching
+	 * combos outside the interactive controller, so a combo that declares no
+	 * fallback/retry/thinking value does not inherit the previous combo's.
+	 */
+	readonly replace?: boolean;
+}
+
 /**
  * Apply a combo as a session-scoped overlay. The live session sees its roles,
  * thinking level, fallback chains and retry ceiling, but nothing is written to
  * the user's config: a combo the user stops using cannot leave a fallback chain
  * behind in the defaults.
  */
-export function applyModelComboToSession(combo: ModelCombo, settings: Settings): ModelComboSessionActivation {
+export function applyModelComboToSession(
+	combo: ModelCombo,
+	settings: Settings,
+	options: ModelComboSessionOptions = {},
+): ModelComboSessionActivation {
 	const appliedThinkingLevel = resolveComboThinkingLevel(combo);
 	const appliedRoles = { ...combo.modelRoles };
 	const appliedFallbackChains: Record<string, string[]> = {};
@@ -284,9 +299,20 @@ export function applyModelComboToSession(combo: ModelCombo, settings: Settings):
 		retriesWereOverridden: cfgRetryMaxRetries.provenance(settings) === "runtime",
 	};
 
-	cfgModelRoles.override(settings, { ...snapshot.modelRoles, ...appliedRoles });
+	if (options.replace === true) {
+		// Switch profiles instead of layering: drop the previous combo's runtime
+		// overrides so fields the new combo omits fall back to the user's settings.
+		cfgModelRoles.clearOverride(settings);
+		cfgRetryFallbackChains.clearOverride(settings);
+		cfgDefaultThinkingLevel.clearOverride(settings);
+		cfgRetryMaxRetries.clearOverride(settings);
+	}
+
+	const baseRoles = cfgModelRoles.get(settings);
+	const baseChains = cfgRetryFallbackChains.get(settings);
+	cfgModelRoles.override(settings, { ...baseRoles, ...appliedRoles });
 	if (Object.keys(appliedFallbackChains).length > 0) {
-		cfgRetryFallbackChains.override(settings, { ...snapshot.fallbackChains, ...appliedFallbackChains });
+		cfgRetryFallbackChains.override(settings, { ...baseChains, ...appliedFallbackChains });
 	}
 	if (appliedThinkingLevel) cfgDefaultThinkingLevel.override(settings, appliedThinkingLevel);
 	if (appliedMaxRetries !== undefined) cfgRetryMaxRetries.override(settings, appliedMaxRetries);

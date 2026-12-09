@@ -163,13 +163,19 @@ function deriveRunStatus(
 		plan.tasks.every(task => tasks[task.id]?.state === "completed") &&
 		records.every(record => record.state === "completed");
 
+	const reason = report.stoppedReason?.toLowerCase() ?? "";
+	// Budget/lease/integration stops are failures even though the engine cancels
+	// whatever was still queued at the time.
+	if (/budget|exceeded|lease-stall|unresolvable|integration/.test(reason)) {
+		return "failed";
+	}
 	if (allCompleted && !report.stoppedReason) {
 		return "completed";
 	}
 	if (records.some(record => record.state === "failed")) {
 		return "failed";
 	}
-	if (report.stoppedReason?.toLowerCase().includes("cancel") || records.some(record => record.state === "cancelled")) {
+	if (reason.includes("cancel") || reason.includes("abort") || records.some(record => record.state === "cancelled")) {
 		return "cancelled";
 	}
 	if (report.stoppedReason) {

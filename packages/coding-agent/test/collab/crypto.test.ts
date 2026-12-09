@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { generateRoomKey, generateWriteToken, importRoomKey, open, seal } from "@marsai-org/coding-agent/collab/crypto";
 import {
 	type CollabFrame,
-	DEFAULT_RELAY_URL,
 	formatCollabLink,
 	formatCollabWebLink,
 	generateRoomId,
@@ -37,13 +36,14 @@ describe("collab crypto", () => {
 describe("collab link format", () => {
 	const key = generateRoomKey();
 	const roomId = generateRoomId();
+	const RELAY = "wss://relay.test";
 
-	it("collapses the default relay to a bare roomId.key link", () => {
-		const link = formatCollabLink(DEFAULT_RELAY_URL, roomId, key);
-		expect(link).toBe(`${roomId}.${Buffer.from(key).toString("base64url")}`);
+	it("formats a full relay link and parses it back", () => {
+		const link = formatCollabLink(RELAY, roomId, key);
+		expect(link).toBe(`relay.test/r/${roomId}.${Buffer.from(key).toString("base64url")}`);
 		const parsed = parseCollabLink(link);
 		if ("error" in parsed) throw new Error(parsed.error);
-		expect(parsed.wsUrl).toBe(`${DEFAULT_RELAY_URL}/r/${roomId}`);
+		expect(parsed.wsUrl).toBe(`${RELAY}/r/${roomId}`);
 		expect(parsed.roomId).toBe(roomId);
 		expect(parsed.key).toEqual(key);
 	});
@@ -82,10 +82,12 @@ describe("collab link format", () => {
 
 	it("accepts legacy #-separated links", () => {
 		const keyText = Buffer.from(key).toString("base64url");
+		// A bare `<roomId>#<key>` needs a configured default relay, which Mars
+		// does not ship. Full links keep the legacy `#` separator working.
+		expect("error" in parseCollabLink(`${roomId}#${keyText}`)).toBe(true);
 		for (const legacy of [
-			`${roomId}#${keyText}`,
 			`relay.example.com:8443/r/${roomId}#${keyText}`,
-			`https://my.omp.sh/#${roomId}#${keyText}`,
+			`https://relay.test/#relay.test/r/${roomId}#${keyText}`,
 		]) {
 			const parsed = parseCollabLink(legacy);
 			if ("error" in parsed) throw new Error(`${legacy}: ${parsed.error}`);
@@ -96,14 +98,14 @@ describe("collab link format", () => {
 
 	it("accepts %23-mangled legacy deep links (macOS Foundation re-encoding)", () => {
 		const keyText = Buffer.from(key).toString("base64url");
-		const parsed = parseCollabLink(`https://my.omp.sh/#${roomId}%23${keyText}`);
+		const parsed = parseCollabLink(`https://relay.test/#relay.test/r/${roomId}%23${keyText}`);
 		if ("error" in parsed) throw new Error(parsed.error);
-		expect(parsed.wsUrl).toBe(`${DEFAULT_RELAY_URL}/r/${roomId}`);
+		expect(parsed.wsUrl).toBe(`${RELAY}/r/${roomId}`);
 		expect(Buffer.from(parsed.key)).toEqual(Buffer.from(key));
 	});
 
 	it("renders web deep links that parse back to the same room", () => {
-		for (const relay of [DEFAULT_RELAY_URL, "wss://relay.example.com:8443", "ws://localhost:7475"]) {
+		for (const relay of [RELAY, "wss://relay.example.com:8443", "ws://localhost:7475"]) {
 			const webLink = formatCollabWebLink(relay, roomId, key);
 			const direct = parseCollabLink(formatCollabLink(relay, roomId, key));
 			const viaWeb = parseCollabLink(webLink);
@@ -159,20 +161,20 @@ describe("collab link format", () => {
 	});
 
 	it("parses the scheme-less display form of web deep links", () => {
-		const parsed = parseCollabLink(`my.omp.sh/#${formatCollabLink(DEFAULT_RELAY_URL, roomId, key)}`);
+		const parsed = parseCollabLink(`relay.test/#${formatCollabLink(RELAY, roomId, key)}`);
 		if ("error" in parsed) throw new Error(parsed.error);
-		expect(parsed.wsUrl).toBe(`${DEFAULT_RELAY_URL}/r/${roomId}`);
+		expect(parsed.wsUrl).toBe(`${RELAY}/r/${roomId}`);
 		expect(Buffer.from(parsed.key)).toEqual(Buffer.from(key));
 	});
 
 	it("embeds the write token in full links and omits it from view links", () => {
 		const token = generateWriteToken();
-		const full = parseCollabLink(formatCollabLink(DEFAULT_RELAY_URL, roomId, key, token));
+		const full = parseCollabLink(formatCollabLink(RELAY, roomId, key, token));
 		if ("error" in full) throw new Error(full.error);
 		expect(Buffer.from(full.key)).toEqual(Buffer.from(key));
 		expect(Buffer.from(full.writeToken ?? new Uint8Array())).toEqual(Buffer.from(token));
 
-		const view = parseCollabLink(formatCollabLink(DEFAULT_RELAY_URL, roomId, key));
+		const view = parseCollabLink(formatCollabLink(RELAY, roomId, key));
 		if ("error" in view) throw new Error(view.error);
 		expect(Buffer.from(view.key)).toEqual(Buffer.from(key));
 		expect(view.writeToken).toBeUndefined();
@@ -180,7 +182,7 @@ describe("collab link format", () => {
 
 	it("carries the write token through web deep links", () => {
 		const token = generateWriteToken();
-		const parsed = parseCollabLink(formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key, token));
+		const parsed = parseCollabLink(formatCollabWebLink(RELAY, roomId, key, token));
 		if ("error" in parsed) throw new Error(parsed.error);
 		expect(Buffer.from(parsed.key)).toEqual(Buffer.from(key));
 		expect(Buffer.from(parsed.writeToken ?? new Uint8Array())).toEqual(Buffer.from(token));
@@ -192,50 +194,38 @@ describe("collab link format", () => {
 	});
 
 	it("keeps the key out of web-link path and query", () => {
-		const webLink = formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key);
+		const webLink = formatCollabWebLink(RELAY, roomId, key);
 		const url = new URL(webLink);
-		expect(url.origin).toBe("https://my.omp.sh");
+		expect(url.origin).toBe("https://relay.test");
 		expect(url.pathname).toBe("/");
 		expect(url.search).toBe("");
-		expect(url.hash).toBe(`#${roomId}.${Buffer.from(key).toString("base64url")}`);
+		expect(url.hash).toBe(`#${formatCollabLink(RELAY, roomId, key)}`);
 	});
 
 	it("normalizes explicit web UI roots, paths, trailing slashes, and ports", () => {
-		const rootLink = formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key, undefined, " https://web.example/ ");
+		const rootLink = formatCollabWebLink(RELAY, roomId, key, undefined, " https://web.example/ ");
 		expect(rootLink.startsWith("https://web.example/#")).toBe(true);
 
-		const pathLink = formatCollabWebLink(
-			DEFAULT_RELAY_URL,
-			roomId,
-			key,
-			undefined,
-			"https://web.example:8443/collab///",
-		);
+		const pathLink = formatCollabWebLink(RELAY, roomId, key, undefined, "https://web.example:8443/collab///");
 		expect(pathLink.startsWith("https://web.example:8443/collab/#")).toBe(true);
 
-		const localHttpLink = formatCollabWebLink(
-			DEFAULT_RELAY_URL,
-			roomId,
-			key,
-			undefined,
-			"http://localhost:5173/app/",
-		);
+		const localHttpLink = formatCollabWebLink(RELAY, roomId, key, undefined, "http://localhost:5173/app/");
 		expect(localHttpLink.startsWith("http://localhost:5173/app/#")).toBe(true);
 	});
 
 	it("rejects web UI URLs without an http or https protocol", () => {
-		expect(() => formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key, undefined, "ftp://web.example")).toThrow(
+		expect(() => formatCollabWebLink(RELAY, roomId, key, undefined, "ftp://web.example")).toThrow(
 			"collab.webUrl must start with http:// or https://",
 		);
 	});
 
 	it("rejects non-local plain-http web UI URLs", () => {
-		expect(() => formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key, undefined, "http://web.example")).toThrow(
+		expect(() => formatCollabWebLink(RELAY, roomId, key, undefined, "http://web.example")).toThrow(
 			"collab.webUrl must use https:// unless it targets localhost",
 		);
 	});
 	it("rejects web UI URLs with query strings or fragments", () => {
-		expect(() => formatCollabWebLink(DEFAULT_RELAY_URL, roomId, key, undefined, "https://web.example/?x=1")).toThrow(
+		expect(() => formatCollabWebLink(RELAY, roomId, key, undefined, "https://web.example/?x=1")).toThrow(
 			"collab.webUrl must not include a query string or fragment",
 		);
 	});

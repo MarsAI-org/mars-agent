@@ -16,7 +16,7 @@ import type {
 import { TempDir } from "@marsai-org/utils";
 import { VERSION } from "@marsai-org/utils/dirs";
 
-const OLD = "18.6.1";
+const OLD = "0.0.1";
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
 
 class FakeExtSocket implements RelaySocket {
@@ -402,7 +402,7 @@ describe("relay extension self-update decisions", () => {
 		expect(again.reloads).toBe(0);
 		bridge.extClosed(again);
 		const newer = new FakeExtSocket();
-		hello(bridge, newer, { ompVersion: "18.7.0" });
+		hello(bridge, newer, { ompVersion: "0.0.2" });
 		await finish(true);
 		expect(newer.reloads).toBe(1);
 		const back = new FakeExtSocket();

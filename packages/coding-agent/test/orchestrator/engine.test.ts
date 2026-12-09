@@ -456,3 +456,24 @@ describe("OrchestrationEngine", () => {
 		);
 	});
 });
+
+describe("plan validation and worker resolution", () => {
+	test("rejects a plan with an unknown dependency", async () => {
+		const engine = new OrchestrationEngine({ runner: new FakeRunner() });
+		await expect(engine.run(plan([task("a", ["missing"], ["a.ts"])]))).rejects.toThrow(/unknown task/);
+	});
+
+	test("rejects a dependency cycle", async () => {
+		const engine = new OrchestrationEngine({ runner: new FakeRunner() });
+		await expect(engine.run(plan([task("a", ["b"], ["a.ts"]), task("b", ["a"], ["b.ts"])]))).rejects.toThrow(/cycle/);
+	});
+
+	test("fails an explicitly assigned task whose agent matches no worker", async () => {
+		const runner = new FakeRunner();
+		const engine = new OrchestrationEngine({ runner });
+		const report = await engine.run(plan([task("a", [], ["a.ts"], "ghost")], [worker("w1")]));
+
+		expect(report.outcomes.get("a")?.state).toBe("failed");
+		expect(runner.starts).toHaveLength(0);
+	});
+});

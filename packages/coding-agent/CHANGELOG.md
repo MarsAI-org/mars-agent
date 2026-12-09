@@ -2,15 +2,51 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `mars combo export <name>` and `mars combo import <file|->` for sharing model combos as portable JSON in the `combos.json` schema.
+
 ### Changed
 
+- `/share`, `/collab`, `mars stream`, `mars clip` and `mars skill` no longer default to a hosted service Mars does not operate; set `share.serverUrl`, `collab.relayUrl`, `stream.serverUrl` or `skills.registryUrl` to enable them.
+- Auto-QA tool reporting is opt-in (`dev.autoqa` defaults to false) and pushing requires an explicitly configured `dev.autoqaPush.endpoint`.
 - The default `dark` theme is now **Terminal Native**: amber accent (`#e8a33d`) on a near-black, green-tinted ground (`#0b0e0d`), cool stone text, and matching syntax, statusline, `/export` HTML and terminal palettes. It mirrors the public site's tokens. `mars-obsidian` keeps the Mars terracotta identity; `light` keeps its palette and gains a distinct `thinkingMax` step.
 
 ### Fixed
 
+- Fixed an XDG install created before the rebrand (`$XDG_*_HOME/omp`) losing its data after the rename: `mars` now reads the legacy root when `$XDG_*_HOME/mars` does not exist.
+- Fixed `bore` and named Cloudflare tunnel secrets appearing in process listings by passing them through the child environment instead of argv.
+- Fixed `imageUrls` SSH exposure accepting an `sshTarget` starting with `-`, which could smuggle an SSH option such as `-oProxyCommand`.
+- Fixed disabling `mars-plugins` leaving the legacy `omp-plugins` id enabled, and the reverse.
+- Fixed colour pickers rejecting CSS colour names and formats on newer Chromium; static colours are now resolved to `#rrggbb` before filling.
+- Fixed image-URL tunnel log files being deleted before the readiness loop could read a fast-exiting tunnel's URL.
+- Fixed skillshare project locks under a pre-rebrand `.omp/` directory not being discovered.
+- Fixed `mars worktree clear` not recognizing task-isolation owner markers and ovnfs checkout records written before the rebrand, so legacy sandboxes stayed unclassified or unreleased.
+- Fixed `mars gc --compress` leaving pre-rebrand `.omp-gc-compress-*` scratch directories behind forever.
+- Fixed disassembler workers (IDA, Binary Ninja, Ghidra) rejecting every connection because the rebrand renamed the worker-token environment variable on one side only; the supervisor now sets both names and workers accept either.
+- Fixed the image-URL broker's exposure health probe using a different route than the server it probes, which disabled image URLs and fell back to inline base64.
+- Fixed MCP eval namespaces never installing their global: the generated JavaScript prelude defined the installer but never called it.
+- Fixed legacy `.omp` project settings not reloading after an edit, and legacy `.omp` plugin registries being classified as project scope or left out of user scope.
+- Fixed plugin marketplaces installed under a pre-rebrand `.omp-plugin/` directory not honoring their declared skill paths.
+- Fixed the legacy pi shim's `formatSkillsForPrompt` dropping the indentation of upstream's `<available_skills>` block.
+- Fixed hindsight config migration treating the pre-rebrand default agent name as a custom bank id.
+- Fixed remaining user-visible paths that still named `~/.omp` (SQLite lock warning, ACP sign-in, Ghidra install directory).
+- Plugin installs, links and marketplace state now write the canonical `mars-plugins.lock.json`, so a loader migration can no longer hide later installs; project-level `.omp` configuration is still read as a legacy fallback.
+- `mars --platform-check` works again, and remaining user-visible upstream branding (help text, notifications, error frames, exported HTML, the stats binary name) now says Mars.
+- Collab web deep links parse against the page's own relay origin, so `https://<relay>/#<roomId>.<key>` works without a globally configured default relay.
 - `/login`, the first-run sign-in picker and `mars login custom` offer **+ Custom Endpoint / Provider...** again, and `/endpoint` is back: the v0.3.4 merge dropped the wizard wiring, leaving the component, the apply layer and their tests in place but unreachable, so a provider outside the catalogue could only be added with `mars models add-provider`.
 - Activating a model combo from `/combo use`, the Combo Launcher, or the model picker now applies it to the live session only. Its roles, fallback chains and retry ceiling are runtime overrides, so switching the model by hand (or activating another combo) restores the user's defaults instead of leaving a fallback chain behind. `mars combo use` still writes config when you explicitly want to.
 - Unlimited retries (`retry.maxRetries: -1`) now cycle back to the primary model after a full fallback-chain pass, and a proxy's "model currently unavailable" error is retried instead of ending the turn. A provider-stated wait longer than `retry.maxDelayMs` still fails fast instead of probing the account every few minutes, unless `retry.waitForUsageReset` opts into waiting it out.
+- Live swarm workers no longer stop after 50 lifetime mentions; the wakeup cap is now a 50-per-60s burst window. `revive` aborts and waits for an in-flight turn instead of starting a second prompt, and `land`/`model` refuse a worker whose turn is still running.
+- `read_board` advances a worker's seen cursor only on contiguous `since` reads, so fetching specific `seqs` or a capped page no longer hides unread mentions. Stopping all workers now preserves unlanded worktree edits unless `force: true`.
+- `mars swarm list --store-dir` now scopes live sessions to that store instead of mixing in sessions from the default directory, and a budget/lease/integration stop is persisted as `failed` rather than `cancelled`.
+- Switching model combos with `/combo use` no longer inherits the previous combo's fallback chain, retry ceiling or thinking level. `/combo delete` and `/combo rename` resolve the visible layer, deleting from a malformed `combos.json` is refused, and combo file edits are serialized within the process.
+- Orchestrator plans with unknown dependencies or cycles are rejected, explicitly assigned tasks fail instead of running on an unrelated worker, and cherry-picks follow dependency order rather than commit timestamps.
+
+### Removed
+
+- Removed the `if-bench` CLI benchmark and two unreferenced internal modules (the FTS5 recall engine and sshfs mounting) that no runtime path reached.
+- Removed the pre-rebrand `README.zh-CN.md` (it still advertised the upstream project) and the one-off `REBRAND_*`, `ENV_*_DRYRUN`, `DOMAIN_AUDIT`, `WORKFLOW_AUDIT`, `TERMUX_TEST_CHECKLIST`, `ANDROID_RUNTIME_INVENTORY`, `ASSETS_TODO`, and `MARS_SITE_CHANGES` migration records; the orchestrator design and handoff moved to `docs/archive/`.
 
 ## [0.4.0] - 2026-12-02
 

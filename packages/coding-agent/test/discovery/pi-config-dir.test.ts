@@ -44,7 +44,7 @@ describe("PI_CONFIG_DIR", () => {
 		startWith({ PI_CONFIG_DIR: ".config/omp" });
 		const result = getConfigDirs("commands", { project: false });
 		const expected = path.resolve(path.join(os.homedir(), ".config/omp", "agent", "commands"));
-		expect(result[0]).toEqual({ path: expected, source: ".omp", level: "user" });
+		expect(result[0]).toEqual({ path: expected, source: ".mars", level: "user" });
 	});
 
 	// #18684: `omp agents unpack` writes to $PI_CODING_AGENT_DIR/agents; user agent
@@ -53,7 +53,7 @@ describe("PI_CONFIG_DIR", () => {
 		const agentDir = path.resolve(os.tmpdir(), "omp-custom-agent-dir");
 		startWith({ PI_CODING_AGENT_DIR: agentDir });
 		const result = getConfigDirs("agents", { project: false });
-		expect(result[0]).toEqual({ path: path.join(agentDir, "agents"), source: ".omp", level: "user" });
+		expect(result[0]).toEqual({ path: path.join(agentDir, "agents"), source: ".mars", level: "user" });
 	});
 });
 

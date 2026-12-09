@@ -6,7 +6,7 @@
  * identities come from the agent registry, typed peer messages cross the
  * in-process message bus, and native workers spawn through the task executor.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md (sections 4, 5, 6, 8).
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md (sections 4, 5, 6, 8).
  */
 
 /** Lifecycle states for a worker session. */

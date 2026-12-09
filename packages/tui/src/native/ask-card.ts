@@ -1,5 +1,5 @@
 /**
- * The ask card: omp's questions inline in Tern's transcript, as {@link HtmlFormDialog} and
+ * The ask card: mars's questions inline in Tern's transcript, as {@link HtmlFormDialog} and
  * {@link AskDialogComponent} describe them natively. Every question stacks in one column; the
  * focused one is open, the rest fold to their question over a summary: the picked answer, the
  * typed one, or up to {@link PILL_LIMIT} option pills, the chosen ones marked. The card is a layout-transition container,

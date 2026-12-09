@@ -22,7 +22,7 @@ const TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 const ANTHROPIC_EFFORTS = [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max] as const;
-/** GPT wire efforts in order; wire `none` is omp's `minimal`. */
+/** GPT wire efforts in order; wire `none` is mars's `minimal`. */
 const GPT_EFFORTS: ReadonlyArray<readonly [string, Effort]> = [
 	["none", Effort.Minimal],
 	["low", Effort.Low],

@@ -3,9 +3,9 @@
  *
  * `LocalBlobBackend` runs everything in-process — either a loopback HTTP
  * server behind a tunnel/direct exposure (serve mode) or a push-once uploader
- * (upload mode). The omp daemon's `blob` module hosts one per project and
+ * (upload mode). The mars daemon's `blob` module hosts one per project and
  * config, and `service.ts` reaches it through the same {@link BlobBackend}
- * contract so every omp process reuses one exposure and one URL per blob.
+ * contract so every mars process reuses one exposure and one URL per blob.
  *
  * Design invariants:
  * - **Stable, multi-use URLs.** A blob's URL is keyed by content hash for the
@@ -24,7 +24,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { logger } from "@marsai-org/utils";
 import type { BlobDestinationId } from "./destinations";
-import { type ExposureConfig, type ExposureKind, probeExposureHealth, startExposure } from "./exposure";
+import {
+	type ExposureConfig,
+	type ExposureKind,
+	BLOB_HEALTH_PATH,
+	probeExposureHealth,
+	startExposure,
+} from "./exposure";
 import type {
 	BlobBrokerDoctorCheck,
 	BlobBrokerProbeResponse,
@@ -76,7 +82,7 @@ const SERVE_KINDS: Readonly<Partial<Record<BlobDestinationId, true>>> = {
 	"named-cloudflared": true,
 };
 
-/** `url` without userinfo (`user:password@`), for logs and the `omp ps` label. */
+/** `url` without userinfo (`user:password@`), for logs and the `mars ps` label. */
 export function redactUrl(url: string): string {
 	try {
 		const parsed = new URL(url);
@@ -171,7 +177,7 @@ export class LocalBlobBackend implements BlobBackend {
 				port: 0,
 				idleTimeout: SERVER_IDLE_TIMEOUT_S,
 				fetch: request => {
-					if (new URL(request.url).pathname === "/.well-known/omp-blob-health") {
+					if (new URL(request.url).pathname === BLOB_HEALTH_PATH) {
 						return new Response(null, { status: 204 });
 					}
 					return this.#store.serve(request);

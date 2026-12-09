@@ -586,8 +586,8 @@ const STILL_CLOSING_DELAY_MS = 3_000;
 const JUDGMENT_BATCH_PROGRESS_RETAIN_MS = 1_000;
 /** Startup emits several status-bar changes within a second; persist only the settled one. */
 const COMPOSER_STATUS_PERSIST_DELAY_MS = 1_000;
-/** Status-line slot of the link-hint mode prompt; the `omp:` prefix keeps it apart from extension keys. */
-const LINK_HINT_STATUS_KEY = "omp:link-hints";
+/** Status-line slot of the link-hint mode prompt; the `mars:` prefix keeps it apart from extension keys. */
+const LINK_HINT_STATUS_KEY = "mars:link-hints";
 const DEFAULT_WORKING_MESSAGE = "Working…";
 /** The composer's hint while an ask waits above it. */
 const ASK_COMPOSER_HINT = "↑ answer the questions above, or type here to skip them";
@@ -3104,7 +3104,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		// custom messages, branch summaries, and compaction summaries) and the user
 		// set no explicit `mode_change` (which #reconcileModeFromSession just
 		// restored). SDK startup metadata and extension `custom` state entries are
-		// ignored. This way `omp --continue` (or auto-resume) that finds no recent
+		// ignored. This way `mars --continue` (or auto-resume) that finds no recent
 		// session and creates a fresh one still honors the default, while a session
 		// with restored context or an explicit mode keeps its reconciled mode. Not
 		// part of the switch reconciler above: the plan-approval → execution handoff
@@ -3207,7 +3207,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		);
 		// The preset may have switched before this listener existed.
 		this.#refreshSlashCommandIcons();
-		// A confirmed Glyph Protocol handshake means omp's own icons render in
+		// A confirmed Glyph Protocol handshake means mars's own icons render in
 		// this terminal without a Nerd Font, so the unconfigured `unicode` preset
 		// is upgraded to `nerd` for this session. The persisted setting is left
 		// alone: it travels to terminals (ssh, tmux) where the upgrade would
@@ -3260,7 +3260,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		});
 
 		// Tern kept the typing of a startup and draws it in the composer; plain
-		// typing that reached omp already went into the draft. The first other
+		// typing that reached mars already went into the draft. The first other
 		// key and everything after it were held until hooks ran, the session
 		// mode settled, the draft was restored and every subscription above was
 		// installed. Tern now sends what it kept, a startup shortcut (Alt+P,
@@ -4808,7 +4808,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		if (streaming) {
 			entries.push({
 				type: "message",
-				id: "omp:link-browser-streaming-reply",
+				id: "mars:link-browser-streaming-reply",
 				parentId: null,
 				timestamp: new Date(streaming.timestamp).toISOString(),
 				message: streaming,
@@ -9855,7 +9855,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			await active.stop();
 			this.statusLine.setRecording(false);
 			this.showStatus(
-				`Saved ${formatDuration(elapsed)} recording to ${active.path} · replay: omp play · share: omp clip`,
+				`Saved ${formatDuration(elapsed)} recording to ${active.path} · replay: mars play · share: mars clip`,
 			);
 			return;
 		}

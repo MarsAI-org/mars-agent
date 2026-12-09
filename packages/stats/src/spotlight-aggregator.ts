@@ -1821,7 +1821,7 @@ export async function getSpotlightDashboardStats(
 
 /**
  * A fresh Spotlight worker: through the CLI entry with its argv selector when the process started from one (source
- * `cli.ts`, the npm bundle, the compiled binary), else this package's worker module (standalone `omp-stats`, tests,
+ * `cli.ts`, the npm bundle, the compiled binary), else this package's worker module (standalone `mars-stats`, tests,
  * SDK embedding).
  */
 function createSpotlightWorker(): Worker {
@@ -1878,7 +1878,7 @@ export async function buildSpotlightDashboardJson(
 }
 
 /**
- * Smoke test for `omp --smoke-test`: spawns a Spotlight worker, pings it, and asserts the pong, so install-method CI
+ * Smoke test for `mars --smoke-test`: spawns a Spotlight worker, pings it, and asserts the pong, so install-method CI
  * catches a worker that fails to load from the compiled binary or npm bundle.
  */
 export async function smokeTestSpotlightWorker({ timeoutMs = 5_000 }: { timeoutMs?: number } = {}): Promise<void> {

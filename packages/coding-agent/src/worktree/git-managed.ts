@@ -4,7 +4,12 @@ import * as path from "node:path";
 import * as natives from "@marsai-org/natives";
 import * as vcs from "@marsai-org/natives/vcs";
 import { getWorktreesDir, isEnoent } from "@marsai-org/utils";
-import { hasLiveIsolationOwner, ISOLATION_OWNER_FILE, readRetainedMountBackend } from "../task/isolation-ownership";
+import {
+	hasLiveIsolationOwner,
+	ISOLATION_OWNER_FILE,
+	LEGACY_ISOLATION_OWNER_FILE,
+	readRetainedMountBackend,
+} from "../task/isolation-ownership";
 import { releaseOvnfsCheckout } from "../ovnfs/task-record";
 import type { ManagedWorktree } from "./backend";
 import { OVNFS_RECORD_DIR } from "./ovnfs-records";
@@ -20,7 +25,7 @@ interface DiskEntry {
 	parentRepo?: string;
 	/** Branch name extracted from the parent's tracking file, when available. */
 	branch?: string;
-	/** When set, the entry is unhealthy and `omp worktree clear` will remove it. */
+	/** When set, the entry is unhealthy and `mars worktree clear` will remove it. */
 	orphanReason?: string;
 }
 
@@ -133,7 +138,9 @@ async function classifyDir(dir: string): Promise<DiskEntry | null> {
 	// dir itself (legacy dirs and crashed pre-marker runs). Recognizing the
 	// marker alone keeps an in-progress sandbox from being mistaken for a stray
 	// during the window between marker creation and mount materialisation.
-	let isIsolation = await Bun.file(path.join(dir, ISOLATION_OWNER_FILE)).exists();
+	let isIsolation =
+		(await Bun.file(path.join(dir, ISOLATION_OWNER_FILE)).exists()) ||
+		(await Bun.file(path.join(dir, LEGACY_ISOLATION_OWNER_FILE)).exists());
 	if (!isIsolation) {
 		for (const mountDir of TASK_ISOLATION_MOUNT_DIRS) {
 			const mountStat = await fs.stat(path.join(dir, mountDir)).catch(() => null);

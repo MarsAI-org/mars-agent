@@ -1,8 +1,8 @@
 /**
- * CLI handler for `omp ps`: the board of the per-user omp daemon, inspected
+ * CLI handler for `mars ps`: the board of the per-user mars daemon, inspected
  * and controlled from outside the harness.
  *
- * A bare `omp ps` on a TTY opens the interactive alt-screen monitor
+ * A bare `mars ps` on a TTY opens the interactive alt-screen monitor
  * (`pi-tui/apps/ps-top`); `--plain`, `--json`, and non-TTY outputs use the static
  * listing. Listing never starts the daemon (it reads the daemon's store when
  * none runs); actions (`info`, `logs`, `stop`, `kill`, `restart`, `send`,
@@ -167,7 +167,7 @@ export async function runPsCommand(cmd: PsCommandArgs): Promise<void> {
 			return;
 		}
 		if (!cmd.name) {
-			console.error(chalk.red(`${cmd.action} requires a unit name or id. Run \`omp ps\` to list units.`));
+			console.error(chalk.red(`${cmd.action} requires a unit name or id. Run \`mars ps\` to list units.`));
 			process.exitCode = 1;
 			return;
 		}

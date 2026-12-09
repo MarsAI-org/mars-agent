@@ -198,6 +198,8 @@ interface WorkerRecord {
 	turnPromise?: Promise<void>;
 	pendingWake: boolean;
 	autoWakeCount?: number;
+	/** Start of the sliding wakeup window that `autoWakeCount` counts. */
+	autoWakeWindowStartedAt?: number;
 }
 
 /** Allowed worker roster name: lowercase, starts with letter/digit, up to 24 chars. */
@@ -206,6 +208,10 @@ const OUTPUT_TAIL_CAP = 80;
 const OUTPUT_LINE_MAX_CHARS = 240;
 const MAX_SHARD_COUNT = 16;
 const DEFAULT_STALL_TIMEOUT_MS = 90_000;
+/** Board wakeups allowed inside {@link WAKE_WINDOW_MS} before a worker is stopped. */
+const WAKE_LIMIT = 50;
+/** Sliding window for {@link WAKE_LIMIT}; a healthy long-lived worker resets across idle gaps. */
+const WAKE_WINDOW_MS = 60_000;
 
 export const SWARM_COORDINATOR_READ_ONLY_TOOLS = ["read", "grep", "glob"] as const;
 export const SWARM_OPEN_BOARD_HINT = "Run /swarm board (or press Alt+S) to open the live board.";
@@ -496,21 +502,12 @@ export class SwarmSessionRuntime {
 		const pendingPosts: Array<{ name: string; fullBrief: string }> = [];
 		const batchStartSeq = this.board.head;
 
-		if (workspace === "inherit" && normalizedFiles.length > 0) {
-			const activeInheritFiles = new Map<string, readonly string[]>();
-			for (const member of this.#members.values()) {
-				if (member.role === "worker" && member.state !== "killed" && member.workspace === "inherit") {
-					activeInheritFiles.set(member.name, member.ownedFiles);
-				}
-			}
-			for (const target of targets) {
-				const overlaps = this.tasks.findFileOverlaps(target.name, normalizedFiles, activeInheritFiles);
-				for (const overlap of overlaps) {
-					warnings.push(
-						`File ownership overlap on "${overlap.file}" between "${target.name}" and "${overlap.existingWorker}" (shared workspace). Consider workspace:"worktree".`,
-					);
-				}
-				activeInheritFiles.set(target.name, normalizedFiles);
+		// Owned files of workers that will actually share this workspace. A worker
+		// whose isolation request fails is added here after the fallback decision.
+		const activeInheritFiles = new Map<string, readonly string[]>();
+		for (const member of this.#members.values()) {
+			if (member.role === "worker" && member.state !== "killed" && member.workspace === "inherit") {
+				activeInheritFiles.set(member.name, member.ownedFiles);
 			}
 		}
 
@@ -528,7 +525,17 @@ export class SwarmSessionRuntime {
 								isolationBaseline = await this.#isolationProvider.captureBaseline(workerCwd, this.cwd);
 							} catch (baselineErr) {
 								const detail = baselineErr instanceof Error ? baselineErr.message : String(baselineErr);
-								warnings.push(`Worker "${target.name}" worktree baseline capture failed (${detail}).`);
+								warnings.push(
+									`Worker "${target.name}" worktree baseline capture failed (${detail}); falling back to shared workspace.`,
+								);
+								try {
+									await this.#isolationProvider.cleanup(isolationHandle);
+								} catch {
+									// Best-effort cleanup; the worker simply runs in the parent checkout.
+								}
+								isolationHandle = undefined;
+								isolationBaseline = undefined;
+								workerCwd = this.cwd;
 							}
 						}
 					} catch (err) {
@@ -537,6 +544,18 @@ export class SwarmSessionRuntime {
 							`Worker "${target.name}" worktree isolation unavailable (${detail}); falling back to shared workspace.`,
 						);
 					}
+				}
+
+				// Check ownership after the isolation decision, so a failed worktree
+				// request that falls back to the shared checkout is still guarded.
+				const effectiveWorkspace = isolationHandle ? "worktree" : "inherit";
+				if (effectiveWorkspace === "inherit" && normalizedFiles.length > 0) {
+					for (const overlap of this.tasks.findFileOverlaps(target.name, normalizedFiles, activeInheritFiles)) {
+						warnings.push(
+							`File ownership overlap on "${overlap.file}" between "${target.name}" and "${overlap.existingWorker}" (shared workspace). Consider workspace:"worktree".`,
+						);
+					}
+					activeInheritFiles.set(target.name, normalizedFiles);
 				}
 
 				const renderedSystemPrompt = prompt.render(swarmWorkerPromptTemplate, {
@@ -633,8 +652,8 @@ export class SwarmSessionRuntime {
 		if (record.state === "killed") {
 			throw new Error(`Worker "${normalized}" is killed.`);
 		}
-		if (record.state === "working") {
-			throw new Error(`Worker "${normalized}" is currently working; wait until it finishes before landing.`);
+		if (record.state === "working" || record.turnPromise !== undefined) {
+			throw new Error(`Worker "${normalized}" has a turn in flight; wait until it finishes before landing.`);
 		}
 		if (record.workspace !== "worktree" || !record.isolationHandle || !record.isolationBaseline) {
 			throw new Error(`Worker "${normalized}" is not running in an isolated worktree.`);
@@ -671,8 +690,13 @@ export class SwarmSessionRuntime {
 		return result;
 	}
 
-	/** Revive a `stopped` or `stalled` worker (resets wakeup counter and optionally delivers a nudge). */
-	reviveWorker(name: string, nudge?: string): { name: string; state: SwarmMemberState } {
+	/**
+	 * Revive a `stopped` or `stalled` worker (resets the wakeup window and
+	 * optionally delivers a nudge). A stalled worker can still have a live turn,
+	 * so the turn is aborted and awaited before a new prompt is scheduled; one
+	 * session must never run two prompts concurrently.
+	 */
+	async reviveWorker(name: string, nudge?: string): Promise<{ name: string; state: SwarmMemberState }> {
 		const normalized = name.trim().toLowerCase();
 		const record = this.#members.get(normalized);
 		if (!record || record.role !== "worker") {
@@ -681,7 +705,30 @@ export class SwarmSessionRuntime {
 		if (record.state === "killed") {
 			throw new Error(`Worker "${normalized}" is permanently killed and cannot be revived.`);
 		}
+
+		if (record.turnPromise) {
+			const turn = record.turnPromise;
+			try {
+				await record.handle?.abort();
+			} catch {
+				// Best-effort abort; the wait below is what prevents concurrent prompts.
+			}
+			const settled = await Promise.race([
+				turn.then(() => true).catch(() => true),
+				Bun.sleep(2_000).then(() => false),
+			]);
+			if (!settled || record.turnPromise !== undefined) {
+				// The old turn is still live. Let its finally-drain pick up the wake
+				// instead of starting a second prompt on the same session.
+				record.pendingWake = true;
+				record.currentActivity = "Reviving after the current turn settles";
+				this.#notifyChange();
+				return { name: normalized, state: record.state };
+			}
+		}
+
 		record.autoWakeCount = 0;
+		record.autoWakeWindowStartedAt = undefined;
 		record.lastActivityAt = this.#now();
 		if (record.state === "stopped" || record.state === "stalled") {
 			record.state = "waiting";
@@ -736,9 +783,9 @@ export class SwarmSessionRuntime {
 		if (record.state === "killed") {
 			throw new Error(`Worker "${normalized}" is killed and cannot switch models.`);
 		}
-		if (record.state === "working") {
+		if (record.state === "working" || record.turnPromise !== undefined) {
 			throw new Error(
-				`Worker "${normalized}" is currently working; wait until it is waiting before switching models.`,
+				`Worker "${normalized}" has a turn in flight; wait until it is waiting before switching models.`,
 			);
 		}
 		const resolved = this.#resolveRequestedModel(modelPattern);
@@ -766,10 +813,11 @@ export class SwarmSessionRuntime {
 		}
 
 		// Guard against accidentally discarding unlanded worktree edits unless `force: true`.
-		if (!options?.force && record.workspace === "worktree" && record.isolationHandle && record.isolationBaseline) {
+		// A provider without a captured baseline can still have tracked mutations.
+		if (!options?.force && record.workspace === "worktree" && record.isolationHandle) {
 			let hasUnlanded = record.unlandedChanges;
 			let filesSummary = "";
-			if (this.#isolationProvider.diff) {
+			if (this.#isolationProvider.diff && record.isolationBaseline) {
 				try {
 					const diff = await this.#isolationProvider.diff(record.cwd, record.isolationBaseline);
 					hasUnlanded = diff.hasChanges;
@@ -844,10 +892,25 @@ export class SwarmSessionRuntime {
 		return true;
 	}
 
-	/** Stop all active workers without destroying the board log (used by Ctrl+X on the board). */
-	async stopAllWorkers(): Promise<void> {
+	/**
+	 * Stop all active workers without destroying the board log (used by Ctrl+X
+	 * on the board). Unlanded worktree edits are protected by default: such a
+	 * worker is skipped with a board warning unless `force: true`.
+	 */
+	async stopAllWorkers(options: { force?: boolean } = {}): Promise<void> {
 		const workers = [...this.#members.values()].filter(m => m.role === "worker" && m.state !== "killed");
-		await Promise.allSettled(workers.map(worker => this.killWorker(worker.name, { force: true })));
+		await Promise.allSettled(
+			workers.map(async worker => {
+				try {
+					await this.killWorker(worker.name, { force: options.force === true });
+				} catch (err) {
+					const detail = err instanceof Error ? err.message : String(err);
+					this.board.post("coordinator", `@coordinator Worker "${worker.name}" was not stopped: ${detail}`);
+					this.#pushOutputLine(worker, `Stop skipped: ${detail}`);
+					this.#notifyChange();
+				}
+			}),
+		);
 	}
 
 	/** Compact live swarm summary for the Mars status line segment. */
@@ -1062,7 +1125,7 @@ export class SwarmSessionRuntime {
 		}
 		this.#unsubscribeBoard();
 		this.board.dispose();
-		await this.stopAllWorkers();
+		await this.stopAllWorkers({ force: true });
 		this.#scheduleMetaPersist();
 		await this.flush();
 		this.#changeListeners.clear();
@@ -1182,7 +1245,7 @@ export class SwarmSessionRuntime {
 			if (member.state === "killed" || member.state === "stopped") continue;
 			if (!messageMentionsMember(message, member.name)) continue;
 
-			if (member.state === "working" || member.state === "stalled") {
+			if (member.turnPromise !== undefined && (member.state === "working" || member.state === "stalled")) {
 				// Worker is mid-turn; mark pendingWake so it drains new posts immediately upon settling.
 				member.pendingWake = true;
 				continue;
@@ -1194,18 +1257,33 @@ export class SwarmSessionRuntime {
 
 	#scheduleWorkerTurn(record: WorkerRecord): void {
 		if (this.#disposed || record.state === "killed" || record.state === "stopped" || !record.handle) return;
+		if (record.turnPromise !== undefined) {
+			// One session, one prompt: drain when the active turn settles.
+			record.pendingWake = true;
+			return;
+		}
 		const unread = this.board.read({ since: record.lastSeenSeq, limit: Math.max(50, this.board.head + 1) }).messages;
 		if (unread.length === 0) return;
 
-		const wakeCount = (record.autoWakeCount ?? 0) + 1;
-		if (wakeCount > 50) {
+		const nowMs = this.#now();
+		let wakeCount = record.autoWakeCount ?? 0;
+		if (record.autoWakeWindowStartedAt === undefined || nowMs - record.autoWakeWindowStartedAt >= WAKE_WINDOW_MS) {
+			wakeCount = 0;
+			record.autoWakeWindowStartedAt = nowMs;
+		}
+		wakeCount += 1;
+		if (wakeCount > WAKE_LIMIT) {
 			record.state = "stopped";
 			record.pendingWake = false;
+			record.autoWakeCount = wakeCount;
 			record.currentActivity = "Stopped (wakeup limit)";
-			this.#pushOutputLine(record, "Stopped: exceeded 50 consecutive board wakeups");
+			this.#pushOutputLine(
+				record,
+				`Stopped: exceeded ${WAKE_LIMIT} board wakeups within ${Math.round(WAKE_WINDOW_MS / 1_000)}s`,
+			);
 			this.board.post(
 				record.name,
-				"@coordinator Worker stopped automatically after 50 consecutive wakeups to prevent a mention loop.",
+				`@coordinator Worker stopped automatically after ${WAKE_LIMIT} wakeups in ${Math.round(WAKE_WINDOW_MS / 1_000)}s to prevent a mention loop.`,
 			);
 			this.#notifyChange();
 			return;
@@ -1236,6 +1314,8 @@ export class SwarmSessionRuntime {
 					this.board.post(record.name, `@coordinator Error during turn: ${detail}`);
 				}
 			} finally {
+				// The turn is no longer in flight; a revive may now schedule the next one.
+				record.turnPromise = undefined;
 				if (record.state !== "killed") {
 					record.state = "waiting";
 					record.lastActivityAt = this.#now();

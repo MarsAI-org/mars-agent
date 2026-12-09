@@ -328,7 +328,7 @@ export interface TspDocComment {
  * (`comment`): edits arrive as `change` events with the full source, comments as `comment`/`uncomment`.
  */
 export interface TspDocProps {
-	/** Markdown source in omp's dialect; the document's own current source is a no-op. */
+	/** Markdown source in mars's dialect; the document's own current source is a no-op. */
 	text?: string;
 	/** Double-click enters in-place editing; Esc or a press outside leaves it. */
 	edit?: boolean;
@@ -747,7 +747,7 @@ export interface TspPickerItem {
 	node?: "user" | "assistant" | "tool" | "marker";
 	depth?: number;
 	open?: boolean;
-	/** Leading glyph slot for tree/timeline rows (omp role → icon, e.g. `omp.tool.grep`). */
+	/** Leading glyph slot for tree/timeline rows (mars role → icon, e.g. `omp.tool.grep`). */
 	role?: string;
 	title?: string;
 }

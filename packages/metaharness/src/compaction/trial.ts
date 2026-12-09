@@ -1,5 +1,5 @@
 /**
- * One compaction-benchmark trial: omp on one ProgramBench task inside an
+ * One compaction-benchmark trial: mars on one ProgramBench task inside an
  * offline Docker container on the bench host, with every turn's request size
  * recorded.
  *
@@ -9,7 +9,7 @@
  *   container, so the image holds the workspace and the session prefix with no
  *   tool mid-run.
  * - **Arm** (`resumeSession` set): starts from that fork image, resumes the
- *   captured session under the arm's context policy (`configYaml`: omp
+ *   captured session under the arm's context policy (`configYaml`: mars
  *   auto-compaction method, or `fresh` for the session-rebuild method), and stops
  *   at the baseline's final turn count so every arm is scored after equal work.
  *
@@ -17,9 +17,9 @@
  * continue prompt (as PaperBench's IterativeAgent does); ten minutes before the
  * deadline it is interrupted and gets ProgramBench's wrap-up instruction.
  *
- * Architecture: omp runs detached in the container (`--mode json`, one process
+ * Architecture: mars runs detached in the container (`--mode json`, one process
  * per segment, `--resume <session>` after the first) and writes its event stream
- * to a log the runner follows over SSH. The container has no network; omp reaches
+ * to a log the runner follows over SSH. The container has no network; mars reaches
  * the host's auth gateway through an SSH-forwarded unix socket and a relay.
  */
 import * as fs from "node:fs/promises";
@@ -45,7 +45,7 @@ import {
 import { type RemoteHost, shq } from "./remote";
 
 const MARS_PATH = "/opt/omp/omp";
-/** Read-only bind mount holding prompts, the relay, and omp config. */
+/** Read-only bind mount holding prompts, the relay, and mars config. */
 const SUPPORT_DIR = "/opt/cbench";
 const GATEWAY_SOCKET_DIR = "/run/omp-gw";
 const RELAY_PORT = 4000;
@@ -57,7 +57,7 @@ const KILL_GRACE_MS = 60_000;
 const IDLE_SEGMENT_LIMIT = 3;
 
 /**
- * omp settings for a trial: the shared harness config plus a `compaction:` block.
+ * mars settings for a trial: the shared harness config plus a `compaction:` block.
  * Baseline and the control/fresh arms pass `{ enabled: false }`.
  */
 export function agentConfigYaml(compaction: { enabled: false } | { method: string; thresholdTokens: number }): string {
@@ -88,14 +88,14 @@ export interface TrialConfig {
 	remoteRoot: string;
 	/** Local artifact directory for this run. */
 	localDir: string;
-	/** Local self-contained omp linux-x64 binary and its package version. */
+	/** Local self-contained mars linux-x64 binary and its package version. */
 	binary: { path: string; version: string };
 	/** Local auth gateway the container reaches through the forwarded socket. */
 	gatewayUrl: string;
 	gatewayToken: string;
 	/** Image the container starts from: the cleanroom task image or a baseline's fork image. */
 	image: string;
-	/** omp settings installed as `~/.omp/agent/config.yml` ({@link agentConfigYaml}). */
+	/** mars settings installed as `~/.omp/agent/config.yml` ({@link agentConfigYaml}). */
 	configYaml: string;
 	/** Session file inside the image to resume; absent starts a new session on the task prompt. */
 	resumeSession?: string;
@@ -157,7 +157,7 @@ export interface TrialSummary {
 	turns: number;
 	segments: number;
 	continues: number;
-	/** omp auto-compactions completed (`auto_compaction_end` events). */
+	/** mars auto-compactions completed (`auto_compaction_end` events). */
 	compactions: number;
 	/** Session rebuilds by the fresh-start arm. */
 	resets: number;
@@ -212,7 +212,7 @@ export async function runTrial(config: TrialConfig): Promise<TrialSummary> {
 
 	await host.sh(`mkdir -p ${shq(supportDir)} ${shq(socketDir)} ${shq(path.posix.dirname(remoteBinary))}`);
 	if ((await host.sh(`test -x ${shq(remoteBinary)}`, { nothrow: true })).exitCode !== 0) {
-		log(`upload omp ${config.binary.version}`);
+		log(`upload mars ${config.binary.version}`);
 		await host.upload(config.binary.path, `${remoteBinary}.part`);
 		await host.sh(
 			`chmod 755 ${shq(`${remoteBinary}.part`)} && mv ${shq(`${remoteBinary}.part`)} ${shq(remoteBinary)}`,
@@ -549,7 +549,7 @@ async function applyFresh(
 	return target;
 }
 
-/** Launch one detached omp process for a segment and follow its event log until it exits. */
+/** Launch one detached mars process for a segment and follow its event log until it exits. */
 async function runSegment(
 	config: TrialConfig,
 	container: string,
@@ -594,7 +594,7 @@ async function runSegment(
 	return outcome;
 }
 
-/** Start the offline task container, install omp config, and wait for the gateway relay. */
+/** Start the offline task container, install mars config, and wait for the gateway relay. */
 async function startContainer(
 	config: TrialConfig,
 	container: string,

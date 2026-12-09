@@ -22,7 +22,7 @@ import {
 	type SkillsLock,
 } from "../skillshare/manifest";
 import { getProjectAncestorDirs } from "./builtin";
-import { createSourceMeta, SOURCE_PATHS } from "./helpers";
+import { createSourceMeta, projectConfigDirNames, SOURCE_PATHS } from "./helpers";
 
 export const SKILLSHARE_PROVIDER_ID = "skillshare";
 const PRIORITY = 95;
@@ -87,14 +87,31 @@ async function loadLock(lockPath: string, level: "user" | "project", warnings: s
 	return skills.filter((skill): skill is Skill => skill !== null);
 }
 
+/**
+ * The project lock in `dir`, preferring `.mars/skills.lock.json` and falling
+ * back to the pre-rebrand `.omp/` copy so a project need not reinstall. An
+ * existing canonical file wins even when it is empty.
+ */
+async function existingProjectLock(dir: string): Promise<string | null> {
+	for (const name of projectConfigDirNames(SOURCE_PATHS.native.projectDir)) {
+		const candidate = path.join(dir, name, SKILLS_LOCK_FILE);
+		try {
+			await fs.stat(candidate);
+			return candidate;
+		} catch (error) {
+			if (!isEnoent(error)) throw error;
+		}
+	}
+	return null;
+}
+
 /** Load every skill pinned by project locks (closest first) and the user lock. */
 export async function loadSkillshareSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 	const warnings: string[] = [];
 	const projectLocks: Promise<Skill[]>[] = [];
 	for await (const { dir } of getProjectAncestorDirs(ctx)) {
-		projectLocks.push(
-			loadLock(path.join(dir, SOURCE_PATHS.native.projectDir, SKILLS_LOCK_FILE), "project", warnings),
-		);
+		const lockPath = await existingProjectLock(dir);
+		if (lockPath) projectLocks.push(loadLock(lockPath, "project", warnings));
 	}
 	const userLock = loadLock(path.join(getAgentDir(), SKILLS_LOCK_FILE), "user", warnings);
 	const results = await Promise.all([...projectLocks, userLock]);

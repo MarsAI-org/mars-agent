@@ -62,7 +62,7 @@
 		"mdQuote": "body",
 		"mdQuoteBorder": "marsBorder",
 		"mdHr": "frameBorder",
-		"mdListBullet": "marsOrange",
+		"mdListBullet": "#cb401b",
 		"toolDiffAdded": "green",
 		"toolDiffRemoved": "red",
 		"toolDiffContext": "stone",
@@ -99,12 +99,12 @@
 		"statusLineSubagents": "marsDeep",
 		"pythonMode": "yellow",
 		"btwMode": "marsDeep",
-		"link": "marsDeep"
+		"mdExtensionLink": "#5d2319"
 	},
 	"export": {
 		"pageBg": "#faf8f5",
-		"cardBg": "#ffffff",
-		"infoBg": "#f2eee8"
+		"cardBg": "#f2eee8",
+		"infoBg": "#eae4dc"
 	},
 	"terminal": {
 		"background": "#faf8f5",

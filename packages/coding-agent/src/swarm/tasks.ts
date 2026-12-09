@@ -79,12 +79,21 @@ function dedupeFiles(files?: readonly string[]): string[] {
 	return out;
 }
 
+/** File systems on Windows and macOS are case-insensitive by default. */
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
+function comparablePath(value: string): string {
+	return CASE_INSENSITIVE_FS ? value.toLowerCase() : value;
+}
+
 /** Whether two normalized paths overlap (exact match or directory ancestor/descendant). */
 function pathsOverlap(a: string, b: string): boolean {
-	if (a === b) return true;
-	const aPrefix = a.endsWith("/") ? a : `${a}/`;
-	const bPrefix = b.endsWith("/") ? b : `${b}/`;
-	return b.startsWith(aPrefix) || a.startsWith(bPrefix);
+	const left = comparablePath(a);
+	const right = comparablePath(b);
+	if (left === right) return true;
+	const aPrefix = left.endsWith("/") ? left : `${left}/`;
+	const bPrefix = right.endsWith("/") ? right : `${right}/`;
+	return right.startsWith(aPrefix) || left.startsWith(bPrefix);
 }
 
 export class SwarmTaskTracker {
@@ -102,7 +111,13 @@ export class SwarmTaskTracker {
 		if (!title) {
 			throw new Error("Task title must be a non-empty string.");
 		}
-		const id = input.id?.trim() || `t${this.#nextId++}`;
+		let id = input.id?.trim();
+		if (!id) {
+			// Skip ids a caller already claimed explicitly (`t1`, `t2`, …).
+			do {
+				id = `t${this.#nextId++}`;
+			} while (this.#tasks.has(id));
+		}
 		if (this.#tasks.has(id)) {
 			throw new Error(`Task "${id}" already exists.`);
 		}

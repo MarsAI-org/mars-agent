@@ -109,6 +109,11 @@ export class SkillshareClient {
 			const settings = await Settings.loadReadOnly({ cwd: process.cwd() });
 			registryUrl = cfgSkillsRegistryUrl.get(settings) || DEFAULT_SKILLS_URL;
 		}
+		if (!registryUrl.trim()) {
+			throw new Error(
+				"No skills registry configured. Set `skills.registryUrl` (or pass --registry) to a registry you trust.",
+			);
+		}
 		return new SkillshareClient(normalizeRegistryUrl(registryUrl), options.forPublish === true);
 	}
 

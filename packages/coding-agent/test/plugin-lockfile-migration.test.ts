@@ -11,6 +11,7 @@ import {
 	pluginsLockfilePath,
 } from "@marsai-org/coding-agent/extensibility/plugins/runtime-config";
 import { removeWithRetries } from "@marsai-org/utils";
+import { getPluginsLockfile } from "@marsai-org/utils";
 
 const tempRoots: string[] = [];
 
@@ -79,6 +80,23 @@ describe("plugin lock file naming", () => {
 	test("returns the canonical path when neither file exists", async () => {
 		const root = await tempRoot("mars-plugin-lock-empty-");
 		await expect(migrateLegacyPluginsLockfile(root)).resolves.toBe(pluginsLockfilePath(root));
+	});
+
+	test("the public writer path is the canonical lock file the loader reads", async () => {
+		const root = await tempRoot("mars-plugin-lock-writer-");
+		const home = path.join(root, "home");
+		const lockPath = getPluginsLockfile(home);
+		expect(path.basename(lockPath)).toBe(PLUGINS_LOCKFILE_NAME);
+
+		await writeJson(lockPath, {
+			plugins: { "writer-plugin": { version: "3.0.0", enabled: true, enabledFeatures: null } },
+			settings: {},
+		});
+
+		// A loader pass must not rename or hide the file the writer just wrote.
+		await expect(migrateLegacyPluginsLockfile(path.dirname(lockPath))).resolves.toBe(lockPath);
+		expect((await Bun.file(lockPath).json()).plugins["writer-plugin"].version).toBe("3.0.0");
+		expect(await exists(legacyPluginsLockfilePath(path.dirname(lockPath)))).toBe(false);
 	});
 });
 

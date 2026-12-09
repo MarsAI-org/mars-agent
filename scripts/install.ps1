@@ -16,6 +16,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Ensure TLS 1.2 is enabled on Windows PowerShell 5.1 (.NET Framework) so
+# HTTPS requests to GitHub Releases and getmars.eu.cc never fail handshake.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {
+    # PowerShell Core / .NET 6+ negotiates TLS automatically.
+}
+
 # Fail fast on hosts older than Windows PowerShell 5.1: cmdlets used below
 # (e.g. Invoke-WebRequest -TimeoutSec) are missing or unreliable there and
 # fail with cryptic errors halfway through the install. Anything newer,
@@ -244,7 +252,7 @@ function Configure-BashShell {
 
 function Install-Bun {
     Write-Host "Installing bun..."
-    Invoke-Native { irm bun.sh/install.ps1 | iex }
+    Invoke-Native { irm https://bun.sh/install.ps1 | iex }
     # Refresh PATH
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "User") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "Machine")
     Assert-BunVersion $MinimumBunVersion

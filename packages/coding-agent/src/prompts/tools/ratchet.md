@@ -13,7 +13,7 @@ Adapted from the claude-api skill's build-eval, eval-audit, and hillclimb guides
 
 # API (Python; JS identical with camelCase options: `offLimits`, `testFraction`)
 
-`r = ratchet("inbox-routing")` binds a flow at `.omp/ratchet/<flow>/`. Every method is async and returns plain data.
+`r = ratchet("inbox-routing")` binds a flow at `.mars/ratchet/<flow>/`. Every method is async and returns plain data.
 
 - `await r.init(cases=[…], harness=[…], change=[…], off_limits=[…], command=None)` — repo-relative paths.
    - `cases`: inputs + expected answers.

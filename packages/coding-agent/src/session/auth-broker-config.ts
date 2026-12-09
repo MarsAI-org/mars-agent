@@ -1,5 +1,5 @@
 /**
- * Resolve auth-broker connection configuration for the local omp client.
+ * Resolve auth-broker connection configuration for the local mars client.
  *
  * This is a thin coding-agent wrapper around the shared resolver in
  * `@marsai-org/ai/auth-broker/discover` that preserves the process-lifetime
@@ -265,7 +265,7 @@ export function createAuthStorageSettingsSync(
  * pi-ai so the CLI, subagents, and the catalog generator all see the same
  * credentials.
  *
- * Default `agentDir` is the current configured agent directory. Interactive omp
+ * Default `agentDir` is the current configured agent directory. Interactive mars
  * fails at once when the broker is unreachable rather than hold the user for the
  * startup retry window; every other host retries and says so once on stderr.
  */
@@ -324,9 +324,9 @@ export async function describeAuthBrokerStartupError(error: unknown): Promise<st
 	const target = url ? ` at ${url}` : "";
 	return (
 		`Auth broker${target} is unreachable (${error.message}). ` +
-		"omp is configured to use this broker for credentials and will not fall back to local credentials automatically.\n" +
-		"Start the broker with `omp auth-broker serve`, or disable it with " +
-		"`omp config reset auth.broker.url` and `omp config reset auth.broker.token` " +
+		"mars is configured to use this broker for credentials and will not fall back to local credentials automatically.\n" +
+		"Start the broker with `mars auth-broker serve`, or disable it with " +
+		"`mars config reset auth.broker.url` and `mars config reset auth.broker.token` " +
 		"(or unset MARS_AUTH_BROKER_URL / MARS_AUTH_BROKER_TOKEN)."
 	);
 }

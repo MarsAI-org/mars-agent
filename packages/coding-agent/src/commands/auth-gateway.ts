@@ -1,5 +1,5 @@
 /**
- * `omp auth-gateway` — run a forward proxy that injects auth from the broker.
+ * `mars auth-gateway` — run a forward proxy that injects auth from the broker.
  */
 
 import { Args, Command, Flags, renderCommandHelp } from "@marsai-org/utils/cli";

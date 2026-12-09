@@ -15,6 +15,9 @@ const { IsoBackendKind } = natives;
 /** Marker file written into a task-isolation base dir identifying its owner. */
 export const ISOLATION_OWNER_FILE = ".mars-isolation-owner.json";
 
+/** Marker name written before the rebrand; read as a fallback. */
+export const LEGACY_ISOLATION_OWNER_FILE = ".omp-isolation-owner.json";
+
 /** Recorded owner of a task-isolation sandbox. */
 export interface IsolationOwner {
 	/** PID of the mars process that created and owns the sandbox. */
@@ -91,7 +94,10 @@ export async function writeIsolationOwner(baseDir: string, id: string): Promise<
 export async function hasLiveIsolationOwner(baseDir: string): Promise<boolean> {
 	let decoded: unknown;
 	try {
-		decoded = await Bun.file(path.join(baseDir, ISOLATION_OWNER_FILE)).json();
+		const canonical = path.join(baseDir, ISOLATION_OWNER_FILE);
+		const legacy = path.join(baseDir, LEGACY_ISOLATION_OWNER_FILE);
+		const marker = (await Bun.file(canonical).exists()) ? canonical : legacy;
+		decoded = await Bun.file(marker).json();
 	} catch {
 		return false;
 	}
@@ -115,6 +121,9 @@ export async function hasLiveIsolationOwner(baseDir: string): Promise<boolean> {
 
 /** Sidecar recording the native-teardown backend of a retained workspace. */
 export const RETAINED_BACKEND_FILE = ".mars-retained-backend.json";
+
+/** Sidecar name written before the rebrand; read as a fallback for retained workspaces. */
+export const LEGACY_RETAINED_BACKEND_FILE = ".omp-retained-backend.json";
 
 /**
  * Backends whose workspaces `mars worktree clear` must not remove with plain
@@ -157,7 +166,8 @@ export async function writeRetainedBackend(baseDir: string, backend: number): Pr
  * today's removal behavior.
  */
 export async function readRetainedMountBackend(dir: string): Promise<number | undefined> {
-	const sidecar = path.join(dir, RETAINED_BACKEND_FILE);
+	const canonical = path.join(dir, RETAINED_BACKEND_FILE);
+	const sidecar = (await Bun.file(canonical).exists()) ? canonical : path.join(dir, LEGACY_RETAINED_BACKEND_FILE);
 	if (!(await Bun.file(sidecar).exists())) return undefined;
 	const decoded: unknown = await Bun.file(sidecar).json();
 	if (typeof decoded !== "object" || decoded === null || !("backend" in decoded)) {

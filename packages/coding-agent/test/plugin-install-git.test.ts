@@ -221,7 +221,7 @@ describe("PluginManager.install with git sources", () => {
 		vi.spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
 			expect(cmd[0]).toBe(process.execPath);
 			expect(cmd[1]).toBe("install");
-			expect(cmd[2]).toBe("git+https://gitlab.com/group/sub/project#v1.0.0");
+			expect(cmd[3]).toBe("git+https://gitlab.com/group/sub/project#v1.0.0");
 
 			const prepare = (async () => {
 				await Bun.write(
@@ -274,7 +274,7 @@ describe("PluginManager.install with git sources", () => {
 			// non-GitHub host (bun only auto-detects git for GitHub URLs) must
 			// reach bun install with an explicit `git+` prefix, otherwise bun
 			// misreads it as an npm tarball and fails with ZlibError.
-			expect(cmd[2]).toBe("git+https://git.example.com/group/repo.git");
+			expect(cmd[3]).toBe("git+https://git.example.com/group/repo.git");
 
 			const prepare = (async () => {
 				// Simulate bun's on-disk effects: the dep is keyed by the
@@ -329,7 +329,7 @@ describe("PluginManager.install with git sources", () => {
 			// spec into package.json/bun.lock, and a long-lived token must not
 			// land in those user files. Private repos authenticate via SSH,
 			// a credential helper, or .netrc instead.
-			expect(cmd[2]).toBe("git+https://git.example.com/group/repo.git#v1.0.0");
+			expect(cmd[3]).toBe("git+https://git.example.com/group/repo.git#v1.0.0");
 
 			const prepare = (async () => {
 				await Bun.write(
@@ -381,7 +381,7 @@ describe("PluginManager.install with git sources", () => {
 			// The accepted input form may already carry `git+`: the prefix must
 			// not be doubled. Inline credentials are still stripped — they must
 			// not reach bun's persisted spec.
-			expect(cmd[2]).toBe("git+https://git.example.com/group/repo.git#v1.0.0");
+			expect(cmd[3]).toBe("git+https://git.example.com/group/repo.git#v1.0.0");
 
 			const prepare = (async () => {
 				await Bun.write(
@@ -432,7 +432,7 @@ describe("PluginManager.install with git sources", () => {
 			expect(cmd[1]).toBe("install");
 			// `@ref` path-suffix input: ref re-appended once as `#ref` (no
 			// doubled suffix).
-			expect(cmd[2]).toBe("git+https://git.example.com/group/repo.git#v1");
+			expect(cmd[3]).toBe("git+https://git.example.com/group/repo.git#v1");
 
 			const prepare = (async () => {
 				await Bun.write(
@@ -482,7 +482,7 @@ describe("PluginManager.install with git sources", () => {
 			vi.spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
 				expect(cmd[0]).toBe(process.execPath);
 				expect(cmd[1]).toBe("install");
-				expect(cmd[2]).toBe(expected);
+				expect(cmd[3]).toBe(expected);
 
 				const prepare = (async () => {
 					await Bun.write(
@@ -524,7 +524,7 @@ describe("PluginManager.install with git sources", () => {
 			// bun resolves GitHub URLs natively (inline credentials go through
 			// git clone), so neither a `git+` prefix nor credential stripping
 			// may alter the spec.
-			expect(cmd[2]).toBe(spec);
+			expect(cmd[3]).toBe(spec);
 
 			const prepare = (async () => {
 				await Bun.write(
@@ -838,7 +838,7 @@ describe("PluginManager.install with git sources", () => {
 	// Runs the real CLI because Bun.spawn resolves bare names against the
 	// PATH the process started with, so only a fresh process sees a bun-less PATH.
 	test.skipIf(process.platform === "win32")(
-		"`omp install`/`uninstall` work without a bun executable on PATH (#15480)",
+		"`mars install`/`uninstall` work without a bun executable on PATH (#15480)",
 		async () => {
 			const remote = await serveLocalGitPackage(tmpRoot);
 			// The standalone binary targets machines without Bun: PATH offers git
@@ -867,7 +867,7 @@ describe("PluginManager.install with git sources", () => {
 			};
 			const installedManifest = path.join(
 				home,
-				".omp",
+				".mars",
 				"plugins",
 				"node_modules",
 				"@test",

@@ -7,7 +7,7 @@ import {
 	type LegacyPiLayout,
 } from "../../scripts/legacy-pi-virtual-module";
 
-/** The bundled packages as they ship on npm: scope directory name and published name. */
+/** The bundled packages as a legacy `@oh-my-pi` install ships them: scope directory name and canonical key. */
 const NPM_PACKAGES: readonly (readonly [npmDir: string, name: string])[] = [
 	["pi-agent-core", "@marsai-org/agent-core"],
 	["pi-ai", "@marsai-org/ai"],
@@ -72,7 +72,7 @@ async function bundleLegacyPiModules(layout: LegacyPiLayout, host: string): Prom
 	await Bun.write(
 		entry,
 		[
-			'import { BUNDLED_PI_MODULE_LOADERS } from "omp-legacy-pi-modules";',
+			'import { BUNDLED_PI_MODULE_LOADERS } from "mars-legacy-pi-modules";',
 			'export const loadAgent = BUNDLED_PI_MODULE_LOADERS["@marsai-org/agent-core"];',
 			'export const loadOauth = BUNDLED_PI_MODULE_LOADERS["@marsai-org/agent-core/oauth"];',
 		].join("\n"),
@@ -98,8 +98,8 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 	it("resolves the bundled packages from a hoisted npm install", async () => {
 		using temp = TempDir.createSync("@omp-legacy-pi-hoisted-");
 		const scopeDir = path.join(temp.path(), "node_modules", "@oh-my-pi");
-		for (const [npmDir, name] of NPM_PACKAGES) {
-			await writeInstalledPackage(path.join(scopeDir, npmDir), name);
+		for (const [npmDir] of NPM_PACKAGES) {
+			await writeInstalledPackage(path.join(scopeDir, npmDir), `@oh-my-pi/${npmDir}`);
 		}
 		const layout: LegacyPiLayout = {
 			packageDir: path.join(scopeDir, "pi-coding-agent"),
@@ -127,8 +127,8 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 		const packageDir = path.join(temp.path(), "node_modules", "@oh-my-pi", "pi-coding-agent");
 		// `--install-strategy=nested` keeps the dependencies inside the package
 		// that needs them, so no sibling copy exists to fall back to.
-		for (const [npmDir, name] of NPM_PACKAGES) {
-			await writeInstalledPackage(path.join(packageDir, "node_modules", "@oh-my-pi", npmDir), name);
+		for (const [npmDir] of NPM_PACKAGES) {
+			await writeInstalledPackage(path.join(packageDir, "node_modules", "@oh-my-pi", npmDir), `@oh-my-pi/${npmDir}`);
 		}
 		const layout: LegacyPiLayout = {
 			packageDir,
@@ -150,10 +150,10 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 		using temp = TempDir.createSync("@omp-legacy-pi-nested-build-");
 		const host = temp.path();
 		const packageDir = path.join(host, "node_modules", "@oh-my-pi", "pi-coding-agent");
-		for (const [npmDir, name] of NPM_PACKAGES) {
+		for (const [npmDir] of NPM_PACKAGES) {
 			await writeInstalledPackage(
 				path.join(packageDir, "node_modules", "@oh-my-pi", npmDir),
-				name,
+				`@oh-my-pi/${npmDir}`,
 				`nested:${npmDir}`,
 			);
 		}
@@ -170,8 +170,12 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 		using temp = TempDir.createSync("@omp-legacy-pi-hoisted-build-");
 		const host = temp.path();
 		const packageDir = path.join(host, "node_modules", "@oh-my-pi", "pi-coding-agent");
-		for (const [npmDir, name] of NPM_PACKAGES) {
-			await writeInstalledPackage(path.join(host, "node_modules", "@oh-my-pi", npmDir), name, `hoisted:${npmDir}`);
+		for (const [npmDir] of NPM_PACKAGES) {
+			await writeInstalledPackage(
+				path.join(host, "node_modules", "@oh-my-pi", npmDir),
+				`@oh-my-pi/${npmDir}`,
+				`hoisted:${npmDir}`,
+			);
 		}
 		await writeInstalledCodingAgent(packageDir);
 		const layout: LegacyPiLayout = { packageDir, repoRoot: path.join(host, "node_modules") };

@@ -135,7 +135,7 @@ export class CollabController {
 		this.#unsubscribeSessionChange ??= this.#ctx.session.registerSessionChangeCallback(() =>
 			this.#onSessionChanged(),
 		);
-		// A write that finds the session file open in another omp process (or
+		// A write that finds the session file open in another mars process (or
 		// replaced/contested on disk) moves the session to a sibling file under a
 		// new id without an AgentSession transition; rotate the room for it too.
 		// Moves replayed at subscription predate every room this controller hosts.

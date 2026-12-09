@@ -76,7 +76,7 @@ export interface ThemeJson {
 		/** Lifted surfaces: popovers, menus, buttons. */
 		widget?: ColorValue;
 		/**
-		 * ANSI colors 0–15: exactly 16. omp also paints colorful Markdown
+		 * ANSI colors 0–15: exactly 16. mars also paints colorful Markdown
 		 * (headings, emphasis, table headers) from this palette; slots it
 		 * omits fall back to the terminal's own palette.
 		 */

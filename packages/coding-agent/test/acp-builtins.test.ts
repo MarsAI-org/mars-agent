@@ -16,7 +16,7 @@ import type { AgentSession, AsyncJobTree } from "@marsai-org/coding-agent/sessio
 import type { SessionDumpArchive } from "@marsai-org/coding-agent/session/session-dump-format";
 import { SessionManager } from "@marsai-org/coding-agent/session/session-manager";
 import { executeAcpBuiltinSlashCommand } from "@marsai-org/coding-agent/slash-commands/acp-builtins";
-import { getProjectDir, removeWithRetries, setProjectDir, TempDir } from "@marsai-org/utils";
+import * as utils from "@marsai-org/utils";
 import { initTheme } from "@marsai-org/tui/theme";
 
 import { cfgBrowserEnabled, cfgBrowserHeadless } from "@marsai-org/coding-agent/tools/browser/settings";
@@ -885,7 +885,7 @@ describe("session lifecycle commands", () => {
 	});
 
 	it("/session delete moves the live session and keeps the next turn resumable", async () => {
-		using tempDir = TempDir.createSync("@pi-acp-session-delete-");
+		using tempDir = utils.TempDir.createSync("@pi-acp-session-delete-");
 		const manager = SessionManager.create(tempDir.path(), tempDir.path());
 		try {
 			manager.appendMessage({ role: "user", content: "first turn", timestamp: 1 });
@@ -1023,7 +1023,7 @@ describe("wave 3 commands", () => {
 			expect(output[0]).toBe(`Wrote todos to ${target}`);
 			expect(await fs.readFile(target, "utf8")).toBe("# Work\n- [ ] Ship it\n");
 		} finally {
-			await removeWithRetries(tempRoot);
+			await utils.removeWithRetries(tempRoot);
 		}
 	});
 
@@ -1040,7 +1040,7 @@ describe("wave 3 commands", () => {
 			expect(output[0]).toBe(`Wrote todos to ${target}`);
 			expect(await fs.readFile(target, "utf8")).toBe("# Work\n- [ ] Ship it\n");
 		} finally {
-			await removeWithRetries(tempRoot);
+			await utils.removeWithRetries(tempRoot);
 		}
 	});
 
@@ -1059,7 +1059,7 @@ describe("wave 3 commands", () => {
 				{ name: "Imported", tasks: [{ content: "Active task", status: "in_progress" }] },
 			]);
 		} finally {
-			await removeWithRetries(tempRoot);
+			await utils.removeWithRetries(tempRoot);
 		}
 	});
 
@@ -1079,7 +1079,7 @@ describe("wave 3 commands", () => {
 				{ name: "Default", tasks: [{ content: "From cwd", status: "in_progress" }] },
 			]);
 		} finally {
-			await removeWithRetries(tempRoot);
+			await utils.removeWithRetries(tempRoot);
 		}
 	});
 
@@ -1097,7 +1097,7 @@ describe("wave 3 commands", () => {
 			expect(output[0]).toContain(`Could not parse ${target}:`);
 			expect(session._todoPhases).toEqual([]);
 		} finally {
-			await removeWithRetries(tempRoot);
+			await utils.removeWithRetries(tempRoot);
 		}
 	});
 
@@ -1181,7 +1181,7 @@ describe("wave 3 commands", () => {
 			expect(configNotified).toBe(1);
 			expect(output[0]).toContain(`Moved to ${targetDir}.`);
 		} finally {
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			await fs.rm(targetDir, { recursive: true, force: true });
 		}
 	});
@@ -1249,7 +1249,7 @@ describe("wave 3 commands", () => {
 			expect(await Bun.file(path.join(repoDir, "tracked.txt")).text()).toBe("edited\n");
 			expect(await git("symbolic-ref", "HEAD")).toBe("refs/heads/main");
 		} finally {
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			if (originalWorktreeDir === undefined) delete process.env.MARS_WORKTREE_DIR;
 			else process.env.MARS_WORKTREE_DIR = originalWorktreeDir;
 			await fs.rm(root, { recursive: true, force: true });
@@ -1310,7 +1310,7 @@ describe("wave 3 commands", () => {
 			expect(await git("symbolic-ref", "HEAD")).toBe("refs/heads/main");
 			expect(await git("status", "--porcelain")).toBe("");
 		} finally {
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			if (originalWorktreeDir === undefined) delete process.env.MARS_WORKTREE_DIR;
 			else process.env.MARS_WORKTREE_DIR = originalWorktreeDir;
 			await fs.rm(root, { recursive: true, force: true });
@@ -1370,7 +1370,7 @@ describe("wave 3 commands", () => {
 				expect(await Bun.file(path.join(movedTo!, ".source-at-hook")).text()).toBe("");
 				expect(await Bun.file(path.join(movedTo!, "untracked.txt")).text()).toBe("new\n");
 			} finally {
-				setProjectDir(originalProjectDir);
+				utils.setProjectDir(originalProjectDir);
 				if (originalWorktreeDir === undefined) delete process.env.MARS_WORKTREE_DIR;
 				else process.env.MARS_WORKTREE_DIR = originalWorktreeDir;
 				await fs.rm(root, { recursive: true, force: true });
@@ -1418,7 +1418,7 @@ describe("wave 3 commands", () => {
 			const wtDirs = await fs.readdir(worktreeBase).catch(() => []);
 			expect(wtDirs).toEqual([]);
 		} finally {
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			if (originalWorktreeDir === undefined) delete process.env.MARS_WORKTREE_DIR;
 			else process.env.MARS_WORKTREE_DIR = originalWorktreeDir;
 			await fs.rm(root, { recursive: true, force: true });
@@ -1549,10 +1549,25 @@ describe("wave 4 commands", () => {
 
 	it("/mcp resources: outputs server list or no-server message", async () => {
 		const { output, runtime } = createRuntime();
-		const result = await executeAcpBuiltinSlashCommand("/mcp resources", runtime);
-		expect(result).toEqual({ consumed: true });
-		// No servers configured in tmp project dir — should report that
-		expect(output[0]).toMatch(/No MCP servers configured|No resources/);
+		// Isolate MCP config discovery from the developer's real ~/.mars: an
+		// ambient user-level mcp.json (a globally configured server) must not
+		// leak into this unit test's "no servers configured" contract.
+		const emptyConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "acp-mcp-config-"));
+		const configPathSpy = spyOn(utils, "getMCPConfigPath").mockImplementation(
+			(scope: "user" | "project", cwd?: string) =>
+				scope === "user"
+					? path.join(emptyConfigDir, "user-mcp.json")
+					: path.join(cwd ?? runtime.cwd, ".mars", "mcp.json"),
+		);
+		try {
+			const result = await executeAcpBuiltinSlashCommand("/mcp resources", runtime);
+			expect(result).toEqual({ consumed: true });
+			// No servers configured in tmp project dir — should report that
+			expect(output[0]).toMatch(/No MCP servers configured|No resources/);
+		} finally {
+			configPathSpy.mockRestore();
+			await fs.rm(emptyConfigDir, { recursive: true, force: true });
+		}
 	});
 
 	it("/mcp unknown-verb: returns usage pointing to help", async () => {
@@ -1804,7 +1819,7 @@ describe("wave 5 — adapters and polish", () => {
 describe("/move preflight flush", () => {
 	it("disposes the session when headless workspace rollback cannot recover", async () => {
 		const targetDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-acp-move-fatal-"));
-		const originalProjectDir = getProjectDir();
+		const originalProjectDir = utils.getProjectDir();
 		const { output, runtime, session } = createRuntime();
 		const dispose = spyOn(session, "dispose");
 		const reloadForCwd = spyOn(runtime.settings, "reloadForCwd").mockRejectedValue(
@@ -1819,7 +1834,7 @@ describe("/move preflight flush", () => {
 		} finally {
 			reloadForCwd.mockRestore();
 			dispose.mockRestore();
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			await fs.rm(targetDir, { recursive: true, force: true });
 		}
 	});
@@ -1857,9 +1872,9 @@ describe("/move preflight flush", () => {
 			expect(output[0]).toContain("Moved to");
 			// The success path must chdir the process and project-dir cache to the
 			// target; otherwise bash tools and discovery run in the wrong project.
-			expect(getProjectDir()).toBe(path.resolve(targetDir));
+			expect(utils.getProjectDir()).toBe(path.resolve(targetDir));
 		} finally {
-			setProjectDir(originalProjectDir);
+			utils.setProjectDir(originalProjectDir);
 			await fs.rm(targetDir, { recursive: true, force: true });
 		}
 	});

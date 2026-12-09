@@ -227,7 +227,7 @@ describe("relay-only sessions (PI_BROWSER_RELAY=only)", () => {
 	it("refuses any other app", () => {
 		for (const app of ["auto", "own", "http://127.0.0.1:9222"]) {
 			expect(() => resolveBrowserKind({ action: "open", app }, sessionAt(0), only)).toThrow(
-				"This session drives the user's Chrome through the omp extension and has no other browser",
+				"This session drives the user's Chrome through the mars extension and has no other browser",
 			);
 		}
 	});

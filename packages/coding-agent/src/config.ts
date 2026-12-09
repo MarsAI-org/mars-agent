@@ -10,7 +10,7 @@ export * from "./config/config-file";
 
 /**
  * Config sources, highest priority first. `userBase` overrides the default
- * `~/<dir>` user-level location: omp's own user dir follows `getAgentDir()`
+ * `~/<dir>` user-level location: mars's own user dir follows `getAgentDir()`
  * (profile, `PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR` aware), Claude's follows
  * its active config directory.
  */
@@ -20,6 +20,13 @@ const priorityList: Array<{ dir: string; userBase?: () => string }> = [
 	{ dir: ".codex" },
 	{ dir: ".gemini" },
 ];
+
+/**
+ * Project-level config directories read after {@link priorityList}: the
+ * canonical `.mars` first, then the pre-rebrand `.omp` so existing project
+ * configuration keeps working without a manual migration.
+ */
+const LEGACY_PROJECT_CONFIG_DIR = ".omp";
 
 // =============================================================================
 // Package Directory (for optional external docs/examples)
@@ -57,8 +64,8 @@ export function walkUpForPackageDir(startDir: string): string | undefined {
  *
  * Callers MUST treat `undefined` as "no package assets available" and skip the
  * lookup. NEVER fall back to the user's `cwd` here: that conflates the host
- * project with omp's own assets and was the source of issue #1423 (the host
- * project's `CHANGELOG.md` rendered as omp's startup changelog).
+ * project with mars's own assets and was the source of issue #1423 (the host
+ * project's `CHANGELOG.md` rendered as mars's startup changelog).
  */
 export function getPackageDir(): string | undefined {
 	const envDir = process.env.PI_PACKAGE_DIR;
@@ -69,7 +76,7 @@ export function getPackageDir(): string | undefined {
 }
 
 /**
- * Path to omp's own `CHANGELOG.md`, or `undefined` when the package directory
+ * Path to mars's own `CHANGELOG.md`, or `undefined` when the package directory
  * cannot be resolved (e.g. inside `bun --compile` binaries that don't bundle
  * package assets). Callers MUST skip changelog parsing when this is undefined;
  * see issue #1423.
@@ -84,7 +91,7 @@ export function getChangelogPath(): string | undefined {
 // =============================================================================
 
 /**
- * User-level: the omp agent dir (~/.omp/agent), Claude's active config directory, ~/.codex, ~/.gemini
+ * User-level: the mars agent dir (~/.omp/agent), Claude's active config directory, ~/.codex, ~/.gemini
  * Project-level: .omp, .claude, .codex, .gemini
  */
 const USER_CONFIG_BASES = priorityList.map(({ dir, userBase }) => ({
@@ -92,10 +99,13 @@ const USER_CONFIG_BASES = priorityList.map(({ dir, userBase }) => ({
 	name: dir,
 }));
 
-const PROJECT_CONFIG_BASES = priorityList.map(({ dir }) => ({
-	base: dir,
-	name: dir,
-}));
+const PROJECT_CONFIG_BASES = [
+	...priorityList.map(({ dir }) => ({
+		base: dir,
+		name: dir,
+	})),
+	{ base: LEGACY_PROJECT_CONFIG_DIR, name: LEGACY_PROJECT_CONFIG_DIR },
+];
 
 export interface ConfigDirEntry {
 	path: string;

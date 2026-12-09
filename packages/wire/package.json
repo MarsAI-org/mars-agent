@@ -2,7 +2,7 @@
 	"type": "module",
 	"name": "@marsai-org/wire",
 	"version": "0.4.0",
-	"description": "Shared wire protocol types for omp packages",
+	"description": "Shared wire protocol types for Mars packages",
 	"homepage": "https://github.com/MarsAI-org/mars-agent#readme",
 	"author": {
 		"name": "Stencil Labs, Inc.",

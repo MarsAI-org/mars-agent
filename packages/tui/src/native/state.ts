@@ -31,7 +31,7 @@ export function setNativeRendering(on: boolean): void {
  */
 let buttons = false;
 
-/** Whether omp's buttons go out as `button` nodes (see {@link setNativeButtons}). */
+/** Whether mars's buttons go out as `button` nodes (see {@link setNativeButtons}). */
 export function nativeButtons(): boolean {
 	return buttons;
 }
@@ -43,7 +43,7 @@ export function setNativeButtons(on: boolean): void {
 
 /**
  * Whether the live terminal types streaming `md` out itself (its `hello`
- * lists `pace`): omp then sends assistant text as it arrives instead of
+ * lists `pace`): mars then sends assistant text as it arrives instead of
  * pacing it. Set only by the native backend from the `hello` it adopts;
  * false while no surface is live.
  */

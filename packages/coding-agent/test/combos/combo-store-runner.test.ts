@@ -9,12 +9,14 @@ import {
 	BUILTIN_COMBOS,
 	buildModelComboFromSelectors,
 	deleteCombo,
+	exportComboDocument,
 	formatComboDetails,
 	formatComboDryRun,
 	formatComboPreviewLines,
 	formatComboSummaryTag,
 	getCombo,
 	getComboFilePath,
+	importCombos,
 	isValidComboName,
 	listCombos,
 	listCombosSync,
@@ -28,6 +30,7 @@ import {
 	validateComboDefinition,
 	validateComboFile,
 	validateComboFiles,
+	validateComboImport,
 } from "@marsai-org/coding-agent/combos";
 import { cfgModelRoles } from "@marsai-org/coding-agent/config/model-settings";
 import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
@@ -137,6 +140,81 @@ describe("Layered ModelCombo store (project > global)", () => {
 			expect(projReport?.exists).toBe(true);
 			expect(projReport?.valid).toBe(false);
 			expect(projReport?.errors[0]).toContain("Invalid JSON");
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("ModelCombo portable import/export", () => {
+	it("round-trips an exported combo and imports documents, arrays, and bare combos", async () => {
+		const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mars-model-combo-portable-"));
+		const ctx = { cwd: path.join(tempRoot, "project"), agentDir: path.join(tempRoot, "agent") };
+		await fs.mkdir(ctx.cwd, { recursive: true });
+
+		try {
+			const original = buildModelComboFromSelectors(
+				"portable",
+				["anthropic/claude-opus-4-6", "openai/gpt-5.2"],
+				"Shared setup",
+			);
+			const exported = exportComboDocument(original);
+			expect(exported.version).toBe(1);
+			expect(exported.combos).toHaveLength(1);
+
+			const fromJson = JSON.parse(JSON.stringify(exported));
+			const importedDoc = await importCombos(ctx, fromJson, "project");
+			expect(importedDoc.errors).toEqual([]);
+			expect(importedDoc.saved.map(combo => combo.name)).toEqual(["portable"]);
+			expect((await getCombo(ctx, "portable"))?.source).toBe("project");
+			expect((await getCombo(ctx, "portable"))?.combo.modelRoles.default).toBe("anthropic/claude-opus-4-6");
+
+			// A bare array imports every entry; re-importing a name updates in place.
+			const arrayImport = await importCombos(
+				ctx,
+				[
+					{ ...original, description: "updated" },
+					{ name: "second", description: "another", modelRoles: { default: "openai/gpt-5.2" } },
+				],
+				"project",
+			);
+			expect(arrayImport.errors).toEqual([]);
+			expect((await getCombo(ctx, "portable"))?.combo.description).toBe("updated");
+			expect((await getCombo(ctx, "second"))?.source).toBe("project");
+
+			// A single hand-written combo is accepted too.
+			const singleImport = await importCombos(
+				ctx,
+				{ name: "solo", description: "one-off", modelRoles: { default: "openai/gpt-5.2" } },
+				"global",
+			);
+			expect(singleImport.errors).toEqual([]);
+			expect((await getCombo(ctx, "solo"))?.source).toBe("global");
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects an invalid import atomically and reports every validation error", async () => {
+		const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mars-model-combo-portable-bad-"));
+		const ctx = { cwd: path.join(tempRoot, "project"), agentDir: path.join(tempRoot, "agent") };
+		await fs.mkdir(ctx.cwd, { recursive: true });
+
+		try {
+			const rejected = await importCombos(
+				ctx,
+				[
+					{ name: "good", description: "valid", modelRoles: { default: "openai/gpt-5.2" } },
+					{ name: "Bad Name", description: "invalid", modelRoles: { default: "openai/gpt-5.2" } },
+				],
+				"project",
+			);
+			expect(rejected.saved).toEqual([]);
+			expect(rejected.errors.some(error => error.includes("Bad Name"))).toBe(true);
+			// All-or-nothing: the valid sibling was not written either.
+			expect(await listCombos(ctx)).toEqual([]);
+
+			expect(validateComboImport({ name: "ok", description: "d", modelRoles: { default: "a/b" } }).valid).toBe(true);
 		} finally {
 			await fs.rm(tempRoot, { recursive: true, force: true });
 		}
@@ -268,6 +346,14 @@ describe("ModelCombo runner, builder, and formatters", () => {
 			"unlimited",
 		);
 		expect(formatComboSummaryTag(unlimitedCombo)).toContain("retries: unlimited");
+
+		const roleChainCombo: ModelCombo = {
+			name: "role-chain",
+			description: "Fallbacks only for a non-default role",
+			modelRoles: { default: "anthropic/claude-opus-4-6", smol: "openai/gpt-5.2" },
+			fallbackChains: { smol: ["google/gemini-2.5-pro"] },
+		};
+		expect(formatComboSummaryTag(roleChainCombo)).toBe("claude-opus-4-6 · 1 fallback chain · 2 roles");
 		expect(formatComboPreviewLines(unlimitedCombo).join("\n")).toContain("Max Retries: unlimited");
 		expect(formatComboDryRun(unlimitedCombo)).toContain("Would set retry.maxRetries = unlimited (-1)");
 
@@ -334,5 +420,65 @@ describe("ModelCombo runner, builder, and formatters", () => {
 		expect(cfgRetryFallbackChains.get(pinned).default).toEqual(["prior/fallback"]);
 		expect(cfgRetryMaxRetries.get(pinned)).toBe(4);
 		expect(cfgRetryFallbackChains.provenance(pinned)).toBe("runtime");
+	});
+});
+
+describe("ModelCombo session switching and malformed files", () => {
+	test("replace drops the previous combo's chain, retry ceiling and thinking", () => {
+		const settings = Settings.isolated({});
+		const first: ModelCombo = {
+			name: "first",
+			description: "first",
+			modelRoles: { default: "anthropic/claude-opus-4-6" },
+			fallbackChains: { default: ["openai/gpt-5.2"] },
+			defaultThinkingLevel: "medium",
+			maxRetries: "unlimited",
+		};
+		const second: ModelCombo = {
+			name: "second",
+			description: "second",
+			modelRoles: { default: "openai/gpt-5.2" },
+		};
+
+		applyModelComboToSession(first, settings);
+		const switched = applyModelComboToSession(second, settings, { replace: true });
+
+		expect(cfgModelRoles.get(settings).default).toBe("openai/gpt-5.2");
+		expect(cfgRetryFallbackChains.get(settings)).toEqual({});
+		expect(cfgRetryMaxRetries.get(settings)).toBe(10);
+		expect(String(cfgDefaultThinkingLevel.get(settings))).toBe("high");
+
+		// The snapshot still restores the combo that was replaced.
+		restoreModelComboSession(switched.snapshot, settings);
+		expect(cfgRetryFallbackChains.get(settings).default).toEqual(["openai/gpt-5.2"]);
+		expect(cfgRetryMaxRetries.get(settings)).toBe(-1);
+		expect(String(cfgDefaultThinkingLevel.get(settings))).toBe("medium");
+	});
+
+	test("delete refuses a partially invalid combos file instead of dropping entries", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "combo-delete-invalid-"));
+		try {
+			const ctx = { cwd: dir, agentDir: dir };
+			const filePath = getComboFilePath(ctx, "global");
+			await Bun.write(
+				filePath,
+				JSON.stringify(
+					{
+						version: 1,
+						combos: [
+							{ name: "good", description: "ok", modelRoles: { default: "a/b" } },
+							{ name: "BAD NAME", description: "invalid", modelRoles: { default: "a/b" } },
+						],
+					},
+					null,
+					2,
+				),
+			);
+			const before = await Bun.file(filePath).text();
+			await expect(deleteCombo(ctx, "good", "global")).rejects.toThrow(/validation errors/);
+			expect(await Bun.file(filePath).text()).toBe(before);
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+		}
 	});
 });

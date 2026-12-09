@@ -305,7 +305,7 @@ export class SetupWizardComponent implements Component, OverlayFocusOwner {
 
 	/**
 	 * The setup header, a fixed-height row: the compact brand lockup (the
-	 * builtin `omp` mark and wordmark), the stepper of the applicable scenes
+	 * builtin `mars` mark and wordmark), the stepper of the applicable scenes
 	 * (done = check in the success tone, current = accent, upcoming = muted,
 	 * hairline connectors between), and a quiet Exit setup button (⌃C).
 	 */

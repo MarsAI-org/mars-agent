@@ -8,7 +8,7 @@
  * The functions here are pure so the invariant is unit-testable without
  * spawning a session.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 2.3 and 8.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 2.3 and 8.
  */
 
 import { ToolError } from "@marsai-org/tui/tools/tool-errors";

@@ -340,6 +340,9 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 	const action = (options.action ?? "list").toLowerCase();
 	const cwd = options.cwd ?? getProjectDir();
 	const store = options.store ?? new SwarmRunStore();
+	// A custom run store scopes live sessions too, so `--store-dir` never mixes
+	// another workspace's live swarms into list/status output.
+	const liveBaseDir = options.liveBaseDir ?? (options.store ? path.join(store.baseDir, "live") : undefined);
 	const outLines: string[] = [];
 	const emit = (text: string): void => {
 		outLines.push(text);
@@ -386,7 +389,7 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 			const limit = options.limit ?? 20;
 			const [runs, liveSwarms] = await Promise.all([
 				store.listRuns(limit),
-				listSwarmLiveSessions(limit, options.liveBaseDir),
+				listSwarmLiveSessions(limit, liveBaseDir),
 			]);
 			if (options.json) {
 				emit(JSON.stringify(liveSwarms.length > 0 ? { runs, liveSwarms } : runs, null, 2));
@@ -408,12 +411,12 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 					}
 					return { exitCode: 0, output: outLines.join("\n") };
 				}
-				const liveMeta = await loadSwarmLiveMeta(requestedId, options.liveBaseDir);
+				const liveMeta = await loadSwarmLiveMeta(requestedId, liveBaseDir);
 				if (liveMeta) {
 					if (options.json) {
 						emit(JSON.stringify(liveMeta, null, 2));
 					} else {
-						emit(await formatLiveSwarmStatus(liveMeta, options.liveBaseDir));
+						emit(await formatLiveSwarmStatus(liveMeta, liveBaseDir));
 					}
 					return { exitCode: 0, output: outLines.join("\n") };
 				}
@@ -421,10 +424,7 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 				return { exitCode: 1, output: outLines.join("\n") };
 			}
 
-			const [latestRuns, latestLive] = await Promise.all([
-				store.listRuns(1),
-				listSwarmLiveSessions(1, options.liveBaseDir),
-			]);
+			const [latestRuns, latestLive] = await Promise.all([store.listRuns(1), listSwarmLiveSessions(1, liveBaseDir)]);
 			const topRun = latestRuns[0];
 			const topLive = latestLive[0];
 			if (!topRun && !topLive) {
@@ -435,7 +435,7 @@ export async function runSwarmCliCommand(options: SwarmCliCommandOptions): Promi
 				if (options.json) {
 					emit(JSON.stringify(topLive, null, 2));
 				} else {
-					emit(await formatLiveSwarmStatus(topLive, options.liveBaseDir));
+					emit(await formatLiveSwarmStatus(topLive, liveBaseDir));
 				}
 				return { exitCode: 0, output: outLines.join("\n") };
 			}

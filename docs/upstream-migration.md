@@ -70,7 +70,7 @@ upstream/main --`) and re-ran the codemod on them.
    - the brand constants (`APP_NAME`, `APP_URL`, `CONFIG_DIR_NAME`, `USER_AGENT`,
      log file prefix, `.mars-ready`/`.marscast` markers, installer URLs, root
      `package.json` name and homepage, Docker tags) were reset to this repository's
-     values, because upstream's versions leaked `omp` into paths the product writes;
+     values, because upstream's versions leaked `mars` into paths the product writes;
    - the `OMP_*` environment names became `MARS_*` (167 files). The legacy spellings
      stay readable through `LEGACY_ENV_ALIASES`; `parseEnvFile` needed its
      `slice(4)` → `slice("MARS_".length)` fix, which the sweep exposed as

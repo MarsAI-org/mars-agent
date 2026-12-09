@@ -9,7 +9,7 @@
  * The thresholds below are initial defaults (UNVERIFIED). They exist so the
  * benchmark milestone can tune them from measurements instead of guesses.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md section 6.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md section 6.
  */
 
 /** Tunable routing thresholds. */

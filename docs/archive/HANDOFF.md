@@ -179,7 +179,7 @@ counts. Test paths below are package-relative, as the runner prints them.
 
 | Test | Cause | Fix |
 |---|---|---|
-| `packages/catalog/test/compat-compile.test.ts` | Committed `packages/catalog/src/compat/rules.json` was stale after the rebrand rename (still `"omp"` where the compiler emits `"mars"`). | `bun run gen:compat`; the JSON diff is exactly 4 string values (one `originator`, two `login.instructions`, one `clientId`), no behavior values change. Test now 36/36. |
+| `packages/catalog/test/compat-compile.test.ts` | Committed `packages/catalog/src/compat/rules.json` was stale after the rebrand rename (still `"mars"` where the compiler emits `"mars"`). | `bun run gen:compat`; the JSON diff is exactly 4 string values (one `originator`, two `login.instructions`, one `clientId`), no behavior values change. Test now 36/36. |
 
 **Environment-caused on `main`** (no TTY / no PTY / no compiled-binary context).
 These appeared in the measured `main` run and reproduce without a TTY:

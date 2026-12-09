@@ -72,7 +72,7 @@ export type { ActiveComboStatus } from "./types";
 /** Sparkline cells the ANSI jobs segment draws after the freshest widget's headline. */
 const JOBS_SEGMENT_SPARK_CELLS = 8;
 
-/** What a click on a native status segment asks omp to open. */
+/** What a click on a native status segment asks mars to open. */
 export type StatusLineNativeAction =
 	| "status.model"
 	| "status.context"
@@ -192,9 +192,9 @@ const GIT_STATUS_TTL_MS = 10_000;
 const JJ_REFRESH_TTL_MS = 5000;
 const JJ_COMMAND_TIMEOUT_MS = 5_000;
 const WATCHER_FAILURE_POLL_TTL_MS = 5000;
-/** Brand-color fade duration across working-state edges (rust omp's `BRAND_FADE`). */
+/** Brand-color fade duration across working-state edges (rust mars's `BRAND_FADE`). */
 const BRAND_FADE_MS = 450;
-/** Repaint cadence while the brand fade is in flight (rust omp's `FADE_FRAME`). */
+/** Repaint cadence while the brand fade is in flight (rust mars's `FADE_FRAME`). */
 const BRAND_FADE_FRAME_MS = 40;
 /** Shortest repaint cadence while a turn's active-processing window is open: keeps the
  * status bar's clock-driven readouts (pi spinner, turn timer) animating when
@@ -1470,7 +1470,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 	/**
 	 * Foreground ANSI for the `pi` brand segment: dim gray while idle, fading
 	 * to the accent (session accent when enabled, else theme accent) while a
-	 * turn runs — a port of rust omp's status-band brand fade (450ms cubic
+	 * turn runs — a port of rust mars's status-band brand fade (450ms cubic
 	 * ease-in-out). A working-state edge retargets the tween from the color
 	 * currently on screen, so interrupting a running fade never jumps, and arms
 	 * a 40ms frame timer so the fade keeps animating after the working loader
@@ -1515,7 +1515,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 			this.#brandFade = null;
 			return settledHex;
 		}
-		// Cubic ease-in-out, matching rust omp's Easing::EaseInOut.
+		// Cubic ease-in-out, matching rust mars's Easing::EaseInOut.
 		const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 		const from = hexToRgb(fade.fromHex);
 		const to = hexToRgb(fade.toHex);
@@ -3331,7 +3331,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 		const leftCapWidth = capsVisible ? separators.leftCapWidth : 0;
 		const rightCapWidth = capsVisible ? separators.rightCapWidth : 0;
 		// The band layout opens flush against the terminal edge with a soft cap
-		// (rust omp's status band). Like the other caps it needs an opaque
+		// (rust mars's status band). Like the other caps it needs an opaque
 		// background to bridge, and only powerline separator styles carry caps.
 		const bandCap = layout === "band" && capsVisible ? theme.sep.powerlineCapLeft : "";
 		const bandCapWidth = bandCap ? separators.bandCapWidth : 0;
@@ -3968,7 +3968,7 @@ export class StatusLineComponent<TSession extends StatusLineSession = StatusLine
 		const speculation = ctx.compactionSpeculation;
 		if (speculation === "running") lines.push("Compaction summary in progress");
 		else if (speculation === "armed") lines.push("Compaction summary ready");
-		// The line spans the whole window: omp's boundary symbols sit where speculation
+		// The line spans the whole window: mars's boundary symbols sit where speculation
 		// starts and compaction fires, and the share past the speculation point is accent.
 		const used = pct === null ? null : Math.min(1, pct / 100);
 		const speculationAt =

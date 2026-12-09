@@ -95,10 +95,10 @@ describe("runUpdateCommand version source", () => {
 		"updates a standalone binary from the build service without asking npm",
 		async () => {
 			const dir = await isolatePath();
-			const ompPath = path.join(dir, "omp");
-			await Bun.write(ompPath, "#!/bin/sh\necho omp/1.0.0\n");
+			const ompPath = path.join(dir, "mars");
+			await Bun.write(ompPath, "#!/bin/sh\necho mars/1.0.0\n");
 			await fs.chmod(ompPath, 0o755);
-			const next = "#!/bin/sh\necho omp/999.0.0\n";
+			const next = "#!/bin/sh\necho mars/999.0.0\n";
 			const host = await currentBuildHost();
 			const { target } = host;
 			const fileName = MARS_BUILD.fileName(host, "999.0.0");
@@ -169,7 +169,7 @@ describe("getLatestRelease rename pointers", () => {
 		expect(release.dist).toBe("npm");
 		expect(release.packages).toEqual({ pkg: "@new/omp", natives: "@new/natives" });
 		expect(urls).toEqual([
-			"https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent/latest",
+			"https://registry.npmjs.org/@marsai-org%2fcoding-agent/latest",
 			"https://registry.npmjs.org/@new%2fomp/latest",
 		]);
 	});
@@ -180,7 +180,7 @@ describe("getLatestRelease rename pointers", () => {
 
 		await getLatestRelease({ channel: "canary", registries: npmjs });
 
-		expect(urls).toEqual(["https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent/canary"]);
+		expect(urls).toEqual(["https://registry.npmjs.org/@marsai-org%2fcoding-agent/canary"]);
 	});
 
 	it("ignores a rename pointer that cycles back to an already-visited package", async () => {
@@ -226,7 +226,7 @@ describe("getLatestRelease configured registry", () => {
 
 		expect(requests).toEqual([
 			{
-				url: "https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent/latest",
+				url: "https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent/latest",
 				authorization: "Bearer s3cret",
 			},
 		]);
@@ -253,8 +253,8 @@ describe("getLatestRelease configured registry", () => {
 		const release = await getLatestRelease({ registries: feed });
 
 		expect(urls).toEqual([
-			"https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent/latest",
-			"https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent",
+			"https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent/latest",
+			"https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent",
 		]);
 		expect(release.version).toBe("999.2.0");
 		expect(release.dist).toBe("binary");
@@ -282,8 +282,8 @@ describe("getLatestRelease configured registry", () => {
 		const release = await getLatestRelease({ registries: feed });
 
 		expect(urls).toEqual([
-			"https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent/latest",
-			"https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent",
+			"https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent/latest",
+			"https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent",
 		]);
 		expect(release.version).toBe("999.2.0");
 		expect(release.dist).toBe("binary");
@@ -306,7 +306,7 @@ describe("getLatestRelease configured registry", () => {
 
 		const release = await getLatestRelease({ registries: feed });
 
-		expect(urls).toEqual(["https://npm.corp.example/api/npm/feed/@oh-my-pi%2fpi-coding-agent/latest"]);
+		expect(urls).toEqual(["https://npm.corp.example/api/npm/feed/@marsai-org%2fcoding-agent/latest"]);
 		expect(release.version).toBe("999.3.0");
 		expect(release.dist).toBe("binary");
 	});

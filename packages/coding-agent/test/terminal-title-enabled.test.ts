@@ -80,7 +80,7 @@ describe("tui.title", () => {
 		expect(cfgTuiTitleState.get(Settings.isolated())).toBe(true);
 	});
 
-	it("writes no OSC title for a run-state change while disabled, and one after re-enabling", () => {
+	it("drops the run-state separator while disabled, then repaints the state after re-enabling", () => {
 		// Control: enabled (the default), a state change reaches the terminal.
 		setTerminalTitleState("working");
 		expect(observedTitles().length).toBeGreaterThan(0);
@@ -89,8 +89,15 @@ describe("tui.title", () => {
 		windowsTitleMock!.titles.length = 0;
 		setTerminalTitleStateEnabled(false);
 
+		// Disabled keeps the pre-state `mars: label` layout: one static write with
+		// no spinner or state separator, so the parent shell's tab stays readable.
+		expect(observedTitles().at(-1)).toContain("mars: my-project");
+		writes.length = 0;
+		windowsTitleMock!.titles.length = 0;
+
 		// The disabled runtime must forget the title it last wrote, so re-enabling
-		// repaints instead of considering the new title already on screen.
+		// repaints instead of considering the new title already on screen. Run-state
+		// changes while disabled keep that same static title, deduped to no write.
 		setTerminalTitleState("attention");
 		expect(observedTitles()).toEqual([]);
 
@@ -116,7 +123,9 @@ describe("tui.title", () => {
 		writes.length = 0;
 		windowsTitleMock!.titles.length = 0;
 		popTerminalTitle();
-		expect(writes).toEqual(["\x1b[23;2t"]);
+		// Clear the title, then ask xterm to restore the shell's saved one: both
+		// paths exist so a terminal that ignores the window op still drops ours.
+		expect(writes).toEqual(["\x1b]0;\x07\x1b[23;2t"]);
 
 		// And a late run-state change stays silent: teardown owns the terminal again.
 		writes.length = 0;

@@ -1,6 +1,6 @@
 /**
  * Fullscreen extension link browser: the transcript replayed on the alternate screen, so links
- * that have scrolled into terminal scrollback (which omp cannot draw over) can be picked too.
+ * that have scrolled into terminal scrollback (which mars cannot draw over) can be picked too.
  *
  * Each extension link label ({@link extensionLinkLabels}) on the rows in view gets a hint tag that
  * it keeps while it stays in view (see {@link LinkHints.update}); typing a whole tag, or a left click on

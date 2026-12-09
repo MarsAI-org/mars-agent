@@ -13,7 +13,7 @@ export const SETUP_OUTRO_MS = 1200;
 const outroMemo = new Memo();
 
 /**
- * Native outro, centered: the builtin `omp` mark, "You're all set", the
+ * Native outro, centered: the builtin `mars` mark, "You're all set", the
  * default model now in effect (`model`, its display name, when there is
  * one), and an indeterminate progress bar standing in for the timed sweep.
  * A click sends the `continue` action.

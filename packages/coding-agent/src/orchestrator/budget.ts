@@ -6,7 +6,7 @@
  * with reason "budget", so a runaway plan can never spend past its ceiling.
  *
  * The limits are initial defaults (UNVERIFIED); the benchmark milestone tunes
- * them. Design reference: ORCHESTRATOR_DESIGN.md section 8.
+ * them. Design reference: docs/archive/ORCHESTRATOR_DESIGN.md section 8.
  */
 
 import type { UsageTotals, WorkerUsage } from "./types";

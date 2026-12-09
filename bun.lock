@@ -228,7 +228,7 @@
       "name": "@marsai-org/stats",
       "version": "0.4.0",
       "bin": {
-        "omp-stats": "./src/index.ts",
+        "mars-stats": "./src/index.ts",
       },
       "dependencies": {
         "@marsai-org/ai": "catalog:",

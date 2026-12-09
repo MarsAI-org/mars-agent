@@ -704,11 +704,11 @@ describe("buildShareSnapshot", () => {
 });
 
 describe("normalizeShareServerUrl", () => {
-	test("strips trailing slashes and falls back to the default", () => {
-		expect(normalizeShareServerUrl("https://my.omp.sh/s/")).toBe("https://my.omp.sh/s");
+	test("strips trailing slashes and requires an explicit server", () => {
+		expect(normalizeShareServerUrl("https://share.example/s/")).toBe("https://share.example/s");
 		expect(normalizeShareServerUrl("https://example.com/s///")).toBe("https://example.com/s");
-		expect(normalizeShareServerUrl(undefined)).toBe("https://my.omp.sh/s");
-		expect(normalizeShareServerUrl("   ")).toBe("https://my.omp.sh/s");
+		expect(() => normalizeShareServerUrl(undefined)).toThrow(/No share server configured/);
+		expect(() => normalizeShareServerUrl("   ")).toThrow(/No share server configured/);
 	});
 });
 

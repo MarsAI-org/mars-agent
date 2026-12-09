@@ -71,7 +71,15 @@ describe("settings-gated tools in a live session", () => {
 	/** Tool names on the system prompt's `# Tool Inventory` line. */
 	function promptToolNames(session: AgentSession): string[] {
 		const prompt = session.systemPrompt.join("\n");
-		return prompt.split("\n# Tool Inventory\n")[1]?.split("\n", 1)[0]?.split(", ") ?? [];
+		const list = prompt.split("\n# Tool Inventory\n")[1] ?? "";
+		// The heading is followed by a blank line, then the comma-separated names.
+		return (
+			list
+				.split("\n")
+				.find(line => line.trim() !== "")
+				?.split(", ")
+				.filter(Boolean) ?? []
+		);
 	}
 
 	it("removes and restores grep in the request tools and system prompt", async () => {

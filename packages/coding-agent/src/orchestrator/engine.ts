@@ -11,7 +11,7 @@
  * order, so the same plan and runner behavior always produce the same start
  * sequence.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 4, 5, and 8.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 4, 5, and 8.
  */
 
 import { logger } from "@marsai-org/utils";
@@ -309,6 +309,14 @@ export class OrchestrationEngine {
 
 	/** Dynamically add a task to the board before or during a run. */
 	addTask(task: OrchestratorTask): void {
+		if (this.#started) {
+			// Forward dependencies cannot be satisfied by a later dynamic add in a
+			// running plan; reject them instead of stalling the scheduler.
+			const unknown = task.dependencies.filter(dependency => !this.#board.get(dependency));
+			if (unknown.length > 0) {
+				throw new Error(`Task "${task.id}" depends on unknown task(s): ${unknown.map(id => `"${id}"`).join(", ")}`);
+			}
+		}
 		this.#board.addTask(task);
 		if (this.#started && !this.#stopped) {
 			this.#notify();
@@ -361,6 +369,14 @@ export class OrchestrationEngine {
 			if (!this.#board.get(task.id)) {
 				this.#board.addTask(task);
 			}
+		}
+		const graph = this.#board.validateGraph();
+		if (graph.unknown.length > 0 || graph.cycles.length > 0) {
+			const details = [
+				...graph.unknown.map(item => `task "${item.taskId}" depends on unknown task "${item.dependency}"`),
+				...graph.cycles.map(cycle => `dependency cycle: ${cycle.join(" -> ")}`),
+			];
+			throw new Error(`Invalid orchestration plan:\n- ${details.join("\n- ")}`);
 		}
 		const boardListener: TaskBoardListener = event => {
 			this.#emit({
@@ -690,6 +706,15 @@ export class OrchestrationEngine {
 		if (!this.#verifier) return undefined;
 		if (this.#verificationChecks.length === 0) return undefined;
 		if (outcome.exitCode !== 0 || signal.aborted) return undefined;
+		if (outcome.changes?.patchPath && !outcome.changes.worktreePath && !outcome.changes.branchName) {
+			// A patch artifact is applied by the caller, not here. Verifying the
+			// untouched parent checkout would claim a pass for code never tested.
+			logger.debug("orchestration verification skipped for unapplied patch", {
+				taskId: task.id,
+				patchPath: outcome.changes.patchPath,
+			});
+			return undefined;
+		}
 		this.#emit({
 			type: "worker_state",
 			workerId: spec.id,
@@ -964,10 +989,11 @@ export class OrchestrationEngine {
 					worker.roleLabel === task.agent ||
 					(worker.agent !== undefined && worker.agent === task.agent),
 			);
-			if (matches.length > 0) {
-				const freeMatch = matches.find(worker => !this.#busyWorkers.has(worker.id));
-				return freeMatch ? { kind: "ready", spec: freeMatch } : { kind: "busy" };
-			}
+			// An explicit assignment that matches no worker is a plan error; running
+			// it on an arbitrary free worker would silently use the wrong agent.
+			if (matches.length === 0) return { kind: "none" };
+			const freeMatch = matches.find(worker => !this.#busyWorkers.has(worker.id));
+			return freeMatch ? { kind: "ready", spec: freeMatch } : { kind: "busy" };
 		}
 		const free = plan.workers.find(worker => !this.#busyWorkers.has(worker.id));
 		return free ? { kind: "ready", spec: free } : { kind: "busy" };

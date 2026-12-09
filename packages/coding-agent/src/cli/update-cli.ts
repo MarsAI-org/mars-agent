@@ -1,8 +1,8 @@
 /**
  * Update CLI command handler.
  *
- * Handles `omp update` to check for and install updates.
- * Uses the installer that owns the active omp executable when it can be detected.
+ * Handles `mars update` to check for and install updates.
+ * Uses the installer that owns the active mars executable when it can be detected.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -138,14 +138,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *
  * Forward-compatibility contract with future releases: a release that is not
  * installable as an npm package (e.g. a native rewrite) publishes
- * `"omp": { "dist": "binary" }` in its package.json. Any value other than
+ * `"mars": { "dist": "binary" }` (or the legacy `"omp"` key) in its package.json. Any value other than
  * "npm" — including values this updater does not know yet — maps to "binary"
  * so already-deployed updaters never run a package-manager install against a
  * release that no longer supports it.
  */
 export function resolveReleaseDist(manifest: unknown): ReleaseDist | undefined {
-	if (!isRecord(manifest) || !isRecord(manifest.omp)) return undefined;
-	const dist = manifest.omp.dist;
+	if (!isRecord(manifest)) return undefined;
+	const meta = isRecord(manifest.mars) ? manifest.mars : isRecord(manifest.omp) ? manifest.omp : undefined;
+	if (!meta) return undefined;
+	const dist = meta.dist;
 	if (dist === undefined) return undefined;
 	return dist === "npm" ? "npm" : "binary";
 }
@@ -155,7 +157,8 @@ export function resolveReleaseDist(manifest: unknown): ReleaseDist | undefined {
  *
  * Forward-compatibility contract for renaming the npm package: the final
  * version published under an old name is a stub whose manifest carries
- * `"omp": { "rename": { "package": "<new-agent-pkg>", "natives": "<new-natives-pkg>" }, "dist": "binary" }`.
+ * `"mars": { "rename": { "package": "<new-agent-pkg>", "natives": "<new-natives-pkg>" }, "dist": "binary" }`
+ * (or the legacy `"omp"` key).
  * Updaters that understand `rename` follow the pointer and resolve the
  * release from the renamed package instead ({@link getLatestRelease});
  * older deployed updaters ignore it and take the `dist: "binary"` escape
@@ -168,8 +171,10 @@ export function resolveReleaseDist(manifest: unknown): ReleaseDist | undefined {
  * "already up to date" against the running build).
  */
 export function resolveReleaseRename(manifest: unknown): ReleaseRename | undefined {
-	if (!isRecord(manifest) || !isRecord(manifest.omp)) return undefined;
-	const rename = manifest.omp.rename;
+	if (!isRecord(manifest)) return undefined;
+	const meta = isRecord(manifest.mars) ? manifest.mars : isRecord(manifest.omp) ? manifest.omp : undefined;
+	if (!meta) return undefined;
+	const rename = meta.rename;
 	if (!isRecord(rename) || typeof rename.package !== "string" || rename.package.length === 0) return undefined;
 	const natives = rename.natives;
 	return {
@@ -321,7 +326,7 @@ function tryRealpath(p: string): string | undefined {
 }
 
 /**
- * Whether this omp runs from a source checkout (the dev launcher or a `bun link` of
+ * Whether this mars runs from a source checkout (the dev launcher or a `bun link` of
  * `src/cli.ts`) rather than a compiled binary or a package-manager install, which
  * always lives under `node_modules`. Checkouts update through git, so update
  * prompts are noise there.
@@ -331,10 +336,10 @@ export function isSourceCheckout(): boolean {
 }
 
 /**
- * Whether the running omp may install its own updates: not a source checkout
- * (git updates it), not kept by a managing app (Tern updates its omp itself),
+ * Whether the running mars may install its own updates: not a source checkout
+ * (git updates it), not kept by a managing app (Tern updates its mars itself),
  * and not in the Nix store. Judged from the running build alone, without the
- * package-manager probes `omp update` runs.
+ * package-manager probes `mars update` runs.
  */
 export async function canSelfUpdate(): Promise<boolean> {
 	if (isSourceCheckout()) return false;
@@ -376,7 +381,7 @@ function isPathInDirectory(filePath: string, directoryPath: string): boolean {
 	if (isPathInDirectoryLexical(filePath, directoryPath)) return true;
 	// Layer realpath resolution on top of the lexical guard. On Windows, ~/.bun
 	// is a junction when Bun is installed via Scoop, so `bun pm bin -g` and the
-	// PATH-resolved omp path can refer to the same directory through different
+	// PATH-resolved mars path can refer to the same directory through different
 	// strings. path.resolve does not traverse junctions/symlinks; realpath does.
 	// Resolve both the file and its parent directory: the file catches manager
 	// links like Homebrew's `bin/omp -> Cellar/.../bin/omp`; the parent fallback
@@ -422,7 +427,7 @@ interface UpdateMethodResolutionOptions {
 	/** Bun's configured global package directory, independent of its bin directory. */
 	bunGlobalDir?: string;
 	/**
-	 * Whether the resolved omp path is a plain file (the standalone binary)
+	 * Whether the resolved mars path is a plain file (the standalone binary)
 	 * rather than a package-manager symlink. Stops a binary install from being
 	 * misrouted to npm/bun when the global bin dir overlaps the installer's
 	 * target directory.
@@ -487,7 +492,7 @@ function resolveUpdateMethod(
 	// a binary install through npm/bun, whose reinstall then collides with the
 	// existing file (npm EEXIST). Fall through to binary replacement instead.
 	// On Windows every launcher is a regular file, so ownership keys off the
-	// manager's own artifacts instead: npm's script shims (`omp`, `omp.cmd`,
+	// manager's own artifacts instead: npm's script shims (`mars`, `omp.cmd`,
 	// `omp.ps1`) and bun's `omp.bunx` sidecar. A bare `.exe` with neither is the
 	// standalone binary a binary-only release installed over the launcher —
 	// routing that back through bun reinstalls a package which no longer owns
@@ -890,7 +895,7 @@ async function removeCacheEntries(paths: string[]): Promise<number> {
  *
  * Bun stores package cache entries as both a package marker directory
  * (`react/19.2.6@@@1`) and a materialized package directory
- * (`react@19.2.6@@@1`). Global `omp` updates can leave one full copy per
+ * (`react@19.2.6@@@1`). Global `mars` updates can leave one full copy per
  * release. The marker and materialized entries are removed together so the
  * cache stays internally consistent.
  */
@@ -942,12 +947,21 @@ export function resolveBunGlobalNodeModulesDirFromLocations({
 	globalBinDir,
 	cacheDir,
 }: BunGlobalInstallLocations): string | undefined {
-	if (globalDir && globalDir.length > 0) return path.join(globalDir, "node_modules");
+	// Resolve a linked install root first: `bun pm bin -g` can print a bin dir
+	// reached through a junction (Scoop's ~/.bun) while the packages live under
+	// the real target, and the manager-ownership check realpaths only the
+	// node_modules path it is given.
+	if (globalDir && globalDir.length > 0) {
+		const root = tryRealpath(path.resolve(globalDir)) ?? globalDir;
+		return path.join(root, "node_modules");
+	}
 	if (globalBinDir && globalBinDir.length > 0) {
-		return path.join(path.dirname(globalBinDir), "install", "global", "node_modules");
+		const bin = tryRealpath(path.resolve(globalBinDir)) ?? globalBinDir;
+		return path.join(path.dirname(bin), "install", "global", "node_modules");
 	}
 	if (cacheDir && cacheDir.length > 0) {
-		return path.join(path.dirname(cacheDir), "global", "node_modules");
+		const cache = tryRealpath(path.resolve(cacheDir)) ?? cacheDir;
+		return path.join(path.dirname(cache), "global", "node_modules");
 	}
 	return undefined;
 }
@@ -991,20 +1005,21 @@ async function pruneBunCacheAfterGlobalInstall(): Promise<BunInstallCachePruneRe
 	const packageNames = globalNodeModulesDir
 		? await collectInstalledPackageNames(globalNodeModulesDir)
 		: new Set<string>();
-	if (packageNames.size === 0 && !path.basename(cacheDir).toLowerCase().includes("omp")) return undefined;
+	const cacheBase = path.basename(cacheDir).toLowerCase();
+	if (packageNames.size === 0 && !cacheBase.includes("mars") && !cacheBase.includes("omp")) return undefined;
 	return await pruneBunInstallCache(cacheDir, packageNames.size === 0 ? undefined : packageNames);
 }
 
 /**
- * Resolve the path that `omp` maps to in the user's PATH.
+ * Resolve the path that `mars` maps to in the user's PATH.
  */
 function resolveOmpPath(): string | undefined {
 	return $which(APP_NAME) ?? undefined;
 }
 
 /**
- * Parse the version a launcher reports from `omp --version` output
- * (`omp/X.Y.Z`, or a prerelease such as `omp/X.Y.Z-canary.1`).
+ * Parse the version a launcher reports from `mars --version` output
+ * (`mars/X.Y.Z`, or a prerelease such as `mars/X.Y.Z-canary.1`).
  *
  * The prerelease suffix is preserved so a correctly installed canary build
  * verifies as up to date instead of appearing to report a stale `X.Y.Z` and
@@ -1081,7 +1096,7 @@ async function validateExistingUpdateTarget(targetPath: string): Promise<void> {
 }
 
 /**
- * Run the PATH-resolved omp binary and check if it reports the expected version.
+ * Run the PATH-resolved mars binary and check if it reports the expected version.
  */
 export async function verifyInstalledVersion(expectedVersion: string): Promise<InstalledVersionVerification> {
 	// A fresh lookup: the install may have moved what PATH resolves to (a Windows
@@ -1301,7 +1316,7 @@ function buildVersionedPackageInstallArgs(
 }
 
 /**
- * Build the bun argv used to globally install a specific omp version.
+ * Build the bun argv used to globally install a specific mars version.
  *
  * The version is selected by querying the resolved registry in
  * {@link getLatestRelease} ({@link ReleaseInfo.registry}), so the install
@@ -1315,7 +1330,7 @@ function buildVersionedPackageInstallArgs(
  * - `--no-cache` tells bun to ignore its on-disk manifest snapshot so it
  *   re-fetches metadata from that registry on every invocation.
  *
- * Together these two flags make `omp update` produce exactly the registry
+ * Together these two flags make `mars update` produce exactly the registry
  * lookup the version check just performed. See #1686.
  *
  * Also pins {@link NATIVES_PACKAGE} and the platform-specific
@@ -1360,10 +1375,10 @@ export function buildBunInstallArgs(
  * Pins `--registry` to the checked registry for the same reason as
  * {@link buildBunInstallArgs}.
  *
- * `force` is set only for rename migrations: npm refuses to write the `omp`
+ * `force` is set only for rename migrations: npm refuses to write the `mars`
  * bin while the old package still owns it (`EEXIST`), and the migration
  * installs the new package BEFORE removing the old one so a failed install
- * never leaves the user without a working `omp`.
+ * never leaves the user without a working `mars`.
  */
 export function buildNpmInstallArgs(
 	expectedVersion: string,
@@ -1470,11 +1485,11 @@ export function buildRenameCleanupPackages(
 
 /** Injectable shell steps for {@link migrateRenamedInstall}; commands return process exit codes. */
 export interface RenameMigrationSteps {
-	/** Globally install the new package names. MUST be idempotent: re-running re-links the `omp` bin. */
+	/** Globally install the new package names. MUST be idempotent: re-running re-links the `mars` bin. */
 	install(): Promise<number>;
 	/** Remove the old-name globals. */
 	removeOld(): Promise<number>;
-	/** Check the PATH-resolved `omp` against the expected version. */
+	/** Check the PATH-resolved `mars` against the expected version. */
 	verify(): Promise<InstalledVersionVerification>;
 }
 
@@ -1519,13 +1534,13 @@ function packageManagerMigrationSteps(manager: "bun" | "npm", release: ReleaseIn
 
 /**
  * Migrate a package-manager install across an `omp.rename` hop without a
- * window where no working `omp` exists:
+ * window where no working `mars` exists:
  *
  * 1. Install the new package FIRST. Nothing has been removed yet, so a
  *    failure here leaves the old install fully functional.
  * 2. Remove the old-name globals. Failure is non-fatal: a stale package
  *    wastes disk, but the bin already points at the new install.
- * 3. Verify the PATH-resolved `omp`. If the removal deleted the shared bin
+ * 3. Verify the PATH-resolved `mars`. If the removal deleted the shared bin
  *    link (manager-dependent), re-run the idempotent install to restore it
  *    and verify again; only a repeated failure aborts, with a recovery hint.
  */
@@ -1900,7 +1915,7 @@ export async function updateViaBinaryAt(
 	} = {},
 ): Promise<void> {
 	if (options.validateExistingTarget) await validateExistingUpdateTarget(targetPath);
-	// Unique per attempt so two overlapping `omp update` runs never share a temp
+	// Unique per attempt so two overlapping `mars update` runs never share a temp
 	// or backup path. A fixed temp name (`<binary>.new`) let the second run's
 	// pre-download unlink delete the first run's still-downloading temp file; the
 	// first kept writing to its open fd (size + digest still passed), then chmod
@@ -1916,7 +1931,7 @@ export async function updateViaBinaryAt(
 	options.onProgress?.({ phase: "installing", version: build.version });
 
 	// Serialize the target swap and stale-artifact sweep per target so two
-	// overlapping `omp update` runs never replace the same binary concurrently
+	// overlapping `mars update` runs never replace the same binary concurrently
 	// or reclaim each other's live backup/temp files. The download above writes
 	// to a unique temp path and is safe to overlap; only the swap is shared.
 	const verification = await withFileLock(targetPath, async () => {
@@ -1965,7 +1980,7 @@ const SHIM_FORWARDERS: Record<string, string> = {
  * Take over a Windows script-launcher install for a binary-only release.
  *
  * npm-managed Windows installs are launched through script shims
- * (`omp`/`omp.cmd`/`omp.ps1`) that cannot be overwritten with a native
+ * (`mars`/`omp.cmd`/`omp.ps1`) that cannot be overwritten with a native
  * executable. The release binary is installed as `omp.exe` beside them and
  * the shims are then renamed aside: cmd.exe would already prefer `.exe` via
  * PATHEXT, but PowerShell resolves `.ps1` first, so the takeover only sticks
@@ -2098,7 +2113,7 @@ function persistChannel(channel: UpdateChannel): void {
 type BinaryUpdateTarget = Extract<UpdateTarget, { method: "binary" }>;
 type ManagedUpdateTarget = Exclude<UpdateTarget, { method: "binary" }>;
 
-/** What `omp update` was asked to do, after resolving the channel. */
+/** What `mars update` was asked to do, after resolving the channel. */
 interface UpdateRequest {
 	force: boolean;
 	check: boolean;
@@ -2110,7 +2125,7 @@ interface UpdateRequest {
 	onProgress?: UpdateProgressListener;
 }
 
-/** Options for {@link runUpdateCommand}: the `omp update` flags, plus a progress listener for background runs. */
+/** Options for {@link runUpdateCommand}: the `mars update` flags, plus a progress listener for background runs. */
 export interface UpdateOptions {
 	force: boolean;
 	check: boolean;
@@ -2136,7 +2151,7 @@ function updateError(what: string, err: unknown): Error {
 }
 
 /**
- * Lock held while an update installs, so `omp update` and the background
+ * Lock held while an update installs, so `mars update` and the background
  * auto-update never run two installers (two `bun install -g`, or a package
  * manager racing a binary swap) against the same install.
  */
@@ -2291,7 +2306,7 @@ async function runManagedUpdate(
 		if (target.method === "nix") {
 			const reason = "This installation is managed by Nix and cannot update itself.";
 			console.log(chalk.yellow(reason));
-			console.log(chalk.dim("Update the flake input or profile that provides omp, then rebuild."));
+			console.log(chalk.dim("Update the flake input or profile that provides mars, then rebuild."));
 			return { kind: "unsupported", reason };
 		}
 		const installing = (): void => request.onProgress?.({ phase: "installing", version: release.version });
@@ -2321,7 +2336,7 @@ async function runManagedUpdate(
 /**
  * Run the update command.
  *
- * The installer that owns the PATH `omp` decides where the version comes
+ * The installer that owns the PATH `mars` decides where the version comes
  * from: a standalone binary asks the build service, a package-manager install
  * asks npm. When no target resolves, the running build's kind decides, so
  * `--check` still answers; installing then fails on the unresolved target.

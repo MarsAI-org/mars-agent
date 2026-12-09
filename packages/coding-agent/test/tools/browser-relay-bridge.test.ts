@@ -3253,7 +3253,7 @@ describe("RelayBridge download paths", () => {
 		const { cdp, id } = await askPath(bridge, ext);
 		expect(ext.rpcs("findDownload")).toEqual([]);
 		expect(cdp.messages.find(m => m.id === id)).toMatchObject({
-			error: { message: expect.stringContaining("run `omp browser-relay install`") },
+			error: { message: expect.stringContaining("run `mars browser-relay install`") },
 		});
 	});
 });
@@ -3759,7 +3759,7 @@ describe("RelayBridge busy extension", () => {
 					userAgent: "test",
 					browserVersion: "Chrome/151.0.0.0",
 					discardedTabsProtocol: 1,
-					ompVersion: "1.0.0",
+					ompVersion: "0.0.1",
 					reloadProtocol: 1,
 					tabs: [tab({ tabId: 1 })],
 					attachedTabIds: [],

@@ -24,6 +24,7 @@
  * (sections follow `TAB_GROUPS`), and `config/all-settings.ts` imports every domain in that order.
  */
 import { logger, parseFlag } from "@marsai-org/utils";
+import { readCompatEnv } from "@marsai-org/utils/env-compat";
 import type { AnyUiMetadata, SubmenuOption, UiBase } from "@marsai-org/tui/overlays/settings-defs";
 import type { SettingProvenance, Settings } from "./settings";
 
@@ -561,7 +562,7 @@ export class Setting<T, Id extends string = string> extends Derived<T> {
 	/** Value supplied by the environment variable, or `undefined` when unset or unparseable. */
 	envValue(): T | undefined {
 		if (!this.envName || !this.#parseEnv) return undefined;
-		const raw = Bun.env[this.envName];
+		const raw = readCompatEnv(this.envName, Bun.env);
 		if (raw === undefined) return undefined;
 		if (raw !== this.#envRaw) {
 			this.#envParsed = this.#parseEnv(raw) as T | undefined;
@@ -599,7 +600,7 @@ export class Setting<T, Id extends string = string> extends Derived<T> {
 	}
 
 	/**
-	 * Parses user- or agent-supplied text (`omp config set`, `write cfg://…`) into a value of this
+	 * Parses user- or agent-supplied text (`mars config set`, `write cfg://…`) into a value of this
 	 * setting's type. Booleans accept true/false, yes/no, on/off, 1/0; arrays and records take JSON;
 	 * strings and enums accept bare text or a JSON-quoted string.
 	 *

@@ -294,9 +294,9 @@ Rust core (in-process, N-API)
 grep · shell · AST · edit · VCS · ...
 ```
 
-Roughly 240,000 lines of Rust (non-blank, non-comment, `src/` only) across twelve
-first-party crates, plus ~50k vendored for the bash engine and coreutils, link into one
-platform-tagged N-API addon. Search, shell, AST, highlighting, PTY, desktop control,
+Roughly 650,000 lines of Rust (non-blank, non-comment, `src/` only) across twelve
+first-party crates — including in-process ports of bash, coreutils, sed and jq —
+plus ~40,000 more in `crates/vendor`, link into one platform-tagged N-API addon. Search, shell, AST, highlighting, PTY, desktop control,
 image decode, BPE counting, prediction, VCS, and voice all run in-process on the libuv
 pool — no fork/exec on the hot path.
 

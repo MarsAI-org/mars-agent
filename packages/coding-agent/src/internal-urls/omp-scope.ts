@@ -56,7 +56,7 @@ interface OmpDocEntry {
 /**
  * Every embedded doc for a root scope, in docs-index (sorted) order. Empty
  * when no docs corpus is reachable. `scheme` selects the URL spelling
- * (`mars` unless the caller asked through the `omp` alias).
+ * (`mars` unless the caller asked through the `mars` alias).
  */
 export async function ompDocsScopeEntries(
 	context?: ResolveContext,

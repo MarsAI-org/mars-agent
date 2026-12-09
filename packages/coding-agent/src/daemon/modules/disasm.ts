@@ -1,5 +1,5 @@
 /**
- * `disasm` daemon module: one unit per open disassembler database, shared by every omp process.
+ * `disasm` daemon module: one unit per open disassembler database, shared by every mars process.
  *
  * A unit (global scope, key `<backend>:<db id>`) holds the database file lock, one detached
  * Python worker (`disasm/supervisor.ts`), the tunnel-owned retain references, and the dirty/save

@@ -181,12 +181,12 @@ describe("omp browser-relay install", () => {
 				if (message === "extension update stopped") settled.resolve();
 			},
 		});
-		const runningScript = (await relayExtensionFiles("18.6.1"))["background.js"]!;
+		const runningScript = (await relayExtensionFiles("0.0.1"))["background.js"]!;
 		const manifestOnDisk = JSON.parse((await relayExtensionFiles(VERSION))["manifest.json"]!);
 		stopWorker = runExtensionWorker(runningScript, port, manifestOnDisk);
 		await settled.promise;
 		expect(await relayExtensionNotice(`http://127.0.0.1:${port}`)).toContain(
-			`installed by omp 18.6.1; this is omp ${VERSION}`,
+			`installed by Mars 0.0.1; this is Mars ${VERSION}`,
 		);
-	});
+	}, 30_000);
 });

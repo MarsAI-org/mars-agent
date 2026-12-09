@@ -156,7 +156,7 @@ describe("SwarmSessionRuntime modernization contracts", () => {
 						landed: true,
 						hasChanges: true,
 						files: ["src/app.ts"],
-						branchName: "omp/task/swarm-wt-guard-coder",
+						branchName: "mars/task/swarm-wt-guard-coder",
 						summary: "Landed 1 file(s) (+4/-1).",
 					};
 				},
@@ -220,10 +220,109 @@ describe("SwarmSessionRuntime modernization contracts", () => {
 		await runtime.dispose();
 	});
 
+	it("rechecks ownership when worktree isolation falls back to the shared workspace", async () => {
+		const { settings, authStorage, modelRegistry } = await createTestRegistry();
+		const cleaned: string[] = [];
+		const runtime = new SwarmSessionRuntime({
+			swarmId: "swarm-wt-fallback",
+			cwd: "/tmp/repo",
+			settings,
+			authStorage,
+			modelRegistry,
+			persistBoard: false,
+			stallTimeoutMs: 0,
+			workerFactory: async (): Promise<SwarmWorkerHandle> => ({
+				prompt: async () => {},
+				abort: async () => {},
+				dispose: async () => {},
+			}),
+			isolationProvider: {
+				ensure: async (_cwd, id) => ({
+					mergedDir: `/tmp/wt/${id}`,
+					backend: parseIsolationBackend("rcopy")!,
+					fellBack: false,
+					fallbackReason: null,
+				}),
+				captureBaseline: async () => {
+					throw new Error("baseline unavailable");
+				},
+				cleanup: async handle => {
+					cleaned.push(handle.mergedDir);
+				},
+			},
+		});
+		try {
+			await runtime.addWorkers({ name: "alpha", brief: "first", files: ["src/core.ts"] });
+			const beta = await runtime.addWorkers({
+				name: "beta",
+				brief: "second",
+				files: ["src/core.ts"],
+				workspace: "worktree",
+			});
+
+			const warnings = beta.warnings.join("\n");
+			expect(warnings).toContain("baseline capture failed");
+			expect(warnings).toContain("File ownership overlap");
+			expect(runtime.snapshot().members.find(member => member.name === "beta")?.workspace).toBe("inherit");
+			expect(cleaned).toEqual(["/tmp/wt/swarm-wt-fallback-beta"]);
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
+	it("stopAllWorkers preserves unlanded worktree edits unless forced", async () => {
+		const { settings, authStorage, modelRegistry } = await createTestRegistry();
+		const runtime = new SwarmSessionRuntime({
+			swarmId: "swarm-wt-stop-all",
+			cwd: "/tmp/repo",
+			settings,
+			authStorage,
+			modelRegistry,
+			persistBoard: false,
+			stallTimeoutMs: 0,
+			workerFactory: async (): Promise<SwarmWorkerHandle> => ({
+				prompt: async () => {},
+				abort: async () => {},
+				dispose: async () => {},
+			}),
+			isolationProvider: {
+				ensure: async (_cwd, id) => ({
+					mergedDir: `/tmp/wt/${id}`,
+					backend: parseIsolationBackend("rcopy")!,
+					fellBack: false,
+					fallbackReason: null,
+				}),
+				captureBaseline: async (_isoDir, baseCwd) => makeFakeBaseline(baseCwd),
+				diff: async () => ({
+					hasChanges: true,
+					files: ["src/app.ts"],
+					insertions: 1,
+					deletions: 0,
+					patchPreview: "",
+					truncated: false,
+					nestedRepos: [],
+				}),
+				cleanup: async () => {},
+			},
+		});
+		try {
+			await runtime.addWorkers({ name: "coder", brief: "edit", workspace: "worktree" });
+			await Bun.sleep(10);
+
+			await runtime.stopAllWorkers();
+			expect(runtime.snapshot().members.find(member => member.name === "coder")?.state).not.toBe("killed");
+			expect(runtime.board.getAllMessages().some(message => message.text.includes("was not stopped"))).toBe(true);
+
+			await runtime.stopAllWorkers({ force: true });
+			expect(runtime.snapshot().members.find(member => member.name === "coder")?.state).toBe("killed");
+		} finally {
+			await runtime.dispose();
+		}
+	});
+
 	it("detects stalled workers via watchdog, revives them, tracks tasks/overlaps, and lists models", async () => {
 		const { settings, authStorage, modelRegistry } = await createTestRegistry();
 		let now = 10_000;
-		const turnGate = Promise.withResolvers<void>();
 		let changeCount = 0;
 
 		const runtime = new SwarmSessionRuntime({
@@ -235,15 +334,18 @@ describe("SwarmSessionRuntime modernization contracts", () => {
 			persistBoard: false,
 			stallTimeoutMs: 30_000,
 			now: () => now,
-			workerFactory: async (): Promise<SwarmWorkerHandle> => ({
-				prompt: async () => {
-					await turnGate.promise;
-				},
-				abort: async () => {
-					turnGate.resolve();
-				},
-				dispose: async () => {},
-			}),
+			workerFactory: async (): Promise<SwarmWorkerHandle> => {
+				const gate = Promise.withResolvers<void>();
+				return {
+					prompt: async () => {
+						await gate.promise;
+					},
+					abort: async () => {
+						gate.resolve();
+					},
+					dispose: async () => {},
+				};
+			},
 		});
 
 		const unsub = runtime.subscribe(() => {
@@ -315,7 +417,6 @@ describe("SwarmSessionRuntime modernization contracts", () => {
 		expect(changeCount).toBeGreaterThan(0);
 
 		unsub();
-		turnGate.resolve();
 		await runtime.dispose();
 	});
 

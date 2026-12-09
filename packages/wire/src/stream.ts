@@ -1,8 +1,6 @@
 /**
- * Wire types for `mars stream`: Twitch-style live screen sharing at
- * `live.omp.sh/<username>`.
- *
- * TODO(rebrand): no Mars domain decided — see HANDOFF.md
+ * Wire types for `mars stream`: Twitch-style live screen sharing on a
+ * configured stream server.
  *
  * Independent from collab. A publisher (`mars stream`) sends plaintext JSON
  * screen deltas for one or more panes (one pane per mars session attached in
@@ -16,10 +14,10 @@
  */
 
 /**
- * Default stream server; its host route derives the channel from the bearer identity.
- * TODO(rebrand): upstream service URL pending domain decision — see HANDOFF.md and Issue #11.
+ * Default stream server. Mars does not operate one, so there is no default:
+ * pass `--server` or set `stream.serverUrl` to enable `mars stream`.
  */
-export const DEFAULT_STREAM_URL = "https://live.omp.sh";
+export const DEFAULT_STREAM_URL = "";
 
 /** Protocol version carried in `hello`/`snapshot`; the server rejects mismatches. */
 export const STREAM_PROTO = 1;

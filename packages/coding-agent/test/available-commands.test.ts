@@ -37,7 +37,7 @@ describe("buildAvailableSlashCommands", () => {
 
 		expect(byName.usage.subcommands).toContainEqual({
 			name: "show",
-			description: "Show provider usage and limits",
+			description: "Open Mars usage dashboard (session + provider quotas)",
 		});
 		expect(byName.usage.subcommands).toContainEqual({
 			name: "reset",

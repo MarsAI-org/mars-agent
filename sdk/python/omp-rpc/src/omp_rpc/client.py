@@ -10,9 +10,10 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Generic, Mapping, Sequence, TypeVar, cast
+from typing import Any, Generic, Self, TypeVar, cast
 
 from ._wire import (
     _TODO_STATUS_VALUES,
@@ -361,7 +362,6 @@ class HostToolCompletedEvent:
     tool_call_id: str
 
 
-
 @dataclass(slots=True, frozen=True)
 class PromptTurn:
     events: tuple[RpcAgentEvent, ...]
@@ -571,7 +571,7 @@ class RpcClient(WireClient):
         self._listener_error_listeners: list[ListenerErrorListener] = []
         self._host_tool_completed_listeners: list[HostToolCompletedListener] = []
 
-    def __enter__(self) -> RpcClient:
+    def __enter__(self) -> Self:
         return self.start()
 
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
@@ -812,9 +812,13 @@ class RpcClient(WireClient):
                     pass
         return all(process is exclude for process, _ in self._survivors)
 
-    def on_host_tool_completed(self, listener: HostToolCompletedListener) -> Callable[[], None]:
+    def on_host_tool_completed(
+        self, listener: HostToolCompletedListener
+    ) -> Callable[[], None]:
         self._host_tool_completed_listeners.append(listener)
-        return lambda: self._remove_listener(self._host_tool_completed_listeners, listener)
+        return lambda: self._remove_listener(
+            self._host_tool_completed_listeners, listener
+        )
 
     def on_event(self, listener: AgentEventListener) -> Callable[[], None]:
         self._event_listeners.append(listener)
@@ -954,7 +958,9 @@ class RpcClient(WireClient):
             {"type": "extension_ui_response", "id": request_id, "answers": wire_answers}
         )
 
-    def send_ui_data(self, request_id: str, data: Mapping[str, str | int | float | Sequence[str]]) -> None:
+    def send_ui_data(
+        self, request_id: str, data: Mapping[str, str | int | float | Sequence[str]]
+    ) -> None:
         """Answer a `form` request with the submitted values by control `name`.
 
         Raises `TypeError` for a `bool` (forms submit option values, never booleans),
@@ -965,9 +971,13 @@ class RpcClient(WireClient):
         wire_data: JsonObject = {}
         for name, value in data.items():
             if isinstance(value, bool):
-                raise TypeError(f"form field {name!r} must be a string, a number or a list of strings, not a bool")
+                raise TypeError(
+                    f"form field {name!r} must be a string, a number or a list of strings, not a bool"
+                )
             if isinstance(value, float) and not math.isfinite(value):
-                raise ValueError(f"form field {name!r} must be a finite number, not {value!r}")
+                raise ValueError(
+                    f"form field {name!r} must be a finite number, not {value!r}"
+                )
             if isinstance(value, (str, int, float)):
                 wire_data[name] = value
                 continue
@@ -978,7 +988,9 @@ class RpcClient(WireClient):
             # Members are checked too: a NaN inside a list would write invalid JSON the server cannot parse.
             members = list(value)
             if not all(isinstance(member, str) for member in members):
-                raise TypeError(f"form field {name!r} must be a list of strings, not {members!r}")
+                raise TypeError(
+                    f"form field {name!r} must be a list of strings, not {members!r}"
+                )
             wire_data[name] = members
         self._send_notification(
             {"type": "extension_ui_response", "id": request_id, "data": wire_data}
@@ -1003,7 +1015,10 @@ class RpcClient(WireClient):
         phases = self._normalize_todo_phases(todos)
         data = self._command("set_todos", {"phases": phases})
         return required(
-            expect_object(data, "set_todos"), "todoPhases", array(parse_todo_phase), "set_todos"
+            expect_object(data, "set_todos"),
+            "todoPhases",
+            array(parse_todo_phase),
+            "set_todos",
         )
 
     def clear_todos(self) -> tuple[TodoPhase, ...]:
@@ -1077,7 +1092,10 @@ class RpcClient(WireClient):
             definitions.append(definition)
         data = self._command("set_host_tools", {"tools": definitions})
         return required(
-            expect_object(data, "set_host_tools"), "toolNames", array(decode_str), "set_host_tools"
+            expect_object(data, "set_host_tools"),
+            "toolNames",
+            array(decode_str),
+            "set_host_tools",
         )
 
     def set_host_uris(self, host_uris: Sequence[HostUri[Any]]) -> tuple[str, ...]:
@@ -1641,7 +1659,9 @@ class RpcClient(WireClient):
                     "host_tool_completed",
                     tool_name,
                     self._host_tool_completed_listeners,
-                    HostToolCompletedEvent(tool_name=tool_name, tool_call_id=tool_call_id),
+                    HostToolCompletedEvent(
+                        tool_name=tool_name, tool_call_id=tool_call_id
+                    ),
                 )
                 if pending_call.cancel_event.is_set():
                     return
@@ -1801,7 +1821,9 @@ class RpcClient(WireClient):
                 item["details"] = details
             if isinstance(notes, str):
                 item["notes"] = [notes]
-            elif isinstance(notes, (list, tuple)) and all(isinstance(n, str) for n in notes):
+            elif isinstance(notes, (list, tuple)) and all(
+                isinstance(n, str) for n in notes
+            ):
                 item["notes"] = list(cast(Sequence[str], notes))
             return item
 

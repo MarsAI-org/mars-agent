@@ -5,7 +5,7 @@ import { generateLiveCompletion } from "../../src/commands/completions";
 
 const SHELLS = ["zsh", "bash", "sh"] as const;
 
-describe("omp zsh|bash|sh", () => {
+describe("mars zsh|bash|sh", () => {
 	it("dispatches exactly the three shell words", () => {
 		for (const shell of SHELLS) expect(isNativeShell(shell)).toBe(true);
 		for (const other of [undefined, "shell", "fish", "-c", "launch"]) expect(isNativeShell(other)).toBe(false);
@@ -29,7 +29,7 @@ describe("omp zsh|bash|sh", () => {
 		const fish = await generateLiveCompletion("fish");
 		for (const shell of SHELLS) {
 			expect(zsh).toContain(`'${shell}:Run `);
-			expect(zsh).toContain(`_omp_cmd_${shell}()`);
+			expect(zsh).toContain(`_mars_cmd_${shell}()`);
 			expect(bash).toMatch(new RegExp(`compgen -W "[^"]*\\b${shell}\\b`));
 			expect(fish).toContain(`-a '${shell}' -d 'Run `);
 		}

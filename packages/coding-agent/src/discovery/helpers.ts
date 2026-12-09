@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { FileType, glob } from "@marsai-org/natives";
 import {
 	CONFIG_DIR_NAME,
+	LEGACY_CONFIG_DIR_NAME,
 	getAgentDir,
 	getConfigDirName,
 	getPluginsDir,
@@ -98,6 +99,18 @@ export const SOURCE_PATHS = {
 } as const;
 
 export type SourceId = keyof typeof SOURCE_PATHS;
+
+/**
+ * Pre-rebrand project config directory. Read after the canonical
+ * `.mars` so existing project configuration keeps working.
+ */
+export const LEGACY_PROJECT_CONFIG_DIR = LEGACY_CONFIG_DIR_NAME;
+
+/** Project config dir names for a source, canonical first. */
+export function projectConfigDirNames(projectDir: string | null): string[] {
+	if (!projectDir) return [];
+	return projectDir === LEGACY_PROJECT_CONFIG_DIR ? [projectDir] : [projectDir, LEGACY_PROJECT_CONFIG_DIR];
+}
 
 /**
  * Resolve a user-level path for a source without the `~/` opt-in gate.
@@ -443,8 +456,8 @@ export interface ScanSkillsFromDirOptions {
 	includeSelf?: boolean;
 	/**
 	 * Registry/CLI origin of the plugin root supplying these skills, forwarded
-	 * to {@link SourceMeta.origin} so user-scope gating can tell omp's own
-	 * installs (`omp`, `plugin-dir`) from the foreign Claude tree (`claude`).
+	 * to {@link SourceMeta.origin} so user-scope gating can tell mars's own
+	 * installs (`mars`, `plugin-dir`) from the foreign Claude tree (`claude`).
 	 */
 	origin?: string;
 	/**
@@ -829,8 +842,12 @@ async function readExtensionModuleManifest(
 	const content = await readFile(packageJsonPath);
 	if (!content) return null;
 
-	const pkg = tryParseJson<{ omp?: ExtensionModuleManifest; pi?: ExtensionModuleManifest }>(content);
-	const manifest = pkg?.omp ?? pkg?.pi;
+	const pkg = tryParseJson<{
+		mars?: ExtensionModuleManifest;
+		omp?: ExtensionModuleManifest;
+		pi?: ExtensionModuleManifest;
+	}>(content);
+	const manifest = pkg?.mars ?? pkg?.omp ?? pkg?.pi;
 	if (manifest && typeof manifest === "object") {
 		return manifest;
 	}
@@ -843,7 +860,7 @@ async function readExtensionModuleManifest(
  * Discovery rules:
  * 1. Direct files: `extensions/*.ts` or `*.js` → load
  * 2. Subdirectory with index: `extensions/<ext>/index.ts` or `index.js` → load
- * 3. Subdirectory with package.json: `extensions/<ext>/package.json` with "omp"/"pi" field → load declared paths
+ * 3. Subdirectory with package.json: `extensions/<ext>/package.json` with "mars"/"pi" field → load declared paths
  *
  * No recursion beyond one level. Complex packages must use package.json manifest.
  * Uses native glob for fast filesystem scanning with gitignore support.
@@ -1020,7 +1037,7 @@ export interface ClaudePluginRoot {
 	/** Whether this is a user or project scope plugin */
 	scope: "user" | "project";
 	/** Registry or explicit CLI source that supplied this root. */
-	origin: "claude" | "omp" | "plugin-dir";
+	origin: "claude" | "mars" | "plugin-dir";
 }
 
 /**
@@ -1053,39 +1070,52 @@ export function getProjectDiscoveryCeilings(): ReadonlySet<string> {
 
 /** The current user's config roots are never project anchors. */
 export function isUserConfigRoot(root: string): boolean {
-	const configDir = normalizePathForComparison(path.join(root, getConfigDirName()));
-	return (
-		configDir === normalizePathForComparison(path.join(os.homedir(), getConfigDirName())) ||
-		configDir === normalizePathForComparison(path.dirname(getPluginsDir()))
-	);
+	const home = os.homedir();
+	const pluginsRoot = path.dirname(getPluginsDir());
+	for (const name of [getConfigDirName(), LEGACY_CONFIG_DIR_NAME]) {
+		const configDir = normalizePathForComparison(path.join(root, name));
+		if (configDir === normalizePathForComparison(path.join(home, name))) return true;
+		if (configDir === normalizePathForComparison(pluginsRoot)) return true;
+	}
+	return false;
 }
 
 /**
  * An inactive default user layout (`<configDirName>/agent/`) is not a project anchor above a git
  * root or without a repo. `configDirName` is the project config dir the caller would load from.
+ * Both the canonical and the pre-rebrand directory are checked, so a legacy user layout is not
+ * mistaken for project state.
  */
 export async function isForeignUserConfigRoot(root: string, configDirName: string): Promise<boolean> {
-	try {
-		const agentDir = path.join(root, configDirName, "agent");
-		const stat = await fs.promises.stat(agentDir);
-		return stat.isDirectory() && normalizePathForComparison(agentDir) !== normalizePathForComparison(getAgentDir());
-	} catch {
-		return false;
+	for (const name of projectConfigDirNames(configDirName)) {
+		const agentDir = path.join(root, name, "agent");
+		try {
+			const stat = await fs.promises.stat(agentDir);
+			if (stat.isDirectory() && normalizePathForComparison(agentDir) !== normalizePathForComparison(getAgentDir())) {
+				return true;
+			}
+		} catch {
+			// No agent layout under this name; try the next candidate.
+		}
 	}
+	return false;
 }
 
 /**
  * Resolve the active project registry path by walking up from `cwd`.
  *
  * Walk order:
- * 1. Walk up from `cwd` looking for the nearest directory containing `.omp/`.
- *    The first match returns `<dir>/.omp/plugins/installed_plugins.json`.
- * 2. If no `.omp/` is found, rescan from `cwd` upward looking for `.git`.
- *    The git root is used as an anchor: `<gitRoot>/.omp/plugins/installed_plugins.json`.
+ * 1. Walk up from `cwd` looking for the nearest directory containing a project
+ *    config dir: `.mars/` first, then the pre-rebrand `.omp/`. The first match
+ *    returns `<dir>/<configDir>/plugins/installed_plugins.json`.
+ * 2. If neither exists, rescan from `cwd` upward looking for `.git`. The git
+ *    root is used as an anchor for the canonical
+ *    `<gitRoot>/.mars/plugins/installed_plugins.json`.
  * 3. Stop before home or a temporary root in either pass. If neither anchor is
  *    found below that ceiling, return `null` — no project context is active.
- * Inactive `.omp/agent/` layouts are skipped only above the nearest git root,
- * or throughout an unanchored walk, so repo-local agent directories stay project scope.
+ * Inactive `<configDir>/agent/` layouts (canonical or legacy) are skipped only
+ * above the nearest git root, or throughout an unanchored walk, so repo-local
+ * agent directories stay project scope.
  *
  * This is the single source of truth for "active project root" used by install,
  * uninstall, list, upgrade, discovery, and doctor. Deterministic for a given `cwd`.
@@ -1115,22 +1145,27 @@ async function resolveProjectRegistryPath(cwd: string, ceilings: ReadonlySet<str
 		dir = parent;
 	}
 
-	// Existing .omp/ directories still win, even above the git root, except foreign user roots.
+	// Existing project config dirs still win, even above the git root, except
+	// foreign user roots. The canonical `.mars` wins; a pre-rebrand `.omp` is
+	// read as a fallback.
 	const configDirName = getConfigDirName();
+	const configDirNames = projectConfigDirNames(configDirName);
 	let aboveGitRoot = nearestGitRoot === null;
 	dir = path.resolve(cwd);
 	while (!ceilings.has(normalizePathForComparison(dir))) {
-		try {
-			const stat = await fs.promises.stat(path.join(dir, configDirName));
-			if (
-				stat.isDirectory() &&
-				!isUserConfigRoot(dir) &&
-				(!aboveGitRoot || !(await isForeignUserConfigRoot(dir, configDirName)))
-			) {
-				return path.join(dir, configDirName, "plugins", "installed_plugins.json");
+		for (const name of configDirNames) {
+			try {
+				const stat = await fs.promises.stat(path.join(dir, name));
+				if (
+					stat.isDirectory() &&
+					!isUserConfigRoot(dir) &&
+					(!aboveGitRoot || !(await isForeignUserConfigRoot(dir, name)))
+				) {
+					return path.join(dir, name, "plugins", "installed_plugins.json");
+				}
+			} catch {
+				// not found at this level — continue
 			}
-		} catch {
-			// not found at this level — continue up
 		}
 		if (dir === nearestGitRoot) aboveGitRoot = true;
 		const parent = path.dirname(dir);
@@ -1142,11 +1177,11 @@ async function resolveProjectRegistryPath(cwd: string, ceilings: ReadonlySet<str
 }
 
 /**
- * Like resolveActiveProjectRegistryPath, but falls back to `<cwd>/.omp/plugins/installed_plugins.json`
- * when no project anchor (.omp/ or .git/) is found.
+ * Like resolveActiveProjectRegistryPath, but falls back to `<cwd>/.mars/plugins/installed_plugins.json`
+ * when no project anchor (`.mars/`, legacy `.omp/`, or `.git/`) is found.
  *
  * Use this when the caller accepts an explicit --scope project so that installing into a freshly
- * bootstrapped directory (no .omp/ or .git/ yet) works: writeInstalledPluginsRegistry auto-creates
+ * bootstrapped directory (no config dir or .git/ yet) works: writeInstalledPluginsRegistry auto-creates
  * the directory tree on first write.
  *
  * Returns undefined when cwd is a discovery ceiling or user config root, so the
@@ -1156,7 +1191,7 @@ export async function resolveOrDefaultProjectRegistryPath(cwd: string): Promise<
 	const ceilings = getProjectDiscoveryCeilings();
 	const resolved = await resolveProjectRegistryPath(cwd, ceilings);
 	if (resolved) return resolved;
-	// A cwd containing .omp/ at or below a git root already resolved above.
+	// A cwd containing .mars/ or legacy .omp/ at or below a git root already resolved above.
 	if (
 		ceilings.has(normalizePathForComparison(cwd)) ||
 		isUserConfigRoot(cwd) ||
@@ -1236,7 +1271,11 @@ export function registerPluginCacheInvalidator(invalidator: () => void): void {
 /** The registry files {@link listClaudePluginRoots} reads for `home` and `cwd`. */
 async function resolvePluginRegistryFiles(home: string, cwd: string | undefined) {
 	const claudeConfigDir = resolveClaudePaths(home).configDir;
-	const ompRegistryPath = path.join(getPluginsDir(home), "installed_plugins.json");
+	const canonicalRegistry = path.join(getPluginsDir(home), "installed_plugins.json");
+	const legacyRegistry = path.join(home, LEGACY_PROJECT_CONFIG_DIR, "plugins", "installed_plugins.json");
+	// A custom SDK home or an install that has not migrated yet keeps its user
+	// registry under the pre-rebrand directory.
+	const ompRegistryPath = (await Bun.file(canonicalRegistry).exists()) ? canonicalRegistry : legacyRegistry;
 	const projectPath = cwd ? await resolveActiveProjectRegistryPath(cwd) : null;
 	const resolvedProjectPath =
 		projectPath && normalizePathForComparison(projectPath) !== normalizePathForComparison(ompRegistryPath)
@@ -1314,7 +1353,7 @@ export async function isSupersededPluginPath(filePath: string, home: string, cwd
 
 /**
  * List all installed Claude Code plugin roots from its active plugin cache and
- * ~/.omp/plugins/installed_plugins.json, plus the nearest project registry when present.
+ * the user plugin registry (`.mars/`, or legacy `.omp/`), plus the nearest project registry when present.
  *
  * Results are cached per Claude and OMP config directories, project registry, and canonical active project.
  */
@@ -1489,7 +1528,7 @@ async function loadClaudePluginRoots({
 						version: entry.version || "unknown",
 						path: entry.installPath,
 						scope: entry.scope === "local" ? "project" : entry.scope || "user",
-						origin: "omp",
+						origin: "mars",
 					});
 				}
 			}
@@ -1528,7 +1567,7 @@ async function loadClaudePluginRoots({
 							version: entry.version || "unknown",
 							path: entry.installPath,
 							scope: "project",
-							origin: "omp",
+							origin: "mars",
 						});
 					}
 				}

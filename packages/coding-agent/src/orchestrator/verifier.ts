@@ -9,7 +9,7 @@
  * The check list is configuration, not a hardcoded guess: a caller supplies the
  * commands, and the verifier only decides pass/fail and surfaces diagnostics.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md, Milestone 3.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md, Milestone 3.
  */
 
 import * as fs from "node:fs/promises";

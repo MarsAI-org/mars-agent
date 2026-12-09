@@ -655,9 +655,9 @@ export const cfgLaunchEnabled = register({
 	},
 });
 
-// A service normally ends with the last omp process in its project: the broker shuts
+// A service normally ends with the last mars process in its project: the broker shuts
 // down once no client remains and stops every non-persistent service. Print, RPC and
-// ACP hosts override this on: their caller outlives the omp process and uses the
+// ACP hosts override this on: their caller outlives the mars process and uses the
 // servers a run left running.
 export const cfgLaunchPersist = register({
 	id: "launch.persist",
@@ -1157,7 +1157,7 @@ export const cfgToolsCommandNotices = register({
 export const cfgDevAutoqa = register({
 	id: "dev.autoqa",
 	type: "boolean",
-	default: true,
+	default: false,
 	env: "PI_AUTO_QA",
 	ui: {
 		tab: "tools",
@@ -1171,16 +1171,15 @@ export const cfgDevAutoqa = register({
 export const cfgDevAutoqaPushEndpoint = register({
 	id: "dev.autoqaPush.endpoint",
 	type: "string",
-	// TODO(rebrand): Mars does not operate a grievance collector. The default
-	// remains the upstream endpoint so existing consent-based pushes keep
-	// working; set an empty value to disable pushing entirely.
-	default: "https://qa.omp.sh/v1/grievances" as const,
+	// Mars does not operate a grievance collector, so there is no default:
+	// set a collector URL to enable pushing.
+	default: "" as const,
 	ui: {
 		tab: "tools",
 		group: "Developer",
 		label: "Auto QA Push Endpoint",
 		description:
-			"Full URL receiving Auto QA JSON reports. The built-in default is an upstream collector that Mars does not operate; clear this setting to disable pushing",
+			"Full URL receiving Auto QA JSON reports. Empty disables pushing; set a collector you trust to enable it",
 	},
 });
 

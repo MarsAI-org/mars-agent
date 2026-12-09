@@ -1,3 +1,4 @@
+import { adjustHsv, hexToRgb, mixHex, rgbToHex } from "@marsai-org/utils";
 import { APP_NAME } from "@marsai-org/utils/dirs";
 import type { TspSpan } from "@marsai-org/wire";
 import { formatDoubleTap, formatKeyHint, formatKeyHints, type KeyName } from "../app-keybindings";
@@ -243,7 +244,7 @@ export class WelcomeComponent implements Component {
 
 	/**
 	 * A `card` (`omp.welcome`) mirroring the terminal banner: the lockup
-	 * (`omp.welcome.lockup`: the terminal's builtin `omp` mark, which it animates,
+	 * (`omp.welcome.lockup`: the terminal's builtin `mars` mark, which it animates,
 	 * beside the wordmark with the version under it) and the tip of the session.
 	 * Roles carry the look (gradient logo, type scale); a "[NEW]" tip
 	 * carries a terminal-clocked shimmering tag.
@@ -412,8 +413,8 @@ export class WelcomeComponent implements Component {
 }
 
 /**
- * omp's native lockup (`omp.welcome.lockup`, keyed `lockup`): the terminal's
- * builtin `omp` mark, which it draws on, beside the `omp` wordmark with
+ * mars's native lockup (`omp.welcome.lockup`, keyed `lockup`): the terminal's
+ * builtin `mars` mark, which it draws on, beside the `mars` wordmark with
  * `v<version>` under it. The welcome card and the setup splash show it.
  */
 export function lockupNode(version: string, update: VersionUpdate | null = null): NativeNode {
@@ -612,27 +613,62 @@ function centerBlock(lines: readonly string[], width: number): string[] {
 	return lines.map(line => indent + line);
 }
 
-/** Multi-stop Mars terracotta/ember diagonal gradient for dark themes (Obsidian ground). */
-const DARK_GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-	[180, 54, 24], // Mars Deep (#b43618)
-	[214, 74, 39], // Mars Orange (#d64a27)
-	[255, 130, 92], // Mars Ember (#ff825c)
-	[255, 160, 130], // Mars Glow (#ffa082)
-	[255, 210, 190], // Mars Flare (#ffd2be)
-];
+/** Mars terracotta accent used when the theme provides no usable accent. */
+const FALLBACK_ACCENT = "#d64a27";
 
-/** Multi-stop Mars oxide/terracotta diagonal gradient for light themes (Alabaster ground). */
-const LIGHT_GRADIENT_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-	[124, 38, 20], // Mars Oxide (#7c2614)
-	[155, 50, 32], // Mars Crater (#9b3220)
-	[180, 54, 24], // Mars Deep (#b43618)
-	[214, 74, 39], // Mars Orange (#d64a27)
-	[232, 106, 63], // Warm Ember (#e86a3f)
-];
-
-/** 256-color Mars ramps when truecolor isn't available. */
+/** 256-color fallbacks when a derived stop cannot be mapped to the palette. */
 const DARK_GRADIENT_RAMP_256 = [166, 202, 208, 209, 215, 216, 223];
 const LIGHT_GRADIENT_RAMP_256 = [88, 124, 130, 166, 167, 202, 208];
+
+type GradientStop = readonly [number, number, number];
+
+interface GradientPalette {
+	/** `light|dark:<accent>`; a theme switch to another accent rebuilds the ramp. */
+	key: string;
+	stops: readonly GradientStop[];
+	ramp: readonly number[];
+}
+
+let gradientPalette: GradientPalette | undefined;
+
+/** Five-stop ramp derived from `accent`: deep shadow, mid tone, accent, glow, flare. */
+function buildGradientStops(accent: string, isLight: boolean): readonly GradientStop[] {
+	// Shade by value so the hue stays saturated; tint toward white so the flare stays bright.
+	const shade = (v: number) => adjustHsv(accent, { v });
+	const tint = (t: number) => mixHex(accent, "#ffffff", t);
+	// Light grounds need deeper stops to stay legible; dark grounds can flare further.
+	const hexes = isLight
+		? [shade(0.55), shade(0.78), accent, tint(0.18), tint(0.36)]
+		: [shade(0.55), shade(0.78), accent, tint(0.25), tint(0.5)];
+	return hexes.map(hex => {
+		const { r, g, b } = hexToRgb(hex);
+		return [r, g, b] as const;
+	});
+}
+
+/** Map a stop to its nearest 256-color palette index; `undefined` when it cannot be parsed. */
+function stopToPaletteIndex(stop: GradientStop): number | undefined {
+	const hex = rgbToHex({ r: stop[0], g: stop[1], b: stop[2] });
+	const escape = Bun.color(hex, "ansi-256");
+	const match = escape ? /\x1b\[38;5;(\d+)m/.exec(escape) : null;
+	return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * The gradient palette for the active theme. The welcome lockup and setup splash
+ * adopt the theme's accent, so the Mars mark matches Terminal Native's amber,
+ * Obsidian's ember, and any custom theme instead of a fixed terracotta ramp.
+ */
+function activeGradientPalette(isLight: boolean): GradientPalette {
+	const accent = typeof theme !== "undefined" && theme ? theme.getColorHex("accent") : FALLBACK_ACCENT;
+	const key = `${isLight ? "light" : "dark"}:${accent}`;
+	if (gradientPalette?.key === key) return gradientPalette;
+	const stops = buildGradientStops(accent || FALLBACK_ACCENT, isLight);
+	const fallbackRamp = isLight ? LIGHT_GRADIENT_RAMP_256 : DARK_GRADIENT_RAMP_256;
+	const ramp = stops.map((stop, index) => stopToPaletteIndex(stop) ?? fallbackRamp[index] ?? fallbackRamp.at(-1) ?? 0);
+	gradientPalette = { key, stops, ramp };
+	return gradientPalette;
+}
 
 /** Half-width of the shine highlight band, expressed in gradient-t units. */
 const SHINE_HALF_WIDTH = 0.18;
@@ -649,14 +685,15 @@ export interface ShineConfig {
  * (0..1) along the diagonal, compositing the optional sliding shine highlight.
  * Shared by {@link gradientLogo} and the setup splash so both stay
  * color-identical (truecolor when available, 256-color ramp otherwise) and
- * adapt cleanly to dark and light Mars themes.
+ * adopt the active theme's accent on both dark and light grounds.
  */
 export function gradientEscape(t: number, shine?: ShineConfig): string {
 	const shineStrength = shine && shine.strength > 0 ? shine.strength : 0;
 	const shinePos = shine ? shine.pos : 0;
 	const isLight = typeof theme !== "undefined" && theme.isLight;
+	const palette = activeGradientPalette(isLight);
 	if (TERMINAL.trueColor) {
-		const stops = isLight ? LIGHT_GRADIENT_STOPS : DARK_GRADIENT_STOPS;
+		const stops = palette.stops;
 		const seg = t * (stops.length - 1);
 		const i = Math.min(stops.length - 2, Math.floor(seg));
 		const f = seg - i;
@@ -677,7 +714,7 @@ export function gradientEscape(t: number, shine?: ShineConfig): string {
 		}
 		return `\x1b[38;2;${Math.round(r)};${Math.round(g)};${Math.round(bl)}m`;
 	}
-	const ramp = isLight ? LIGHT_GRADIENT_RAMP_256 : DARK_GRADIENT_RAMP_256;
+	const ramp = palette.ramp;
 	let idx = Math.min(ramp.length - 1, Math.max(0, Math.floor(t * (ramp.length - 1) + 0.5)));
 	if (shineStrength > 0) {
 		const dist = Math.abs(t - shinePos);
@@ -749,12 +786,13 @@ function introLogoFrame(progress: number): string[] {
 	});
 }
 
-/** Resting Mars gradient frame, cached per light/dark mode and terminal color depth. */
+/** Resting Mars gradient frame, cached per light/dark mode, theme accent, and terminal color depth. */
 let restFrameCache: { key: string; frame: string[] } | undefined;
 
 function getRestFrame(): readonly string[] {
 	const isLight = typeof theme !== "undefined" && theme.isLight;
-	const key = `${isLight ? "light" : "dark"}:${TERMINAL.trueColor ? "tc" : "256"}`;
+	const accent = typeof theme !== "undefined" && theme ? theme.getColorHex("accent") : FALLBACK_ACCENT;
+	const key = `${isLight ? "light" : "dark"}:${accent}:${TERMINAL.trueColor ? "tc" : "256"}`;
 	if (restFrameCache?.key !== key) {
 		restFrameCache = { key, frame: gradientLogo(MARS_LOGO, 0) };
 	}

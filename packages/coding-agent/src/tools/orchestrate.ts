@@ -9,7 +9,7 @@
  * It is gated on `orchestrator.enabled`. With the setting off the tool is not
  * registered at all, so a default install behaves exactly as it did before.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 4, 5, 8.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 4, 5, 8.
  */
 
 import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@marsai-org/agent-core";

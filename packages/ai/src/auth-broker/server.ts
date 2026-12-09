@@ -1093,10 +1093,12 @@ export function startAuthBroker(opts: AuthBrokerServerOptions): AuthBrokerServer
 		port: boundPort,
 		hostname: boundHost,
 		close: async () => {
-			refresher?.stop();
 			generationGate.close();
 			streamHub.close();
 			server.stop(true);
+			// A sweep whose provider response lands now still saves the rotated
+			// credential; callers close the store only after this resolves.
+			await refresher?.drain();
 		},
 	};
 }

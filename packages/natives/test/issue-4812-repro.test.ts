@@ -1,5 +1,4 @@
 /**
- * TODO(rebrand): no Mars domain decided — see HANDOFF.md
  * Repro for https://github.com/can1357/oh-my-pi/issues/4812
  *
  * A long-lived mars session that survives an in-place `bun install -g` upgrade

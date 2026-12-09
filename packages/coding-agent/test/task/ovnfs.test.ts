@@ -11,9 +11,13 @@ import { setWorktreesDir } from "@marsai-org/utils";
 import * as client from "../../src/ovnfs/client";
 import type { SingleResult } from "@marsai-org/tui/tools/task";
 import * as daemon from "../../src/ovnfs/daemon";
-import { ISOLATION_OWNER_FILE } from "../../src/task/isolation-ownership";
+import {
+	ISOLATION_OWNER_FILE,
+	LEGACY_ISOLATION_OWNER_FILE,
+	hasLiveIsolationOwner,
+} from "../../src/task/isolation-ownership";
 import * as isolationRunner from "../../src/task/isolation-runner";
-import { OVNFS_CHECKOUT_FILE, releaseOvnfsCheckout } from "../../src/ovnfs/task-record";
+import { LEGACY_OVNFS_CHECKOUT_FILE, OVNFS_CHECKOUT_FILE, releaseOvnfsCheckout } from "../../src/ovnfs/task-record";
 import { ovnfsWorkspace } from "../../src/task/ovnfs";
 import * as executorModule from "../../src/task/executor";
 import * as worktreeModule from "../../src/task/worktree";
@@ -396,7 +400,7 @@ describe("ovnfs checkout recovery", () => {
 		};
 		const captured = vi.spyOn(worktreeModule, "captureIsolationBaseline").mockResolvedValue(baseline);
 		const committed = vi.spyOn(worktreeModule, "commitToBranch").mockResolvedValue({
-			branchName: `omp/task/${agentId}`,
+			branchName: `mars/task/${agentId}`,
 			baseSha: "base",
 			rootPatch: patch,
 			nestedPatches: [],
@@ -458,12 +462,43 @@ describe("ovnfs checkout recovery", () => {
 			"branch",
 			binaryPatch,
 		);
-		expect(result.branchName).toBe("omp/task/BranchRun");
+		expect(result.branchName).toBe("mars/task/BranchRun");
 		const start = opened.find(op => op.base);
 		expect(start?.base).toBe("b_1");
 		expect(captured.mock.calls).toEqual([[`/mnt/ovnfs/${start?.name}`, repo]]);
 		expect(committed).toHaveBeenCalledTimes(1);
 		expect(committed.mock.calls[0]?.[1]).toBe(baseline);
 		expect(committed.mock.calls[0]?.[5]).toEqual({ rootPatch: binaryPatch, nestedPatches: [] });
+	});
+
+	it("releases a checkout recorded under the pre-rebrand name", async () => {
+		const removed: string[] = [];
+		mockDaemon(op => {
+			if (op.op === "rm") {
+				removed.push(op.checkout ?? "");
+				return {};
+			}
+			throw new Error(op.op);
+		});
+		const dir = path.join(root, "legacy-record");
+		await fs.mkdir(dir);
+		await Bun.write(
+			path.join(dir, LEGACY_OVNFS_CHECKOUT_FILE),
+			JSON.stringify({ command: COMMAND, checkout: STALE }),
+		);
+
+		await expect(releaseOvnfsCheckout(dir)).resolves.toBe(true);
+		expect(removed).toEqual([STALE]);
+	});
+
+	it("recognizes a task-isolation owner marker written before the rebrand", async () => {
+		const dir = path.join(root, "legacy-owner");
+		await fs.mkdir(dir);
+		await Bun.write(
+			path.join(dir, LEGACY_ISOLATION_OWNER_FILE),
+			JSON.stringify({ pid: process.pid, id: "live-task" }),
+		);
+
+		expect(await hasLiveIsolationOwner(dir)).toBe(true);
 	});
 });

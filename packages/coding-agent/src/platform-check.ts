@@ -7,7 +7,7 @@
  * report, not a gate: it always exits 0 (a broken installation surfaces as
  * `not found` / `YES` lines and a non-zero exit is left to callers).
  *
- * Design reference: ORCHESTRATOR_DESIGN.md section 15 (Android/Termux support).
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md section 15 (Android/Termux support).
  */
 
 import * as fs from "node:fs";

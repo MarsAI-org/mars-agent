@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed an XDG directory tree created before the rebrand (`$XDG_*_HOME/omp`) being ignored; the canonical `mars` root wins when it exists, and the legacy root is read in place otherwise.
+
 ## [19.1.0] - 2026-11-21
 
 ### Added

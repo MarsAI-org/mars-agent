@@ -73,6 +73,9 @@ export interface StreamConsoleOptions extends StreamConnectionOptions {
 
 /** Convert a public stream base URL into its identity-derived host WebSocket route. */
 export function resolveStreamUrls(baseUrl: string): StreamUrls {
+	if (!baseUrl.trim()) {
+		throw new Error("No stream server configured. Pass --server or set `stream.serverUrl`.");
+	}
 	let base: URL;
 	try {
 		base = new URL(baseUrl);
@@ -142,7 +145,7 @@ export class StreamMuxHost {
 			);
 		} catch (error) {
 			if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
-				throw new Error(`another omp stream process is already running for this directory (${endpoint})`);
+				throw new Error(`another mars stream process is already running for this directory (${endpoint})`);
 			}
 			throw error;
 		}

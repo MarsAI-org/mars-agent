@@ -1,14 +1,14 @@
 /**
- * Centralized path helpers for omp config directories.
+ * Centralized path helpers for mars config directories.
  *
  * Uses PI_CONFIG_DIR (default ".mars") for the config root and
  * PI_CODING_AGENT_DIR to override the agent directory.
  *
  * On Linux, if XDG_DATA_HOME / XDG_STATE_HOME / XDG_CACHE_HOME environment
  * variables are set, paths are redirected to XDG-compliant locations under
- * $XDG_*_HOME/omp/. This requires running `omp config migrate` first to
+ * $XDG_*_HOME/omp/. This requires running `mars config migrate` first to
  * move data to the new locations. No filesystem existence checks are performed
- * — if the env var is set, omp trusts that the migration has been done.
+ * — if the env var is set, mars trusts that the migration has been done.
  */
 
 import * as fs from "node:fs";
@@ -22,6 +22,13 @@ import { isBunTestRuntime } from "./test-runtime";
 
 /** App name (e.g. "mars"). Also names the XDG subdirectory under $XDG_*_HOME. */
 export const APP_NAME: string = "mars";
+
+/**
+ * Pre-rebrand name of the XDG subdirectory under `$XDG_*_HOME`. Read in place
+ * when the canonical root does not exist, so an install that enabled XDG before
+ * the rename keeps its data; new roots are always created under {@link APP_NAME}.
+ */
+const LEGACY_APP_NAME = "omp";
 
 /**
  * Public homepage that inference gateways (OpenRouter, Vercel AI Gateway) credit Mars traffic to,
@@ -96,8 +103,8 @@ export function normalizeProfileName(profile: string | undefined): string | unde
  * than silently inheriting `PI_PROFILE`. Delegates validation/normalization to
  * {@link normalizeProfileName} (which throws on a syntactically invalid value).
  */
-export function resolveProfileEnv(omp: string | undefined, pi: string | undefined): string | undefined {
-	return normalizeProfileName(omp !== undefined ? omp : pi);
+export function resolveProfileEnv(mars: string | undefined, pi: string | undefined): string | undefined {
+	return normalizeProfileName(mars !== undefined ? mars : pi);
 }
 
 function getProfileFromEnv(): string | undefined {
@@ -120,7 +127,7 @@ function readProfileFromEnvSafe(): string | undefined {
 	}
 }
 
-/** Profile-independent config root (~/.omp), shared by every omp profile. */
+/** Profile-independent config root (~/.omp), shared by every mars profile. */
 export function getBaseConfigRoot(): string {
 	return path.join(os.homedir(), getConfigDirName());
 }
@@ -348,7 +355,7 @@ export function getConfigDirName(): string {
 type XdgCategory = "data" | "state" | "cache";
 
 /**
- * Resolves and caches all omp directory paths. On Linux, when XDG environment
+ * Resolves and caches all mars directory paths. On Linux, when XDG environment
  * variables are set, paths are redirected under $XDG_*_HOME/omp/. A new
  * instance is created whenever the agent directory changes, which naturally
  * invalidates all cached paths.
@@ -376,7 +383,7 @@ class DirResolver {
 		const isDefault = this.agentDir === defaultAgent;
 
 		// XDG is a Linux convention. On supported platforms, default profile state
-		// resolves under $XDG_*_HOME/omp once `omp config init-xdg` has migrated
+		// resolves under $XDG_*_HOME/omp once `mars config init-xdg` has migrated
 		// the user's data. Named profiles follow a stricter rule: the XDG choice
 		// is keyed on the profile-specific XDG path, never the base app root.
 		//
@@ -391,18 +398,29 @@ class DirResolver {
 		let xdgState: string | undefined;
 		let xdgCache: string | undefined;
 		const xdgPlatform = process.platform === "linux" || process.platform === "darwin";
+		// The pre-rebrand XDG app root. A user who enabled XDG before the rename
+		// keeps their data under `$XDG_*_HOME/omp`; the canonical `mars` root wins
+		// when it exists, and the legacy root is read in place otherwise.
+		const xdgAppRoot = (appRoot: string): string | undefined => {
+			for (const name of [APP_NAME, LEGACY_APP_NAME]) {
+				const candidate = path.join(appRoot, name);
+				if (fs.existsSync(candidate)) return candidate;
+			}
+			return undefined;
+		};
 		if (xdgPlatform && isDefault) {
 			const resolveIf = (envVar: string) => {
 				const value = process.env[envVar];
 				if (!value) return undefined;
 				try {
-					const appRoot = path.join(value, APP_NAME);
 					if (profile) {
-						const profilePath = path.join(appRoot, "profiles", profile);
-						if (fs.existsSync(profilePath)) return profilePath;
+						for (const name of [APP_NAME, LEGACY_APP_NAME]) {
+							const profilePath = path.join(value, name, "profiles", profile);
+							if (fs.existsSync(profilePath)) return profilePath;
+						}
 						return undefined;
 					}
-					return fs.existsSync(appRoot) ? appRoot : undefined;
+					return xdgAppRoot(value);
 				} catch {}
 				return undefined;
 			};
@@ -413,7 +431,7 @@ class DirResolver {
 
 		// XDG choice for machine-global paths (daemon scopes shared by every
 		// process): keyed only on the base app root, independent of both the
-		// profile and any agent-dir override, so every omp process on the machine
+		// profile and any agent-dir override, so every mars process on the machine
 		// agrees on one location. These hold process-scoped runtime state
 		// (sockets, tokens), so there is no migration to protect.
 		const resolveBase = (envVar: string) => {
@@ -421,8 +439,7 @@ class DirResolver {
 			const value = process.env[envVar];
 			if (!value) return undefined;
 			try {
-				const appRoot = path.join(value, APP_NAME);
-				return fs.existsSync(appRoot) ? appRoot : undefined;
+				return xdgAppRoot(value);
 			} catch {}
 			return undefined;
 		};
@@ -647,9 +664,14 @@ export function getAgentDir(): string {
 	return dirs.agentDir;
 }
 
-/** Get the project-local config directory (.omp). */
+/** Get the project-local config directory (.mars). */
 export function getProjectAgentDir(cwd: string = getProjectDir()): string {
 	return path.join(cwd, CONFIG_DIR_NAME);
+}
+
+/** Get the legacy project-local config directory (.omp), read as a fallback only. */
+export function getLegacyProjectAgentDir(cwd: string = getProjectDir()): string {
+	return path.join(cwd, LEGACY_CONFIG_DIR_NAME);
 }
 
 // =============================================================================
@@ -664,7 +686,7 @@ export function getReportsDir(): string {
 /**
  * Get the self-update state directory (~/.omp/update): the background
  * auto-update's status file and worker log, and the lock that keeps two
- * installs (`omp update`, auto-update) from running at once.
+ * installs (`mars update`, auto-update) from running at once.
  */
 export function getUpdateStateDir(): string {
 	return dirs.rootSubdir("update", "state");
@@ -736,9 +758,14 @@ export function getPluginsPackageJson(home?: string): string {
 	return path.join(getPluginsDir(home), "package.json");
 }
 
-/** Plugin lock file (~/.omp/plugins/omp-plugins.lock.json). */
+/**
+ * Canonical plugin lock file (`~/.mars/plugins/mars-plugins.lock.json`).
+ *
+ * Writers MUST use this path; readers migrate a pre-rebrand
+ * `omp-plugins.lock.json` in place the first time they see one.
+ */
 export function getPluginsLockfile(home?: string): string {
-	return path.join(getPluginsDir(home), "omp-plugins.lock.json");
+	return path.join(getPluginsDir(home), `${APP_NAME}-plugins.lock.json`);
 }
 
 /** Get the remote mount directory (~/.omp/remote). */
@@ -752,9 +779,9 @@ export function getRemoteDir(): string {
  *
  * Worktree bases and the natives directory are process-global: a worktree base
  * is consumed by both creation (PR checkout, task isolation) and cleanup
- * (`omp worktree`), and every launch extracts or loads the native addon from
+ * (`mars worktree`), and every launch extracts or loads the native addon from
  * the same natives directory. A relative value would resolve against whatever
- * cwd happened to launch `omp`, so those readers could disagree — we refuse it
+ * cwd happened to launch `mars`, so those readers could disagree — we refuse it
  * rather than silently bind it to cwd.
  */
 function resolveAbsoluteDir(value: string | undefined): string | undefined {
@@ -770,7 +797,7 @@ let worktreesDirOverride: string | undefined;
 
 /**
  * Relocate the base directory for agent-managed worktrees (PR checkouts, task
- * isolation, and `omp worktree` cleanup all read the same base). Driven by the
+ * isolation, and `mars worktree` cleanup all read the same base). Driven by the
  * `worktree.base` setting in coding-agent; pass `undefined`/empty to clear and
  * fall back to `MARS_WORKTREE_DIR` or the `~/.omp/wt` default.
  *
@@ -832,7 +859,7 @@ export function getPuppeteerDir(): string {
 
 /**
  * Get where the WebKit browser engine's host executable is installed: `ABHost` (`ABHost.exe` on Windows)
- * in the ABKit engine directory `~/.o2/lib/abkit`. The location is shared with Tern, so it is outside omp's
+ * in the ABKit engine directory `~/.o2/lib/abkit`. The location is shared with Tern, so it is outside mars's
  * own directories.
  */
 export function getWebKitHostPath(platform: NodeJS.Platform = process.platform): string {
@@ -844,7 +871,7 @@ export function getBrowserRelayDir(): string {
 	return dirs.rootSubdir("browser-relay", "data");
 }
 
-/** Get the install registry shared by every omp profile and browser. */
+/** Get the install registry shared by every mars profile and browser. */
 export function getBrowserRelayInstallRegistryFile(): string {
 	return dirs.baseRootSubdir(path.join("browser-relay", "installs.json"));
 }
@@ -1123,7 +1150,7 @@ export function getDebugLogPath(agentDir?: string): string {
  * Best-effort one-time copy of a legacy config-root file to its redirected XDG
  * location. Existing installs that enable XDG after the file was created keep
  * their data (e.g. a placeholder key whose loss would break deobfuscation of
- * persisted transcripts). The legacy file is left in place for older omp
+ * persisted transcripts). The legacy file is left in place for older mars
  * versions sharing the profile.
  */
 function adoptLegacyFile(legacyPath: string, targetPath: string): void {
@@ -1143,7 +1170,7 @@ function adoptLegacyFile(legacyPath: string, targetPath: string): void {
  * location, so learned state survives enabling XDG. The copy is staged next to
  * the target and renamed into place, so a reader never sees a partial tree and
  * a concurrent adopter cannot clobber a finished one. The legacy directory is
- * left in place for older omp versions sharing the profile.
+ * left in place for older mars versions sharing the profile.
  */
 function adoptLegacyDir(legacyPath: string, targetPath: string): void {
 	if (targetPath === legacyPath) return;
@@ -1166,7 +1193,7 @@ function adoptLegacyDir(legacyPath: string, targetPath: string): void {
 // =============================================================================
 
 /** Config directory name Mars used before the rebrand. Read once, never written. */
-const LEGACY_CONFIG_DIR_NAME = ".omp";
+export const LEGACY_CONFIG_DIR_NAME = ".omp";
 
 /**
  * Exact notice a CLI host MUST print once when the migration runs. Kept here so
@@ -1246,7 +1273,7 @@ export function getSecretPlaceholderKeyPath(): string {
 	return keyPath;
 }
 
-/** Runtime directory of the single per-user omp daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/omp/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
+/** Runtime directory of the single per-user mars daemon (~/.omp/run/daemon; XDG default: $XDG_STATE_HOME/omp/run/daemon). Shared across profiles; holds its socket, token, sqlite store and unit logs. */
 export function getDaemonDir(): string {
 	return dirs.baseRootSubdir(path.join("run", "daemon"), "state");
 }
@@ -1260,7 +1287,7 @@ export function getDaemonRuntimeDir(projectDir: string): string {
 /**
  * Directory naming session ownership leases (~/.omp/run/session-owners; XDG
  * default: $XDG_STATE_HOME/omp/run/session-owners). Shared across profiles:
- * every omp process that opens a session must meet the same lease.
+ * every mars process that opens a session must meet the same lease.
  */
 export function getSessionOwnersDir(): string {
 	return dirs.baseRootSubdir(path.join("run", "session-owners"), "state");

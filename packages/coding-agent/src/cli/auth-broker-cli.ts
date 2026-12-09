@@ -1,5 +1,5 @@
 /**
- * `omp auth-broker` command handlers.
+ * `mars auth-broker` command handlers.
  *
  * Sub-verbs:
  *   - `serve [--bind=…] [--trust-proxy-headers]` — boots the broker against the local SQLite store.
@@ -104,7 +104,7 @@ async function ensureToken(): Promise<string> {
 }
 
 /**
- * OAuth refresh handler for `omp auth-broker serve`'s {@link AuthStorage}.
+ * OAuth refresh handler for `mars auth-broker serve`'s {@link AuthStorage}.
  *
  * The vault holds provider OAuth rows AND OMP-managed `mcp_oauth:*` rows.
  * Provider rows refresh through the per-provider registry. MCP rows are
@@ -131,7 +131,7 @@ export function refreshBrokerOAuthCredential(
 	return refreshOAuthToken(provider as OAuthProvider, credential, signal);
 }
 
-/** The `omp auth-broker serve` vault: tokens refresh in this process through {@link refreshBrokerOAuthCredential}. */
+/** The `mars auth-broker serve` vault: tokens refresh in this process through {@link refreshBrokerOAuthCredential}. */
 export function createBrokerAuthStorage(store: SqliteAuthCredentialStore): AuthStorage {
 	return new AuthStorage(store, {
 		refreshOAuthCredential: (provider, _credentialId, credential, signal) =>
@@ -169,13 +169,27 @@ async function runServe(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 	// Stopping returns from `serve` and leaves the exit to the process signal handler, which first
 	// waits for a refresh still saving a token the provider already rotated. Exiting here would
 	// drop that save and leave the store with a spent refresh token.
+	let closing: Promise<void> | undefined;
+	const closeAll = (): Promise<void> => {
+		closing ??= handle.close().finally(() => storage.close());
+		return closing;
+	};
+	// The postmortem signal handler owns the actual exit; this registration makes it await the
+	// in-flight token save (and close the SQLite handle after it) instead of exiting underneath it.
+	postmortem.register(
+		"auth-broker",
+		async () => {
+			await closeAll();
+		},
+		{
+			deadlineMs: 60_000,
+			waitMessage: "auth-broker: saving a rotated credential before exit",
+		},
+	);
 	const stopped = Promise.withResolvers<void>();
 	const shutdown = (signal: NodeJS.Signals): void => {
 		logger.info("auth-broker shutting down", { signal });
-		void handle
-			.close()
-			.finally(() => storage.close())
-			.then(stopped.resolve, stopped.reject);
+		void closeAll().then(stopped.resolve, stopped.reject);
 	};
 	const onSigint = (): void => shutdown("SIGINT");
 	const onSigterm = (): void => shutdown("SIGTERM");
@@ -211,7 +225,7 @@ async function runToken(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 
 async function runLogin(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 	if (flags.via && !flags.provider) {
-		throw new Error("Usage: omp auth-broker login <provider> --via=user@host (provider required for remote login)");
+		throw new Error("Usage: mars auth-broker login <provider> --via=user@host (provider required for remote login)");
 	}
 	applyUnpausedProviders(await resolveEffectiveSettings());
 	const providers = getOAuthProviders();
@@ -337,7 +351,7 @@ async function runList(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 // ─── CLIProxyAPI import ─────────────────────────────────────────────────
 
 /**
- * Maps the `type` field of a CLIProxyAPI credential JSON to the omp provider id.
+ * Maps the `type` field of a CLIProxyAPI credential JSON to the mars provider id.
  * The filename also encodes the type (e.g. `claude-foo@bar.json`), but the
  * in-file `type` is authoritative — we only fall back to filename if absent.
  */
@@ -431,7 +445,7 @@ async function loadImportPlan(
 		if (!provider) {
 			skipped.push({
 				file,
-				reason: `cannot determine omp provider from type=${json.type ?? "?"} (pass --provider to override)`,
+				reason: `cannot determine mars provider from type=${json.type ?? "?"} (pass --provider to override)`,
 			});
 			continue;
 		}
@@ -477,7 +491,7 @@ function describeImportEntry(entry: ImportPlanEntry): string {
 async function runImport(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 	const target = flags.source;
 	if (!target) {
-		throw new Error("Usage: omp auth-broker import <file|dir> [--provider=<id>] [--include-disabled] [--dry-run]");
+		throw new Error("Usage: mars auth-broker import <file|dir> [--provider=<id>] [--include-disabled] [--dry-run]");
 	}
 	const resolvedTarget = path.resolve(target.startsWith("~") ? target.replace(/^~/, os.homedir()) : target);
 	const { entries, skipped } = await loadImportPlan(resolvedTarget, flags.provider, flags.includeDisabled === true);
@@ -643,7 +657,7 @@ async function runMigrate(flags: AuthBrokerCommandArgs["flags"]): Promise<void> 
 	}
 	if (flags.fromLocal !== true) {
 		throw new Error(
-			"`omp auth-broker migrate` requires an explicit source. Pass `--from-local` to migrate from the local SQLite store and env vars.",
+			"`mars auth-broker migrate` requires an explicit source. Pass `--from-local` to migrate from the local SQLite store and env vars.",
 		);
 	}
 

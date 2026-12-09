@@ -11,7 +11,7 @@
  * set that would have to be rolled back mid-run. The orchestrator retries
  * rejected acquisitions when the holder finishes.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md section 5.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md section 5.
  */
 
 import * as path from "node:path";
@@ -57,16 +57,25 @@ export function normalizeLeasePath(rawPath: string, root?: string): string {
 	return normalized.length === 0 ? "." : normalized;
 }
 
+/** File systems on Windows and macOS are case-insensitive by default. */
+const CASE_INSENSITIVE_FS = process.platform === "win32" || process.platform === "darwin";
+
+function comparablePath(value: string): string {
+	return CASE_INSENSITIVE_FS ? value.toLowerCase() : value;
+}
+
 /**
  * Whether two normalized lease paths conflict (exact match or directory
  * containment in either direction, e.g. `src/a` vs `src/a/b.ts`).
  */
 export function leasePathsConflict(a: string, b: string): boolean {
-	if (a === b) return true;
-	if (a === "." || b === ".") return true;
-	const aPrefix = a.endsWith("/") ? a : `${a}/`;
-	const bPrefix = b.endsWith("/") ? b : `${b}/`;
-	return b.startsWith(aPrefix) || a.startsWith(bPrefix);
+	const left = comparablePath(a);
+	const right = comparablePath(b);
+	if (left === right) return true;
+	if (left === "." || right === ".") return true;
+	const aPrefix = left.endsWith("/") ? left : `${left}/`;
+	const bPrefix = right.endsWith("/") ? right : `${right}/`;
+	return right.startsWith(aPrefix) || left.startsWith(bPrefix);
 }
 
 export class FileLeaseManager {

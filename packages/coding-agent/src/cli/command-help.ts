@@ -44,12 +44,11 @@ export const collabHelp = {
 } satisfies CommandMetadata;
 
 export const comboHelp = {
-	description: "List, inspect, validate, or activate saved Mars model combos (roles, thinking, fallbacks)",
+	description:
+		"List, inspect, validate, activate, export, or import saved Mars model combos (roles, thinking, fallbacks)",
 } satisfies CommandMetadata;
 
 export const clipHelp = {
-	// TODO(rebrand): Mars does not operate a clip host. The default server is
-	// still the upstream one (`stream.serverUrl`); do not present it as Mars's.
 	description: "Upload a /record recording to the configured stream server as a public clip and print its URL",
 } satisfies CommandMetadata;
 
@@ -80,10 +79,6 @@ export const galleryHelp = {
 } satisfies CommandMetadata;
 
 export const gcHelp = { description: "Run storage garbage collection" } satisfies CommandMetadata;
-export const ifBenchHelp = {
-	description:
-		"Benchmark instruction following and working memory: one cached thread of glyph array actions with a moving cat-sound directive",
-} satisfies CommandMetadata;
 export const gitHelp = {
 	description: "Interactive fullscreen git UI: split diff viewer, staging sidebar, and commit composer",
 } satisfies CommandMetadata;
@@ -164,7 +159,7 @@ const NATIVE_SHELL_DESCRIPTIONS = {
 	sh: "Run a POSIX sh on the built-in shell engine (all arguments go to sh)",
 } as const;
 
-/** `omp zsh|bash|sh`: the whole command line after the word goes to the shell. */
+/** `mars zsh|bash|sh`: the whole command line after the word goes to the shell. */
 export function nativeShellHelp(name: keyof typeof NATIVE_SHELL_DESCRIPTIONS) {
 	return {
 		description: NATIVE_SHELL_DESCRIPTIONS[name],
@@ -179,9 +174,7 @@ export function nativeShellHelp(name: keyof typeof NATIVE_SHELL_DESCRIPTIONS) {
 }
 
 export const skillHelp = {
-	// TODO(rebrand): Mars does not operate a skill registry. The default registry
-	// is still the upstream one (`skills.registryUrl`); do not present it as Mars's.
-	description: "Install, search, publish, and manage skills on the configured Skillshare registry",
+	description: "Install, search, publish, and manage skills on the configured registry",
 } satisfies CommandMetadata;
 
 export const sshHelp = { description: "Manage SSH host configurations" } satisfies CommandMetadata;

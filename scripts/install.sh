@@ -246,7 +246,28 @@ install_via_bun() {
 
     mkdir -p "$(dirname "$SOURCE_DIR")"
     TMP_DIR="$(mktemp -d "$(dirname "$SOURCE_DIR")/.mars-src.XXXXXX")"
-    trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
+    BACKUP_DIR="${SOURCE_DIR}.old.$$"
+    HAD_PREVIOUS=0
+    SOURCE_SWAP_ACTIVE=0
+    source_install_cleanup() {
+        SOURCE_INSTALL_STATUS=$?
+        trap - EXIT HUP INT TERM
+        if [ "$SOURCE_SWAP_ACTIVE" -eq 1 ]; then
+            if [ "$HAD_PREVIOUS" -eq 1 ]; then
+                if [ -d "$BACKUP_DIR" ]; then
+                    rm -rf "$SOURCE_DIR"
+                    mv "$BACKUP_DIR" "$SOURCE_DIR"
+                    echo "Restored the previous source install at ${SOURCE_DIR}."
+                fi
+            else
+                rm -rf "$SOURCE_DIR"
+            fi
+        fi
+        [ -d "$TMP_DIR" ] && rm -rf "$TMP_DIR"
+        exit "$SOURCE_INSTALL_STATUS"
+    }
+    trap 'exit 1' HUP INT TERM
+    trap source_install_cleanup EXIT
 
     if [ -n "$REF" ]; then
         if git clone --depth 1 --branch "$REF" "https://github.com/${REPO}.git" "$TMP_DIR" >/dev/null 2>&1; then
@@ -269,14 +290,28 @@ install_via_bun() {
         exit 1
     fi
 
-    rm -rf "$SOURCE_DIR"
-    mv "$TMP_DIR" "$SOURCE_DIR"
-    trap - EXIT HUP INT TERM
+    # Swap the checkout into place only after keeping the previous tree, so a
+    # failed build restores a working install instead of destroying it.
+    if [ -d "$SOURCE_DIR" ]; then
+        rm -rf "$BACKUP_DIR"
+        HAD_PREVIOUS=1
+        SOURCE_SWAP_ACTIVE=1
+        mv "$SOURCE_DIR" "$BACKUP_DIR"
+    else
+        SOURCE_SWAP_ACTIVE=1
+    fi
+    if ! mv "$TMP_DIR" "$SOURCE_DIR"; then
+        echo "Failed to move the new checkout into ${SOURCE_DIR}"
+        exit 1
+    fi
 
-    (cd "$SOURCE_DIR" && bun run setup) || {
+    if ! (cd "$SOURCE_DIR" && bun run setup); then
         echo "Failed to build and install from source"
         exit 1
-    }
+    fi
+    SOURCE_SWAP_ACTIVE=0
+    if [ "$HAD_PREVIOUS" -eq 1 ]; then rm -rf "$BACKUP_DIR"; fi
+    trap - EXIT HUP INT TERM
 
     echo ""
     echo "✓ Installed mars from source (${SOURCE_DIR})"

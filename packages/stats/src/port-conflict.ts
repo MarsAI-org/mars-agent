@@ -12,7 +12,14 @@ import { $ } from "bun";
 const STATS_PROBE_TIMEOUT_MS = 3_000;
 const PROCESS_EXIT_POLL_MS = 50;
 const PROCESS_EXIT_POLLS = 10;
-const STATS_RUNTIME_IMAGES: Record<string, true> = { bun: true, node: true, omp: true, "omp-stats": true };
+const STATS_RUNTIME_IMAGES: Record<string, true> = {
+	bun: true,
+	node: true,
+	mars: true,
+	"mars-stats": true,
+	omp: true,
+	"omp-stats": true,
+};
 
 interface PortHolder {
 	pid: number;
@@ -248,7 +255,7 @@ async function terminatePortHolder(holder: PortHolder): Promise<void> {
 
 /**
  * Stop the stats dashboard answering `probe` on `port` so it can be rebound.
- * Holders that cannot be positively identified as an omp stats dashboard, or
+ * Holders that cannot be positively identified as a Mars stats dashboard, or
  * that refuse to stop, are left running and yield `"fallback"`.
  */
 async function reclaimStatsPort(port: number, probe: "replaceable" | "occupied"): Promise<StatsPortClaim> {
@@ -264,11 +271,12 @@ async function reclaimStatsPort(port: number, probe: "replaceable" | "occupied")
 		.replace(/ \(deleted\)$/, "");
 	const normalizedCommand = holder.commandLine.toLowerCase().replaceAll("\\", "/");
 	const hasStatsIdentity =
+		normalizedImage === "mars-stats" ||
 		normalizedImage === "omp-stats" ||
-		/(?:^|[/"'\s])omp-stats(?:\.exe)?(?:["'\s]|$)/.test(normalizedCommand) ||
+		/(?:^|[/"'\s])(?:mars|omp)-stats(?:\.exe)?(?:["'\s]|$)/.test(normalizedCommand) ||
 		/\/packages\/stats\/src\/index\.ts(?:["'\s]|$)/.test(normalizedCommand) ||
-		(normalizedImage === "omp" && /(?:^|\s)stats(?:\s|$)/.test(normalizedCommand)) ||
-		/(?:^|\/)omp(?:\.exe)?["'\s]+stats(?:["'\s]|$)/.test(normalizedCommand);
+		((normalizedImage === "mars" || normalizedImage === "omp") && /(?:^|\s)stats(?:\s|$)/.test(normalizedCommand)) ||
+		/(?:^|\/)(?:mars|omp)(?:\.exe)?["'\s]+stats(?:["'\s]|$)/.test(normalizedCommand);
 	const hasDashboardIdentity = probe === "replaceable";
 	if (!STATS_RUNTIME_IMAGES[normalizedImage] || (!hasStatsIdentity && !hasDashboardIdentity)) {
 		logger.debug("Stats dashboard port held by an unidentified process", { port, holder });

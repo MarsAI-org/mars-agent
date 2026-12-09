@@ -404,6 +404,25 @@ export async function loadCapability<T>(
 // Provider Enable/Disable API
 // =============================================================================
 
+/**
+ * Pre-rebrand ids that name the same provider as a canonical id. Persisted user
+ * config and older call sites still use them, so both spellings drive the same
+ * switch. Keyed by canonical id.
+ */
+const PROVIDER_ID_ALIASES: Readonly<Record<string, readonly string[]>> = {
+	"mars-plugins": ["omp-plugins"],
+};
+
+/** `providerId` with every spelling that names the same provider. */
+function providerIdGroup(providerId: string): readonly string[] {
+	const aliases = PROVIDER_ID_ALIASES[providerId];
+	if (aliases) return [providerId, ...aliases];
+	for (const [canonical, group] of Object.entries(PROVIDER_ID_ALIASES)) {
+		if (group.includes(providerId)) return [canonical, ...group];
+	}
+	return [providerId];
+}
+
 /** Whether `providerId` is a foreign tool whose `~/` config is opt-in. */
 export function isForeignUserProvider(providerId: string): boolean {
 	return FOREIGN_USER_PROVIDERS[providerId] === true;
@@ -459,26 +478,29 @@ export function initializeWithSettings(activeSettings: Settings): () => void {
 }
 
 /**
- * Disable a provider globally (across all capabilities).
+ * Disable a provider globally (across all capabilities). Every alias of the
+ * provider is disabled too, so persisted pre-rebrand ids cannot re-enable it.
  */
 export function disableProvider(providerId: string): void {
-	setDisabledProviders([...disabledProviders(), providerId]);
+	setDisabledProviders([...disabledProviders(), ...providerIdGroup(providerId)]);
 }
 
 /**
- * Enable a previously disabled provider.
+ * Enable a previously disabled provider, clearing every alias of it.
  */
 export function enableProvider(providerId: string): void {
-	setDisabledProviders([...disabledProviders()].filter(id => id !== providerId));
+	const group = new Set(providerIdGroup(providerId));
+	setDisabledProviders([...disabledProviders()].filter(id => !group.has(id)));
 }
 
 /**
  * Check if a provider is enabled (the whole-provider switch backed by
- * `disabledProviders`). Foreign `~/` config additionally needs
- * {@link isUserSourceEnabled}.
+ * `disabledProviders`). Any alias naming the provider disables it. Foreign
+ * `~/` config additionally needs {@link isUserSourceEnabled}.
  */
 export function isProviderEnabled(providerId: string): boolean {
-	return !disabledProviders().has(providerId);
+	const disabled = disabledProviders();
+	return !providerIdGroup(providerId).some(id => disabled.has(id));
 }
 
 /**

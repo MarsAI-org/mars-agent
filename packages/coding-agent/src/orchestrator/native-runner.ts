@@ -13,7 +13,7 @@
  * Tests never use this runner against a real model; they inject a fake runner
  * or spy on `runStructuredSubagent`, so no test reaches a model or the network.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 3, 7, and Milestone 3.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 3, 7, and Milestone 3.
  */
 
 import type { AgentProgress, SingleResult } from "@marsai-org/tui/tools/task";

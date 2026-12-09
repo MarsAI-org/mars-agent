@@ -381,7 +381,7 @@ describe("/swarm <prompt> slash command & Coordinator tool gating", () => {
 		failOnSecond = false;
 		await runtime.addWorkers({ name: "worker", brief: "do work" });
 		// Worker is currently working on its initial assignment
-		await expect(runtime.switchWorkerModel("worker", secondModel.id)).rejects.toThrow(/currently working/);
+		await expect(runtime.switchWorkerModel("worker", secondModel.id)).rejects.toThrow(/turn in flight/);
 
 		// Finish turn -> waiting
 		workerTurnGate.resolve();

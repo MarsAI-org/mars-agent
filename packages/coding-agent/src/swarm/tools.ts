@@ -191,7 +191,7 @@ export function createSwarmTool(runtime: SwarmSessionRuntime, callerName: string
 						if (!params.name?.trim()) {
 							return errorResult('Action "revive" requires "name".');
 						}
-						const revived = runtime.reviveWorker(params.name, params.nudge);
+						const revived = await runtime.reviveWorker(params.name, params.nudge);
 						return jsonResult(revived);
 					}
 					case "task": {
@@ -302,7 +302,10 @@ export function createReadBoardTool(
 				limit: params.limit,
 				seqs: params.seqs,
 			});
-			if (callerName !== "coordinator" && result.messages.length > 0) {
+			// Only a contiguous forward read from `since` can advance the cursor.
+			// `seqs` may jump arbitrarily and a capped read may skip older posts.
+			const advancesCursor = params.seqs === undefined && params.since !== undefined;
+			if (callerName !== "coordinator" && advancesCursor && result.messages.length > 0) {
 				const lastSeq = result.messages[result.messages.length - 1]!.seq;
 				runtime.markMemberSeenSeq(callerName, lastSeq);
 			}

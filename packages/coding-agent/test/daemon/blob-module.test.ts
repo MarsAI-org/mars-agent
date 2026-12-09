@@ -15,6 +15,7 @@ import {
 	blobBrokerConfigKey,
 	type EnsureBlobResponse,
 } from "@marsai-org/coding-agent/blob-broker/protocol";
+import { BLOB_HEALTH_PATH } from "@marsai-org/coding-agent/blob-broker/exposure";
 import { canonicalProjectDir, daemonClient, isolateDaemonForSmokeTest } from "@marsai-org/coding-agent/daemon/client";
 import { BLOB_APPEND_METHOD, BLOB_CALL_CHUNK_CHARS } from "@marsai-org/coding-agent/daemon/modules/blob";
 import { type DaemonClient, type DaemonTunnel, projectScope } from "@marsai-org/coding-agent/daemon/protocol";
@@ -22,7 +23,7 @@ import { TempDir } from "@marsai-org/utils";
 
 const DAEMON_TEST_TIMEOUT_MS = 60_000;
 const WAIT_MS = 15_000;
-const HEALTH_PATH = "/.well-known/omp-blob-health";
+const HEALTH_PATH = BLOB_HEALTH_PATH;
 
 /** Teardown never waits on how fast a process exits: whatever is still running is gone after this. */
 function killQuietly(pid: number): void {

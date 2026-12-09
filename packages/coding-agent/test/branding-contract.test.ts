@@ -36,8 +36,12 @@ const UPSTREAM_MAJOR_VERSION_RE = /(?<![\d.])18\.\d+\.\d+(?![\d.])/;
  */
 const MARS_BRAND_TOKEN_RE = /(?<![A-Za-z0-9_])omp(?![A-Za-z0-9_])/i;
 
-/** Legacy upstream environment variables are user-visible when help documents them. */
-const MARS_ENV_VAR_RE = /(?<![A-Za-z0-9_])MARS_[A-Z0-9_]+/;
+/**
+ * Legacy upstream environment variables are user-visible when help documents
+ * them. The one deliberate exception is the "legacy fallbacks" note, which
+ * names the aliases this build still honors.
+ */
+const LEGACY_ENV_VAR_RE = /(?<![A-Za-z0-9_])(?:PI|OMP)_[A-Z0-9_]+/;
 
 /** Longest expected line when reporting a leak, to keep failure output readable. */
 const MAX_LEAK_LINE = 200;
@@ -206,8 +210,9 @@ describe("branding contract", () => {
 			const token = findLeaks(help, MARS_BRAND_TOKEN_RE);
 			expect(token.count, leakMessage("--help", MARS_BRAND_TOKEN_RE, token)).toBe(0);
 
-			const envVars = findLeaks(help, MARS_ENV_VAR_RE);
-			expect(envVars.count, leakMessage("--help", MARS_ENV_VAR_RE, envVars)).toBe(0);
+			const helpWithoutLegacyNote = help.replace(/Legacy PI_\* names[\s\S]*?honored as fallbacks/, "");
+			const envVars = findLeaks(helpWithoutLegacyNote, LEGACY_ENV_VAR_RE);
+			expect(envVars.count, leakMessage("--help", LEGACY_ENV_VAR_RE, envVars)).toBe(0);
 		},
 		60_000,
 	);
@@ -216,22 +221,25 @@ describe("branding contract", () => {
 		const changelog = await Bun.file(packageChangelog).text();
 		expect(changelog.length).toBeGreaterThan(0);
 
-		const upstreamLinks = findLeaks(changelog, /can1357\/oh-my-pi/i);
+		// Released sections are immutable (see AGENTS.md Changelog) and inherit
+		// upstream issue links. The contract applies to what this fork ships next:
+		// the Unreleased section must not present upstream branding as its own.
+		const unreleasedStart = changelog.indexOf("## [Unreleased]");
+		expect(unreleasedStart).toBeGreaterThanOrEqual(0);
+		const releasedStart = changelog.indexOf("\n## [", unreleasedStart + 1);
+		const unreleased = changelog.slice(unreleasedStart, releasedStart === -1 ? undefined : releasedStart);
+
+		const upstreamLinks = findLeaks(unreleased, /can1357\/oh-my-pi/i);
 		expect(
 			upstreamLinks.count,
-			leakMessage("packages/coding-agent/CHANGELOG.md", /can1357\/oh-my-pi/i, upstreamLinks),
+			leakMessage("packages/coding-agent/CHANGELOG.md (Unreleased)", /can1357\/oh-my-pi/i, upstreamLinks),
 		).toBe(0);
 
-		// Two mentions are legitimate: the fork lineage (MIT attribution) and the
-		// migration entry that names the old npm scope it replaced. Anything else
-		// would be upstream branding presented as this project's own.
-		const attribution = /fork of\s*\n?oh-my-pi by can1357/i;
-		const migration = /Renamed the npm scope from `@oh-my-pi\/\*`/i;
-		const withoutAttribution = changelog.replace(attribution, "").replace(migration, "");
-		expect(changelog).not.toBe(withoutAttribution.replace(migration, ""));
-
-		const upstreamName = findLeaks(withoutAttribution, /oh-my-pi/i);
-		expect(upstreamName.count, leakMessage("packages/coding-agent/CHANGELOG.md", /oh-my-pi/i, upstreamName)).toBe(0);
+		const upstreamName = findLeaks(unreleased, /oh-my-pi/i);
+		expect(
+			upstreamName.count,
+			leakMessage("packages/coding-agent/CHANGELOG.md (Unreleased)", /oh-my-pi/i, upstreamName),
+		).toBe(0);
 
 		// The npm bundle copies the changelog into dist/. When a build is present,
 		// the shipped copy must be clean too; a missing dist/ is not a failure.

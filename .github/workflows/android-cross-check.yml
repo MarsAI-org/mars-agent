@@ -98,5 +98,5 @@ jobs:
         shell: bash
         run: |
           # pi-natives is excluded: it needs cmake + a bundled Opus build, which
-          # is documented as a follow-up in HANDOFF.md.
+          # is documented as a follow-up in docs/archive/HANDOFF.md.
           cargo check --workspace --exclude pi-natives --target aarch64-linux-android

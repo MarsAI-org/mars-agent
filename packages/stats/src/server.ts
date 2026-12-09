@@ -75,7 +75,7 @@ async function getEmbeddedClientFiles(): Promise<Map<string, Blob>> {
 	const archive = decodeEmbeddedClientArchive(embeddedClientArchiveTxt);
 	if (!archive) {
 		throw new Error(
-			"Embedded stats client bundle missing. Rebuild the omp binary or npm bundle with embedded stats assets.",
+			"Embedded stats client bundle missing. Rebuild the mars binary or npm bundle with embedded stats assets.",
 		);
 	}
 
@@ -206,7 +206,7 @@ function spotlightView(range: string | null, agent: string | null): Promise<stri
 
 /**
  * Let the page close the dashboard: while `close` is set, it shows a Close
- * button (and takes Esc and Ctrl+C) that calls it. `omp stats` sets it while
+ * button (and takes Esc and Ctrl+C) that calls it. `mars stats` sets it while
  * Tern shows the page in place of the block it runs in, where the page has no
  * way out of its own; `undefined` takes Close away again.
  */
@@ -534,7 +534,7 @@ function createDashboardServer(port: number, hostname: string): Server<undefined
 			}
 			const path = url.pathname;
 
-			// The identity header lets another omp session's reuse probe positively
+			// The identity header lets another mars session's reuse probe positively
 			// recognize this dashboard without allowing cross-origin API reads.
 			const dashboardHeaders: Record<string, string> = {
 				[STATS_DASHBOARD_HEADER]: STATS_DASHBOARD_SECURITY_VERSION,

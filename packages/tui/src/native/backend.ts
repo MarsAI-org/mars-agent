@@ -214,7 +214,7 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
  * Kinds newer than some Tern builds that answer `TERM_PROGRAM=tern`: used only
  * once the real `hello` lists them, so the optimistic start never emits a node
  * an older terminal cannot draw (`media`: files Tern loads by path; `json`:
- * raw JSON values Tern draws as its own tree; `button`: omp's buttons, which
+ * raw JSON values Tern draws as its own tree; `button`: mars's buttons, which
  * older builds get as role-styled rows; `shell`: the bash tool's live trace;
  * `buttons`, `menu`, `doc`: the plan review's dock and editable document).
  */
@@ -232,7 +232,7 @@ const UNASSUMED_KINDS: Partial<Record<TspKind, true>> = {
  * The reply a v1 terminal is assumed to give before its real `hello` arrives
  * (the `TERM_PROGRAM=tern` optimistic start): the whole vocabulary except
  * {@link UNASSUMED_KINDS}, the default APC limit and credits, the terminal's
- * width, the appearance omp already detected, full motion, and `blobs`, so a
+ * width, the appearance mars already detected, full motion, and `blobs`, so a
  * resumed session's images are asked about rather than resent before the
  * reply comes.
  */
@@ -468,7 +468,7 @@ export class NativeBackend {
 		surface.stallResets = 0;
 		surface.focus = null;
 		surface.dirty = false;
-		this.#write("o", { id: surface.id, mode: "inline", title: "omp", role: SESSION_ROLE, adopt: true });
+		this.#write("o", { id: surface.id, mode: "inline", title: "mars", role: SESSION_ROLE, adopt: true });
 		// After the `o`, as in `start()`.
 		setNativeRendering(true);
 		this.render();
@@ -612,7 +612,7 @@ export class NativeBackend {
 	}
 
 	#open(surface: Surface): void {
-		this.#write("o", { id: surface.id, mode: surface.mode, title: "omp", role: surface.role });
+		this.#write("o", { id: surface.id, mode: surface.mode, title: "mars", role: surface.role });
 	}
 
 	#close(surface: Surface, keep: boolean): void {

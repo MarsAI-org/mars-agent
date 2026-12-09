@@ -22,6 +22,7 @@ import {
 	getAgentDbPath,
 	getAgentDir,
 	getLastChangelogVersionPath,
+	getLegacyProjectAgentDir,
 	getProjectDir,
 	getProjectAgentDir,
 	isEnoent,
@@ -1511,6 +1512,10 @@ export class Settings {
 		const projectConfigDir = getProjectAgentDir(projectCwd);
 		addFile(path.join(projectConfigDir, "config.yml"));
 		addFile(path.join(projectConfigDir, "settings.json"));
+		// Legacy project config stays readable, so its edits must reload too.
+		const legacyProjectConfigDir = getLegacyProjectAgentDir(projectCwd);
+		addFile(path.join(legacyProjectConfigDir, "config.yml"));
+		addFile(path.join(legacyProjectConfigDir, "settings.json"));
 		addFile(path.join(projectCwd, ".claude", "settings.json"));
 		for (const file of this.#projectSourcePaths) addFile(file);
 		for (const file of this.#configFiles) addFile(file);
@@ -1812,7 +1817,7 @@ export class Settings {
 
 	/**
 	 * Keeps, in a re-read layer `fresh`, the value the `live` layer holds for each setting whose new
-	 * on-disk value this build cannot read (an enum value a newer omp added, a wrong type) while its
+	 * on-disk value this build cannot read (an enum value a newer mars added, a wrong type) while its
 	 * old value was readable. Reading an unreadable value falls back to the default, so a config
 	 * written for another version would otherwise move a running session to a value neither config
 	 * chose — and rebuild every tool description and prompt derived from it, losing the session's
@@ -2802,8 +2807,12 @@ export class Settings {
 		const discoveryCwd = path.resolve(cwd);
 		const projectConfigDir = getProjectAgentDir(cwd);
 		const projectConfigPath = path.join(projectConfigDir, "config.yml");
+		const legacyProjectConfigDir = getLegacyProjectAgentDir(cwd);
 		invalidateCapabilityFsCache(projectConfigPath);
 		invalidateCapabilityFsCache(path.join(projectConfigDir, "settings.json"));
+		// The legacy dir may have been created after discovery cached it as absent.
+		invalidateCapabilityFsCache(path.join(legacyProjectConfigDir, "config.yml"));
+		invalidateCapabilityFsCache(path.join(legacyProjectConfigDir, "settings.json"));
 		invalidateCapabilityFsCache(path.join(discoveryCwd, ".claude", "settings.json"));
 		for (const sourcePath of this.#projectSourcePaths) invalidateCapabilityFsCache(sourcePath);
 		let projectItems: SettingsCapabilityItem[] = [];
@@ -3460,6 +3469,9 @@ export class Settings {
 					!("bankId" in hindsightObj) &&
 					typeof agentName === "string" &&
 					agentName.trim().length > 0 &&
+					// The default agent name, before and after the rebrand, is not a
+					// customization worth promoting to a bank id.
+					agentName !== "mars" &&
 					agentName !== "omp"
 				) {
 					hindsightObj.bankId = agentName;

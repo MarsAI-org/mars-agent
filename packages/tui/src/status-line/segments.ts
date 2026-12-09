@@ -219,7 +219,7 @@ const piSegment: StatusLineSegment = {
 		const fgAnsi = ctx.brandFgAnsi ?? theme.getFgAnsi("dim");
 		const profile = ctx.options.pi?.showProfile === false ? undefined : getActiveProfile();
 		// While a turn runs the brand icon becomes a braille spinner plus a
-		// whole-unit turn timer (port of rust omp's status-band active brand).
+		// whole-unit turn timer (port of rust mars's status-band active brand).
 		// No trailing pad: the group renderer owns inter-segment spacing, so a
 		// trailing space here would double the gap at the first separator (#11103).
 		// Waiting on the user's answer to an ask, a question mark stands in for the spinner.
@@ -253,7 +253,7 @@ function brandSpinnerFrame(nowMs = Date.now()): string {
 	return frames[sharedSpinnerFrame(frames.length, nowMs)] ?? "";
 }
 
-/** Turn timer in omp's brand format: whole seconds → minutes → hours (capped at 99h). */
+/** Turn timer in mars's brand format: whole seconds → minutes → hours (capped at 99h). */
 function brandTimer(elapsedMs: number): string {
 	const seconds = Math.floor(elapsedMs / 1000);
 	if (seconds < 60) return `${seconds}s`;

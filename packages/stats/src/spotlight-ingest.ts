@@ -296,7 +296,7 @@ export function callTarget(toolName: string, args: unknown): string {
 	return target.slice(0, SPOTLIGHT_TARGET_CHARS);
 }
 
-/** Top-level arguments that say why, not what: the intent note every omp tool takes. */
+/** Top-level arguments that say why, not what: the intent note every mars tool takes. */
 const NOTE_ARGUMENTS = new Set(["i"]);
 /** Argument keys whose string values are paths (or URLs), kept as one token even with spaces. */
 const PATH_ARGUMENT = /(?:^|_)(?:path|file|dir|cwd|url)s?$/i;

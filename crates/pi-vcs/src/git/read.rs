@@ -623,10 +623,16 @@ impl GitRepo {
 		Ok(out)
 	}
 
-	/// List commits in `base..head`, oldest first.
+	/// List commits in `base..head`, oldest first in dependency (topological)
+	/// order.
 	pub fn rev_list_range(&self, base: &str, head: &str) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &["rev-list", "--reverse", &format!("{base}..{head}")]);
+			return cli_lines(self.root(), &[
+				"rev-list",
+				"--reverse",
+				"--topo-order",
+				&format!("{base}..{head}"),
+			]);
 		}
 		let repo = self.gix()?;
 		let base_id = repo
@@ -640,19 +646,54 @@ impl GitRepo {
 		let walk = repo
 			.rev_walk([head_id])
 			.with_hidden([base_id])
-			.sorting(gix::revision::walk::Sorting::ByCommitTime(
-				gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
-			))
+			// Dependency order, not commit-time order: a child must be cherry-picked
+			// after its parent even when the timestamps disagree.
+			.sorting(gix::revision::walk::Sorting::BreadthFirst)
 			.all()
 			.map_err(|err| Error::backend("git rev-list", err))?;
-		let mut out = walk
+		let out = walk
 			.map(|r| {
 				r.map(|i| i.id.to_string())
 					.map_err(|e| Error::backend("git rev-list", e))
 			})
 			.collect::<Result<Vec<_>>>()?;
-		out.reverse();
-		Ok(out)
+
+		// BreadthFirst is not a topological ordering: a parent can be returned
+		// before another child that depends on it. Build a parent-first order
+		// explicitly so cherry-picks never run before their dependencies.
+		let included: HashSet<String> = out.iter().cloned().collect();
+		let mut visited = HashSet::with_capacity(out.len());
+		let mut ordered = Vec::with_capacity(out.len());
+		for start in out {
+			let mut stack = vec![(start, false)];
+			while let Some((id, expanded)) = stack.pop() {
+				if expanded {
+					ordered.push(id);
+					continue;
+				}
+				if !visited.insert(id.clone()) {
+					continue;
+				}
+				stack.push((id.clone(), true));
+				let oid = repo
+					.rev_parse_single(id.as_str())
+					.map_err(|err| Error::backend("git rev-list", err))?
+					.detach();
+				let commit = repo
+					.find_commit(oid)
+					.map_err(|err| Error::backend("git rev-list", err))?;
+				for parent in commit
+					.parent_ids()
+					.map(|parent| parent.detach().to_string())
+					.filter(|parent| included.contains(parent))
+				{
+					if !visited.contains(&parent) {
+						stack.push((parent, false));
+					}
+				}
+			}
+		}
+		Ok(ordered)
 	}
 
 	/// Return the best common ancestor of `a` and `b` (`git merge-base a b`),
@@ -1418,6 +1459,23 @@ mod tests {
 		Ok(())
 	}
 
+	fn commit_at(cwd: &Path, name: &str, contents: &str, subject: &str, date: &str) -> TestResult {
+		fs::write(cwd.join(name), contents)?;
+		git(cwd, &["add", name])?;
+		let output = Command::new("git")
+			.current_dir(cwd)
+			.args(["commit", "-m", subject])
+			.env("GIT_AUTHOR_DATE", date)
+			.env("GIT_COMMITTER_DATE", date)
+			.output()?;
+		if !output.status.success() {
+			return Err(
+				format!("git commit failed: {}", String::from_utf8_lossy(&output.stderr)).into(),
+			);
+		}
+		Ok(())
+	}
+
 	#[test]
 	fn operation_kind_names_state_files_and_distinguishes_am_from_rebase() -> TestResult {
 		let (_dir, repo) = repo()?;
@@ -1777,6 +1835,21 @@ mod tests {
 		git(dir.path(), &["config", "custom.value", "  configured  "])?;
 		assert_eq!(repo.config_get("custom.value")?, Some("configured".to_owned()));
 		assert_eq!(repo.config_get("custom.missing")?, None);
+		Ok(())
+	}
+
+	#[test]
+	fn read_range_uses_dependency_order_not_commit_time() -> TestResult {
+		let (dir, repo) = repo()?;
+		commit_at(dir.path(), "one", "one\n", "one", "2020-01-01T00:00:00Z")?;
+		let base = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+		// The child is newer than the root but older than its own parent, so a
+		// commit-time walk would reverse the pair.
+		commit_at(dir.path(), "two", "two\n", "two", "2020-01-03T00:00:00Z")?;
+		let second = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+		commit_at(dir.path(), "three", "three\n", "three", "2020-01-02T00:00:00Z")?;
+		let third = git(dir.path(), &["rev-parse", "HEAD"])?.trim().to_owned();
+		assert_eq!(repo.rev_list_range(&base, "HEAD")?, vec![second, third]);
 		Ok(())
 	}
 

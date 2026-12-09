@@ -106,7 +106,7 @@ function renderIntraLineDiff(
 }
 
 /**
- * Native `diff` node for omp's compact diff text (`+12|added`, `-12|removed`,
+ * Native `diff` node for mars's compact diff text (`+12|added`, `-12|removed`,
  * ` 12|context`, blank or `…` rows between regions). Each run of consecutive
  * lines becomes one hunk; a blank or `…` row or a jump in line numbers (distant
  * edits follow each other directly) starts the next. The terminal draws

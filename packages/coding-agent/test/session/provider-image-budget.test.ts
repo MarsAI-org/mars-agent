@@ -25,6 +25,9 @@ import {
 	clampProviderContextImages,
 } from "@marsai-org/coding-agent/session/provider-image-budget";
 import { isRecord } from "@marsai-org/utils";
+import { withOfficialAnthropicEndpoint } from "../helpers/anthropic-endpoint";
+
+withOfficialAnthropicEndpoint();
 
 const UMANS_MODEL = buildModel({
 	id: "umans-glm-5.2",

@@ -161,11 +161,6 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.imagesHelp,
 	},
 	{
-		name: "if-bench",
-		load: () => import("./commands/if-bench").then(m => m.default),
-		help: commandHelp.ifBenchHelp,
-	},
-	{
 		name: "install",
 		load: () => import("./commands/install").then(m => m.default),
 		help: commandHelp.installHelp,
@@ -237,7 +232,7 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.shellHelp,
 	},
 	// `cli.ts` runs these before the command framework (raw argv passthrough);
-	// the entries list them in `omp --help` and the completions.
+	// the entries list them in `mars --help` and the completions.
 	{
 		name: "zsh",
 		load: () => import("./commands/native-shell").then(m => m.Zsh),

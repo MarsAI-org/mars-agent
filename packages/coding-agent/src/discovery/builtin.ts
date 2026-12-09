@@ -35,6 +35,7 @@ import {
 	isUserConfigRoot,
 	loadFilesFromDir,
 	parseRequestIdFormat,
+	projectConfigDirNames,
 	SOURCE_PATHS,
 	scanSkillsFromDir,
 } from "./helpers";
@@ -45,6 +46,19 @@ const DESCRIPTION = "Native Mars configuration from ~/.mars and .mars/";
 const PRIORITY = 100;
 
 const PATHS = SOURCE_PATHS.native;
+
+/** Project config dir names read by this provider: `.mars` first, then legacy `.omp`. */
+const PROJECT_DIR_NAMES = projectConfigDirNames(PATHS.projectDir);
+
+/** Every existing project config dir for this provider, canonical first. */
+async function findProjectConfigDirs(base: string): Promise<string[]> {
+	const dirs: string[] = [];
+	for (const name of PROJECT_DIR_NAMES) {
+		const dir = await ifNonEmptyDir(base, name);
+		if (dir) dirs.push(dir);
+	}
+	return dirs;
+}
 
 async function ifNonEmptyDir(...seg: string[]): Promise<string | null> {
 	let dir = path.join(...seg);
@@ -61,11 +75,11 @@ async function ifNonEmptyDir(...seg: string[]): Promise<string | null> {
 async function getConfigDirs(ctx: LoadContext): Promise<Array<{ dir: string; level: "user" | "project" }>> {
 	const result: Array<{ dir: string; level: "user" | "project" }> = [];
 
-	const projectDir =
+	const projectDirs =
 		normalizePathForComparison(ctx.cwd) === normalizePathForComparison(ctx.home)
-			? null
-			: await ifNonEmptyDir(ctx.cwd, PATHS.projectDir);
-	if (projectDir) result.push({ dir: projectDir, level: "project" });
+			? []
+			: await findProjectConfigDirs(ctx.cwd);
+	for (const dir of projectDirs) result.push({ dir, level: "project" });
 	// Native user config is profile-scoped: getAgentDir() points at the active
 	// profile's agent dir (~/.mars/profiles/<name>/agent), like sessions and MCP.
 	// A load that carries its own agentDir (an SDK session created with one) reads that dir.
@@ -102,7 +116,16 @@ export async function* getProjectAncestorDirs(ctx: LoadContext): AsyncGenerator<
 	const home = normalizePathForComparison(ctx.home);
 	for (const ancestor of getAncestorDirs(ctx.cwd, ctx.repoRoot ?? ctx.home)) {
 		if (normalizePathForComparison(ancestor.dir) === home || isUserConfigRoot(ancestor.dir)) continue;
-		if (!ctx.repoRoot && (await isForeignUserConfigRoot(ancestor.dir, PATHS.projectDir))) continue;
+		if (!ctx.repoRoot) {
+			let foreignUserRoot = false;
+			for (const name of PROJECT_DIR_NAMES) {
+				if (await isForeignUserConfigRoot(ancestor.dir, name)) {
+					foreignUserRoot = true;
+					break;
+				}
+			}
+			if (foreignUserRoot) continue;
+		}
 		yield ancestor;
 	}
 }
@@ -115,8 +138,10 @@ export async function* getProjectAncestorDirs(ctx: LoadContext): AsyncGenerator<
  */
 async function findNearestProjectConfigDir(ctx: LoadContext): Promise<{ dir: string; depth: number } | null> {
 	for await (const ancestor of getProjectAncestorDirs(ctx)) {
-		const configDir = await ifNonEmptyDir(ancestor.dir, PATHS.projectDir);
-		if (configDir) return { dir: configDir, depth: ancestor.depth };
+		for (const name of PROJECT_DIR_NAMES) {
+			const configDir = await ifNonEmptyDir(ancestor.dir, name);
+			if (configDir) return { dir: configDir, depth: ancestor.depth };
+		}
 	}
 	return null;
 }
@@ -235,8 +260,10 @@ async function loadMCPServers(ctx: LoadContext): Promise<LoadResult<MCPServer>> 
 	// stays in sync with getMCPConfigPath("user") and the /mcp config writer.
 	const userAgentDir = getAgentDir();
 	const paths = [
-		{ path: path.join(ctx.cwd, PATHS.projectDir, "mcp.json"), level: "project" as const },
-		{ path: path.join(ctx.cwd, PATHS.projectDir, ".mcp.json"), level: "project" as const },
+		...PROJECT_DIR_NAMES.flatMap(name => [
+			{ path: path.join(ctx.cwd, name, "mcp.json"), level: "project" as const },
+			{ path: path.join(ctx.cwd, name, ".mcp.json"), level: "project" as const },
+		]),
 		{ path: path.join(userAgentDir, "mcp.json"), level: "user" as const },
 		{ path: path.join(userAgentDir, ".mcp.json"), level: "user" as const },
 	];
@@ -311,14 +338,16 @@ async function loadSkills(ctx: LoadContext): Promise<LoadResult<Skill>> {
 	// the user config root, never a project (see findNearestProjectConfigDir).
 	const projectScans: Promise<LoadResult<Skill>>[] = [];
 	for await (const { dir } of getProjectAncestorDirs(ctx)) {
-		projectScans.push(
-			scanSkillsFromDir(ctx, {
-				dir: path.join(dir, PATHS.projectDir, "skills"),
-				providerId: PROVIDER_ID,
-				level: "project",
-				requireDescription: true,
-			}),
-		);
+		for (const name of PROJECT_DIR_NAMES) {
+			projectScans.push(
+				scanSkillsFromDir(ctx, {
+					dir: path.join(dir, name, "skills"),
+					providerId: PROVIDER_ID,
+					level: "project",
+					requireDescription: true,
+				}),
+			);
+		}
 	}
 
 	// User-level scan from ~/.mars/agent/skills/

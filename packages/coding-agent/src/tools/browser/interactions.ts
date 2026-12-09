@@ -63,7 +63,7 @@ export interface ScrollOptions {
 	selector?: string;
 }
 
-/** A browser element handle with omp's additional interaction methods. */
+/** A browser element handle with mars's additional interaction methods. */
 export type InteractionHandle = ElementHandle & {
 	dblclick(): Promise<void>;
 	check(): Promise<void>;
@@ -951,7 +951,7 @@ export async function fillViaHandle(
 					// rejected range number can land on the midpoint it coerces to (`0x5`), so its spelling is
 					// checked against the decimal form the browser parses. Only the date and time types can be
 					// cleared.
-					const actual = probe.value;
+					let actual = probe.value;
 					let refused: boolean;
 					if (kind === "color") {
 						const { OffscreenCanvas } = globalThis as unknown as {
@@ -982,6 +982,37 @@ export async function fillViaHandle(
 							drawsBlack = red === 0 && green === 0 && blue === 0;
 						}
 						refused = actual === "#000000" && !drawsBlack;
+						// Newer Chromium takes only `#rrggbb` in a colour input, while the page can still use
+						// any static CSS colour. Resolve one the input rejected to the hex it renders as, so a
+						// fill keeps accepting names, `oklab()`, `color()` and the like. A value that depends on
+						// page context (`var()`, `light-dark()`, relative `from`) has no fixed colour to resolve
+						// and stays refused.
+						if (refused && paint && !/\bvar\s*\(|\blight-dark\s*\(|\bfrom\b/i.test(wanted)) {
+							// Assigning a parsed colour twice against opposite sentinels leaves both reads on the
+							// resolved colour; an ignored value leaves each read on its own sentinel.
+							paint.fillStyle = "#ffffff";
+							paint.fillStyle = wanted;
+							const first = paint.fillStyle;
+							paint.fillStyle = "#000000";
+							paint.fillStyle = wanted;
+							const second = paint.fillStyle;
+							if (first === second) {
+								paint.fillStyle = "#000000";
+								paint.fillRect(0, 0, 1, 1);
+								paint.fillStyle = wanted;
+								paint.fillRect(0, 0, 1, 1);
+								const [red, green, blue] = Array.from(paint.getImageData(0, 0, 1, 1).data);
+								const hex = `#${[red, green, blue]
+									.map(channel => (channel ?? 0).toString(16).padStart(2, "0"))
+									.join("")}`;
+								probe.value = hex;
+								if (probe.value !== "#000000" || hex === "#000000") {
+									wanted = hex;
+									actual = probe.value;
+									refused = false;
+								}
+							}
+						}
 					} else if (kind === "range") {
 						refused =
 							!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(wanted) || Number(actual) !== Number(wanted);
@@ -1814,7 +1845,7 @@ async function deliverToInput(
 	if (route === "paths") {
 		const staged = await staging.stage(sources, signal);
 		// Chrome expands a folder for a `webkitdirectory` input only on the front tab, as when a person picks one; a
-		// tab omp opened in the background is brought forward for this upload alone.
+		// tab mars opened in the background is brought forward for this upload alone.
 		if (sources.some(source => source.directory)) {
 			await untilAborted(signal, () => input.frame.page().bringToFront());
 		}
@@ -2249,7 +2280,7 @@ export async function clickAt(
 
 /**
  * Click at viewport coordinates, one press and release per click. puppeteer's `mouse.click` keeps sending its
- * steps after the call gave up, so a click on a page that answers late landed after omp reported it failed;
+ * steps after the call gave up, so a click on a page that answers late landed after mars reported it failed;
  * here an aborted click sends no further press. `firstDown` runs once the first press is acknowledged, and its
  * release waits for it.
  */

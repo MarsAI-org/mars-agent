@@ -1,6 +1,6 @@
 /**
  * The official Kiro CLI's wire identity, captured from kiro-cli 3.2.0. Every
- * Kiro request omp sends — runtime chat, model/profile management, AWS SSO-OIDC
+ * Kiro request mars sends — runtime chat, model/profile management, AWS SSO-OIDC
  * login, and the Kiro social auth service — takes its headers from here, so
  * the identity lives in one place. Credential-free: callers pass the bearer.
  */
@@ -13,7 +13,7 @@ const KIRO_CLI_APP = "app/AmazonQ-For-CLI";
 
 /**
  * Content-sharing opt-out. The CLI sends `false` because its "share content
- * with AWS" setting defaults to on; omp opts out. This is the one intentional
+ * with AWS" setting defaults to on; mars opts out. This is the one intentional
  * deviation from the CLI's headers.
  */
 const KIRO_CODEWHISPERER_OPTOUT = "true";
@@ -29,7 +29,7 @@ export const KIRO_CLI_SOCIAL_HEADERS: Readonly<Record<string, string>> = Object.
 	"accept-encoding": "gzip",
 });
 
-/** The AWS JSON 1.0 operations omp calls, each as the CLI's SDK client issues it. */
+/** The AWS JSON 1.0 operations mars calls, each as the CLI's SDK client issues it. */
 type KiroCliOperation =
 	| "GenerateAssistantResponse"
 	| "ListAvailableModels"
@@ -123,7 +123,7 @@ export function kiroCliServiceHeaders(
 		...(operation === "GenerateAssistantResponse"
 			? {
 					"x-amzn-kiro-attempt": `${attempt.attempt};max=${attempt.maxAttempts}`,
-					// omp never falls back to another model.
+					// mars never falls back to another model.
 					"x-amzn-kiro-fallback": "0;max=0",
 				}
 			: {}),

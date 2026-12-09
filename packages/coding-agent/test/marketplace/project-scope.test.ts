@@ -82,9 +82,9 @@ describe("resolveActiveProjectRegistryPath", () => {
 		expect(result).toBe(path.join(tmpDir, "sub", ".omp", "plugins", "installed_plugins.json"));
 	});
 
-	it("falls back to .git root when no .omp/ exists", async () => {
+	it("falls back to .git root when no config dir exists", async () => {
 		// Layout: tmpDir/.git/   +   tmpDir/sub/  (cwd)
-		// No .omp/ anywhere → second pass finds .git/ at tmpDir.
+		// No .mars/ or legacy .omp/ anywhere → second pass finds .git/ at tmpDir.
 		// Returned path is relative to the .git root, not .git itself.
 		fs.mkdirSync(path.join(tmpDir, ".git"), { recursive: true });
 		const cwd = path.join(tmpDir, "sub");
@@ -92,7 +92,7 @@ describe("resolveActiveProjectRegistryPath", () => {
 
 		const result = await resolveActiveProjectRegistryPath(cwd);
 
-		expect(result).toBe(path.join(tmpDir, ".omp", "plugins", "installed_plugins.json"));
+		expect(result).toBe(path.join(tmpDir, ".mars", "plugins", "installed_plugins.json"));
 	});
 
 	it("does not load a temporary root's .omp/plugins from an unanchored scratch directory", async () => {
@@ -162,7 +162,7 @@ describe("resolveActiveProjectRegistryPath", () => {
 		vi.spyOn(os, "homedir").mockReturnValue(path.join(tmpDir, "isolated-home"));
 
 		expect(await resolveActiveProjectRegistryPath(cwd)).toBe(
-			path.join(cwd, ".omp", "plugins", "installed_plugins.json"),
+			path.join(cwd, ".mars", "plugins", "installed_plugins.json"),
 		);
 		expect(await resolveOrDefaultProjectRegistryPath(foreignHome)).toBeUndefined();
 	});

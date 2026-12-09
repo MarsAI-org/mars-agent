@@ -3,7 +3,7 @@ import type { AgentMessage } from "@marsai-org/agent-core";
 import { writeTerminalSequence } from "@marsai-org/tui/terminal";
 import { hasTerminalMultiplexerSession } from "@marsai-org/tui/terminal-multiplexer";
 import { wrapTmuxPassthrough } from "@marsai-org/tui/terminal-capabilities";
-import { VERSION } from "@marsai-org/utils/dirs";
+import { APP_NAME, VERSION } from "@marsai-org/utils/dirs";
 import type { ExtensionContext, ExtensionFactory } from "../extensibility/extensions/types";
 import { isSilentAbort, isUserInterruptAbort, SKILL_PROMPT_MESSAGE_TYPE } from "../session/messages";
 
@@ -59,8 +59,8 @@ export function createWarpEventEmitter(options: WarpEventEmitterOptions): WarpEv
 			const body = {
 				...event,
 				v: WARP_CLI_AGENT_PROTOCOL_VERSION,
-				// Warp resolves this via CLIAgent.command_prefix(); OhMyPi is "omp".
-				agent: "omp",
+				// Warp resolves this via CLIAgent.command_prefix(); the installed CLI is `mars`.
+				agent: APP_NAME,
 				session_id: options.sessionId,
 				cwd,
 				project: path.basename(cwd),
@@ -205,7 +205,7 @@ export function createWarpEventBridgeExtension(): ExtensionFactory {
 			emitter?.emit({
 				event: "permission_request",
 				tool_name: event.toolName,
-				summary: `omp wants to run ${event.toolName}`,
+				summary: `mars wants to run ${event.toolName}`,
 			});
 		});
 

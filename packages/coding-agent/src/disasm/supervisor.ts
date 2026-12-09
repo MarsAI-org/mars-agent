@@ -36,6 +36,8 @@ const LOG_TAIL_BYTES = 64 * 1024;
 const LOG_TAIL_LINES = 20;
 /** Environment key carrying the token the worker requires as the first line of every connection. */
 const WORKER_TOKEN_ENV = "MARS_DISASM_WORKER_TOKEN";
+/** Workers staged before the rebrand read the previous name. */
+const LEGACY_WORKER_TOKEN_ENV = "OMP_DISASM_WORKER_TOKEN";
 
 /** RPC methods shared by disassembler workers. */
 export type WorkerMethod =
@@ -250,7 +252,11 @@ export class DisasmWorker {
 			const listen = process.platform === "win32" ? "--port-file" : "--socket";
 			const proc = Bun.spawn([runtime.pythonPath, "-u", script, listen, files.endpoint], {
 				cwd: loc.dir,
-				env: { ...runtime.env, [WORKER_TOKEN_ENV]: token },
+				env: {
+					...runtime.env,
+					[WORKER_TOKEN_ENV]: token,
+					[LEGACY_WORKER_TOKEN_ENV]: token,
+				},
 				stdin: "ignore",
 				stdout: log,
 				stderr: log,

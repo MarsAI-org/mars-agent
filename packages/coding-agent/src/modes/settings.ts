@@ -588,7 +588,7 @@ export const cfgTuiSpinnerInterval = register({
 	type: "number",
 	// Unset follows `tui.motion`; any value set (file, flag, env) wins over the preset.
 	default: undefined,
-	env: "PI_SPINNER_INTERVAL",
+	env: "MARS_SPINNER_INTERVAL",
 	validate: raw => {
 		if (raw !== undefined && raw !== null) parseSpinnerInterval(raw);
 	},
@@ -612,7 +612,7 @@ export const cfgTuiMaxFps = register({
 	id: "tui.maxFps",
 	type: "number",
 	default: 60,
-	env: "PI_MAX_FPS",
+	env: "MARS_MAX_FPS",
 	validate: raw => {
 		if (raw !== undefined && raw !== null) parseMaxFps(raw);
 	},
@@ -661,7 +661,7 @@ export const cfgTuiMouse = register({
 		label: "Mouse Click-to-Focus",
 		get description() {
 			const shift = formatKeyHint("shift");
-			return `Capture mouse clicks in the main session so live subagent cards and HUD rows focus on click, with a hover highlight on the target, and clicks on extension-owned links reach their extension (the link-hint key picks them without the mouse). Native text selection becomes ${shift}+drag while on, and mouse capture stops wheel scrolling — the terminal reports wheel ticks to omp instead — so scroll with the terminal's keyboard scrollback keys, or turn this off`;
+			return `Capture mouse clicks in the main session so live subagent cards and HUD rows focus on click, with a hover highlight on the target, and clicks on extension-owned links reach their extension (the link-hint key picks them without the mouse). Native text selection becomes ${shift}+drag while on, and mouse capture stops wheel scrolling — the terminal reports wheel ticks to mars instead — so scroll with the terminal's keyboard scrollback keys, or turn this off`;
 		},
 	},
 });
@@ -701,7 +701,7 @@ export const cfgTuiMotion = register({
 	type: "enum",
 	values: MOTION_MODES,
 	default: "full",
-	env: "PI_MOTION",
+	env: "MARS_MOTION",
 	ui: {
 		tab: "appearance",
 		group: "Display",
@@ -1323,7 +1323,7 @@ export const cfgStartupCheckUpdate = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Check for Updates",
-		description: "Check for omp updates on startup",
+		description: "Check for mars updates on startup",
 	},
 });
 
@@ -1336,7 +1336,7 @@ export const cfgUpdateChannel = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Update Channel",
-		description: "Update channel used by omp update and the startup update check",
+		description: "Update channel used by mars update and the startup update check",
 		options: [
 			{ value: "stable", label: "Stable" },
 			{ value: "canary", label: "Canary" },
@@ -1346,8 +1346,8 @@ export const cfgUpdateChannel = register({
 
 /**
  * Background self-update: a launch that finds a newer release installs it the
- * way `omp update` would, showing progress beside the welcome banner's version;
- * the next launch runs it. Ignored where omp cannot update itself (Tern, Nix, a
+ * way `mars update` would, showing progress beside the welcome banner's version;
+ * the next launch runs it. Ignored where mars cannot update itself (Tern, Nix, a
  * source checkout). Offered by the setup wizard.
  */
 export const cfgUpdateAuto = register({
@@ -1358,7 +1358,7 @@ export const cfgUpdateAuto = register({
 		tab: "interaction",
 		group: "Startup & Updates",
 		label: "Auto Update",
-		description: "Install omp updates in the background on startup; the next launch runs the new version",
+		description: "Install mars updates in the background on startup; the next launch runs the new version",
 	},
 });
 

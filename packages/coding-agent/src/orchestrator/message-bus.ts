@@ -10,7 +10,7 @@
  * Tests inject an in-memory transport instead of the global bus, so no test
  * depends on registry state.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md sections 2.2 and 4.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md sections 2.2 and 4.
  */
 
 import { Snowflake } from "@marsai-org/utils";

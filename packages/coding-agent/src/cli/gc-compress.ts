@@ -15,19 +15,23 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { $ } from "bun";
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { COMPRESS_SCRATCH_PREFIX } from "@marsai-org/stats/parser";
+import { COMPRESS_SCRATCH_PREFIX, LEGACY_COMPRESS_SCRATCH_PREFIX } from "@marsai-org/stats/parser";
 import { isEnoent } from "@marsai-org/utils";
 import { FileSessionStorage } from "../session/session-storage";
 import { errorMessage } from "../slash-commands/helpers/parse";
 import { sha256File } from "../utils/file-hash";
 
-const SCRATCH_GLOB = new Bun.Glob(`**/${COMPRESS_SCRATCH_PREFIX}*`);
+const SCRATCH_GLOBS = [COMPRESS_SCRATCH_PREFIX, LEGACY_COMPRESS_SCRATCH_PREFIX].map(
+	prefix => new Bun.Glob(`**/${prefix}*`),
+);
 /**
  * Written into each scratch directory before anything else, so the sweep
  * recursively removes only directories gc created; a session artifact can
  * carry any name.
  */
 const SCRATCH_OWNER_MARKER = ".mars-gc-compress-owner";
+/** Owner marker from before the rebrand; old scratch directories still carry it. */
+const LEGACY_SCRATCH_OWNER_MARKER = ".omp-gc-compress-owner";
 
 /** Formats whose bytes are already compressed; the filesystem would store them as-is. */
 const INCOMPRESSIBLE_EXTENSIONS: Record<string, true> = {
@@ -169,8 +173,10 @@ export async function sweepCompressScratch(roots: string[], apply: boolean, erro
 	for (const root of roots) {
 		const dirs: string[] = [];
 		try {
-			for await (const name of SCRATCH_GLOB.scan({ cwd: root, dot: true, onlyFiles: false })) {
-				dirs.push(path.join(root, name));
+			for (const glob of SCRATCH_GLOBS) {
+				for await (const name of glob.scan({ cwd: root, dot: true, onlyFiles: false })) {
+					dirs.push(path.join(root, name));
+				}
 			}
 		} catch (error) {
 			if (!isEnoent(error)) errors.push(`${root}: ${errorMessage(error)}`);
@@ -179,7 +185,9 @@ export async function sweepCompressScratch(roots: string[], apply: boolean, erro
 		for (const dir of dirs) {
 			try {
 				if (!(await fs.lstat(dir)).isDirectory()) continue;
-				const owned = await fs.exists(path.join(dir, SCRATCH_OWNER_MARKER));
+				const owned =
+					(await fs.exists(path.join(dir, SCRATCH_OWNER_MARKER))) ||
+					(await fs.exists(path.join(dir, LEGACY_SCRATCH_OWNER_MARKER)));
 				if (!owned && (await fs.readdir(dir)).length > 0) continue;
 				found += 1;
 				if (!apply) continue;
@@ -245,7 +253,7 @@ export async function compressionWorks(dir: string, method: CompressMethod): Pro
 	try {
 		await Bun.write(path.join(scratch, SCRATCH_OWNER_MARKER), "");
 		const probe = path.join(scratch, "probe.txt");
-		await Bun.write(probe, "omp gc compression probe\n".repeat(10_000));
+		await Bun.write(probe, "mars gc compression probe\n".repeat(10_000));
 		const candidate = await compressCandidate(probe);
 		if (!candidate) return false;
 		const batch = await compressFilesInPlace([candidate], method, new Set());
@@ -298,7 +306,7 @@ function unchangedSinceSelection(candidate: CompressCandidate): boolean {
 /**
  * Rename `copyPath` over `candidate.path` if the original is unchanged, checked
  * immediately before the rename. Transcripts swap under the session publish
- * lock, which serializes them against appends from any omp binary.
+ * lock, which serializes them against appends from any mars binary.
  */
 function swapIfUnchanged(
 	storage: FileSessionStorage,

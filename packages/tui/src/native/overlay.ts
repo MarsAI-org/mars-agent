@@ -113,7 +113,7 @@ export interface ActionButtonOptions {
  * A terminal that draws the `button` kind ({@link nativeButtons}) gets one
  * (tone `accent` → variant `primary`, `error` → `danger`, `disabled` with its
  * reason as the tooltip); older ones get the row their stylesheets draw by
- * role. Both keep the role and tone the omp sheets' context rules key on; a
+ * role. Both keep the role and tone the mars sheets' context rules key on; a
  * disabled button's tone is `muted`.
  */
 export function actionButton(label: string, act: string, options: ActionButtonOptions = {}): NativeNode {

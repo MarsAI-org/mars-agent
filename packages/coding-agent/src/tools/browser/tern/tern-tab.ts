@@ -2,7 +2,7 @@
  * A browser tab shown as a Tern browser picture-in-picture: every helper of
  * the tab API drives the PiP's native web view through Tern's browser op
  * protocol (`wire.ts`). Pages are reached through `eval` (page world for user
- * code and page instrumentation, the isolated world for omp's kit), trusted
+ * code and page instrumentation, the isolated world for mars's kit), trusted
  * `input` events at element centres, `capture`, `pdf` and the Tern-level ops;
  * what the page reports on its own arrives through `events` polling.
  *
@@ -241,7 +241,7 @@ export interface TernOpenOptions {
 	insecure?: boolean;
 	/**
 	 * Seed of the engine's fingerprinting noise, sent as the `identity` op
-	 * right after the open. Only omp's WebKit host answers that op: a Tern
+	 * right after the open. Only mars's WebKit host answers that op: a Tern
 	 * open never sets this.
 	 */
 	identitySeed?: string;
@@ -300,7 +300,7 @@ const KIT_CALL =
 	"async function (method, args) { const kit = globalThis.__ompTernKit; if (!kit) return { missing: true }; return { value: await kit[method](...args) }; }";
 /** Rendering updates an element's rect must hold still for before a native action aims at it. */
 const RESOLVE_STABLE_UPDATES = 2;
-/** How long one native `resolve` waits for a stable rect before omp asks again. */
+/** How long one native `resolve` waits for a stable rect before mars asks again. */
 const RESOLVE_SETTLE_MS = 1_000;
 /** Wheels one native target may spend bringing its element into view. */
 const SCROLL_WHEEL_LIMIT = 8;
@@ -492,7 +492,7 @@ export class TernTab implements InProcessRunTab {
 	readonly block: number;
 	readonly #client: TernSocketClient;
 	readonly #name: string;
-	/** The user's block this tab adopted (released, never closed); undefined for omp's own PiP. */
+	/** The user's block this tab adopted (released, never closed); undefined for mars's own PiP. */
 	readonly adopted: TernBlockEntry | undefined;
 	#url = "about:blank";
 	#title = "";
@@ -532,7 +532,7 @@ export class TernTab implements InProcessRunTab {
 	/** Whether the server reports every resource load itself (its welcome lists `network`); such loads keep no body. */
 	readonly nativeNetwork: boolean;
 	/**
-	 * Whether a page of this tab is observed without any omp script in its
+	 * Whether a page of this tab is observed without any mars script in its
 	 * world (both of the above): the capture and vitals scripts are then
 	 * installed only once a helper needs them ({@link #captureNeeded}, `vitals`).
 	 */
@@ -631,7 +631,7 @@ export class TernTab implements InProcessRunTab {
 	/**
 	 * Drive the user's existing browser block `opts.block` (docked or PiP)
 	 * without opening anything: skip the events it reported before, apply only
-	 * the page settings the caller gave (plus omp's document-start scripts,
+	 * the page settings the caller gave (plus mars's document-start scripts,
 	 * installed into the current document too), and navigate only when `url`
 	 * is given. A failure releases the block again; it is never closed.
 	 */
@@ -683,7 +683,7 @@ export class TernTab implements InProcessRunTab {
 
 	/**
 	 * Why the tab's block is gone (closed or moved out of the window without
-	 * omp closing it), once an op answered `not_found` for it and the window's
+	 * mars closing it), once an op answered `not_found` for it and the window's
 	 * `blocks` no longer list it; undefined while the block is there.
 	 */
 	get gone(): string | undefined {
@@ -734,9 +734,9 @@ export class TernTab implements InProcessRunTab {
 	}
 
 	/**
-	 * Close omp's PiP (its page goes), or release an adopted block: Tern stops
-	 * driving it and resets what omp set, the user's page stays. A Tern without
-	 * `release` (answers `invalid`) only gets omp's scripts cleared, best-effort.
+	 * Close mars's PiP (its page goes), or release an adopted block: Tern stops
+	 * driving it and resets what mars set, the user's page stays. A Tern without
+	 * `release` (answers `invalid`) only gets mars's scripts cleared, best-effort.
 	 * A block already gone is no error.
 	 */
 	async close(opts: { timeoutMs: number }): Promise<void> {
@@ -868,7 +868,7 @@ export class TernTab implements InProcessRunTab {
 	/**
 	 * `error`, or an `unresponsive` error naming the way out when the page's web process does not answer (a script
 	 * keeps it busy): the host's own `unresponsive` failure, or a timeout while its `state` says the page is
-	 * unresponsive. Only a host that watches responsiveness (`responsive`: omp's WebKit host) tells.
+	 * unresponsive. Only a host that watches responsiveness (`responsive`: mars's WebKit host) tells.
 	 */
 	async #unresponsiveFailure(error: unknown): Promise<unknown> {
 		if (!(error instanceof TernError) || !this.#client.supports("responsive")) return error;
@@ -914,15 +914,15 @@ export class TernTab implements InProcessRunTab {
 		const block = `its ${this.product} browser block ${this.block}${this.adopted ? " (the user's)" : ""}`;
 		const reason =
 			this.product === "Tern"
-				? `${block} is no longer in this Tern window (the user closed it, or its tab or window closed; omp did not close it)`
-				: `${block} is no longer in omp's WebKit host`;
+				? `${block} is no longer in this Tern window (the user closed it, or its tab or window closed; mars did not close it)`
+				: `${block} is no longer in mars's WebKit host`;
 		const reopen =
 			this.product === "Tern"
 				? `Reopen it with browser.open({ name: ${quoted}, app: "tern", url }); browser.targets({ app: "tern" }) lists the live blocks, and passing one's id as target adopts it.`
 				: `Reopen it with browser.open({ name: ${quoted}, app: "own", url }).`;
 		this.#gone = {
 			reason,
-			error: new ToolError(`Tab ${quoted} is gone: ${reason}. omp closed the tab. ${reopen}\n(${error.message})`),
+			error: new ToolError(`Tab ${quoted} is gone: ${reason}. mars closed the tab. ${reopen}\n(${error.message})`),
 		};
 		return this.#gone.error;
 	}
@@ -980,7 +980,7 @@ export class TernTab implements InProcessRunTab {
 
 	/**
 	 * Resolve with the held dialog once one is: at once when it already is, else from the events read while `signal`
-	 * is live. A server that holds a waiting `events` call (omp's WebKit host) is asked with one; on the others, only
+	 * is live. A server that holds a waiting `events` call (mars's WebKit host) is asked with one; on the others, only
 	 * the events other calls read show it. Stays pending once `signal` aborts.
 	 */
 	#whenDialog(signal: AbortSignal): Promise<DialogState> {
@@ -1128,7 +1128,7 @@ export class TernTab implements InProcessRunTab {
 		}
 		if (this.#events.length > EVENT_LOG_LIMIT) this.#events.splice(0, this.#events.length - EVENT_LOG_LIMIT);
 		if (typeof answer.dropped === "number" && answer.dropped > 0) {
-			logger.debug("Tern dropped browser events before omp read them", { dropped: answer.dropped });
+			logger.debug("Tern dropped browser events before mars read them", { dropped: answer.dropped });
 			this.#network.forgetInflight();
 		}
 	}
@@ -1749,7 +1749,7 @@ export class TernTab implements InProcessRunTab {
 	}
 
 	/**
-	 * Whether `file:` pages may read other files (the `fileAccess` op of omp's
+	 * Whether `file:` pages may read other files (the `fileAccess` op of mars's
 	 * WebKit host; Tern has no such op). Documents loaded afterwards see it.
 	 */
 	async setFileAccess(allow: boolean): Promise<void> {
@@ -1784,7 +1784,7 @@ export class TernTab implements InProcessRunTab {
 		const now = `${Math.round(this.#viewport.width)}x${Math.round(this.#viewport.height)}`;
 		const how = this.adopted
 			? "It is the user's block, docked in their layout"
-			: "omp opened it as a picture-in-picture; it was docked since (by the user, or by Tern when the pane it floated over closed, was parked or moved)";
+			: "mars opened it as a picture-in-picture; it was docked since (by the user, or by Tern when the pane it floated over closed, was parked or moved)";
 		return new ToolError(
 			`${this.product} browser block ${this.block} of tab ${JSON.stringify(this.#name)} is docked, so its page takes the block's size (${now} now) and cannot be set to ${width}x${height}. ${how}. ` +
 				`For a fixed viewport, open a tab with browser.open({ name, app: "own", url, viewport: { width: ${width}, height: ${height} } }), or ask the user to pop the block out as a picture-in-picture, then call emulate({ viewport }) again.`,
@@ -1991,7 +1991,7 @@ export class TernTab implements InProcessRunTab {
 					read: "resolve",
 					ref: found.ref,
 					action: resolveAction,
-					// A wheel omp just sent may still be moving the page under a read that checks nothing else.
+					// A wheel mars just sent may still be moving the page under a read that checks nothing else.
 					stable: resolveAction !== "none" || wheels > 0 ? RESOLVE_STABLE_UPDATES : 0,
 					timeout: Math.max(1, Math.min(RESOLVE_SETTLE_MS, timeoutMs - (Date.now() - started))),
 				});

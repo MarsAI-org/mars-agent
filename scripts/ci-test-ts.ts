@@ -611,7 +611,19 @@ async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 // authenticated and win the provider startup fallback over `anthropic`. Run the
 // suites in a hermetic environment with all credential / cloud-config variables
 // stripped so resolution depends only on the test's own fixtures.
-const SCRUBBED_ENV_PREFIXES = ["AWS_", "GOOGLE_CLOUD_"];
+const SCRUBBED_ENV_PREFIXES = [
+	"AWS_",
+	"GOOGLE_CLOUD_",
+	"ANTHROPIC_",
+	"OPENAI_",
+	"FOUNDRY_",
+	"XAI_",
+	"GEMINI_",
+	"DEEPSEEK_",
+	"GROQ_",
+	"MISTRAL_",
+	"OPENROUTER_",
+];
 const SCRUBBED_ENV_NAMES = new Set([
 	"GITHUB_TOKEN",
 	"GH_TOKEN",
@@ -628,8 +640,9 @@ function isScrubbedEnvVar(key: string): boolean {
 	if (SCRUBBED_ENV_PREFIXES.some(prefix => key.startsWith(prefix))) {
 		return true;
 	}
-	// Any provider credential, e.g. ANTHROPIC_API_KEY / XAI_OAUTH_TOKEN / bedrock bearer.
-	return /_(API_KEY|OAUTH_TOKEN)$/.test(key) || key.includes("BEARER_TOKEN");
+	// Any provider credential or routing override, e.g. ANTHROPIC_API_KEY,
+	// OPENAI_BASE_URL, OPENAI_MODEL, XAI_OAUTH_TOKEN, or a bedrock bearer.
+	return /_(API_KEY|AUTH_TOKEN|OAUTH_TOKEN|BASE_URL|MODEL)$/.test(key) || key.includes("BEARER_TOKEN");
 }
 
 // Print a command's `==> label` / `$ argv` header; returns the rendered argv.

@@ -120,7 +120,7 @@ describe("SshProtocolHandler", () => {
 			truncated: false,
 		});
 		await expect(handler.resolve(parseInternalUrl("ssh://icaro/bin/true"))).rejects.toThrow(
-			/binary or non-UTF-8.*use `bash` with a remote SSH command or an `sshfs` mount/,
+			/binary or non-UTF-8.*use `bash` with a remote SSH command/,
 		);
 	});
 

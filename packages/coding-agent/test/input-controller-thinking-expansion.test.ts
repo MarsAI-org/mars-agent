@@ -51,7 +51,7 @@ describe("InputController thinking expansion via ctrl+o", () => {
 		expect(cfgHideThinkingBlock.isConfigured(settings)).toBe(false);
 	});
 
-	it("reveals thinking when expanding and keeps the preference unwritten", () => {
+	it("expands tool output without rewriting the thinking preference", () => {
 		const assistant = createAssistant();
 		const setHideThinkingBlock = assistant.setHideThinkingBlock as Mock<(hidden: boolean) => void>;
 		const settings = Settings.isolated();
@@ -61,16 +61,20 @@ describe("InputController thinking expansion via ctrl+o", () => {
 		controller.toggleToolOutputExpansion();
 
 		expect(ctx.toolOutputExpanded).toBe(true);
-		expect(setHideThinkingBlock).toHaveBeenCalledWith(false);
-		expect(ctx.chatContainer.resetStableEmission).toHaveBeenCalledTimes(1);
-		expect(ctx.ui.resetDisplay).toHaveBeenCalledTimes(1);
+		// Ctrl+O is the tool-output gesture; thinking visibility belongs to Ctrl+T,
+		// so the stable-emission ledger (reset by that toggle) is untouched too.
+		expect(setHideThinkingBlock).not.toHaveBeenCalled();
+		expect(ctx.chatContainer.resetStableEmission).not.toHaveBeenCalled();
+		// Expansion repaints without a full display rebuild.
+		expect(ctx.ui.requestRender).toHaveBeenCalledWith(true);
+		expect(ctx.ui.resetDisplay).not.toHaveBeenCalled();
 		// The reveal is a display gesture: the persisted preference is untouched, so
 		// nothing is written to the settings file and Ctrl+T keeps its meaning.
 		expect(cfgHideThinkingBlock.get(settings)).toBe(true);
 		expect(cfgHideThinkingBlock.isConfigured(settings)).toBe(false);
 	});
 
-	it("hides thinking again when collapsing, leaving an explicit ctrl+t preference intact", () => {
+	it("collapses without touching an explicit ctrl+t thinking preference", () => {
 		const assistant = createAssistant();
 		const setHideThinkingBlock = assistant.setHideThinkingBlock as Mock<(hidden: boolean) => void>;
 		const settings = Settings.isolated();
@@ -80,15 +84,13 @@ describe("InputController thinking expansion via ctrl+o", () => {
 		const controller = new InputController(ctx);
 
 		controller.toggleToolOutputExpansion();
-		// The preference already renders thinking, so expanding repaints nothing.
 		expect(setHideThinkingBlock).not.toHaveBeenCalled();
 
 		controller.toggleToolOutputExpansion();
 
-		// Collapsing hides thinking even though the preference shows it — a
-		// collapsed transcript is what the gesture asked for.
+		// Neither direction of Ctrl+O rewrites the thinking preference.
 		expect(ctx.toolOutputExpanded).toBe(false);
-		expect(setHideThinkingBlock).toHaveBeenCalledWith(true);
+		expect(setHideThinkingBlock).not.toHaveBeenCalled();
 		// ...and the preference it borrowed from is untouched, so the user's
 		// explicit Ctrl+T choice survives the whole expand/collapse cycle.
 		expect(cfgHideThinkingBlock.get(settings)).toBe(false);

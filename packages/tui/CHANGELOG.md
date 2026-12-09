@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The welcome lockup and setup splash take their gradient from the active theme's accent, so the Mars mark matches Terminal Native's amber, Obsidian's ember, and custom themes instead of a fixed terracotta ramp.
+- All built-in themes now meet WCAG AA contrast for body text (4.5:1) and secondary text (3:1) on the surfaces they render on, declare the `thinkingMax` and `mdExtensionLink` tokens explicitly, and align exported HTML backgrounds with the TUI's ground, status line, and selection surfaces. `bun run gen:themes` regenerates the theme data; `bun run check:themes` verifies it.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

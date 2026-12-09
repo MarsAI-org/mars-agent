@@ -39,7 +39,7 @@ export default class Bench extends Command {
 			options: SERVICE_TIER_OPENAI_VALUES,
 		}),
 		account: Flags.integer({
-			description: "Select the Nth OAuth account (1-based, as listed by omp token PROVIDER --list)",
+			description: "Select the Nth OAuth account (1-based, as listed by mars token PROVIDER --list)",
 		}),
 		json: Flags.boolean({ description: "Output JSON" }),
 		par: Flags.integer({

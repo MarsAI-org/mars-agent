@@ -16,7 +16,7 @@
  * could not be created). Those are reported as failures with their patch path:
  * applying a patch is the caller's decision, not something to do silently.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md Milestone 3.
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md Milestone 3.
  */
 
 import * as fs from "node:fs/promises";

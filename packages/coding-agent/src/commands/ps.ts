@@ -1,5 +1,5 @@
 /**
- * Inspect and control the omp daemon's units from outside the harness.
+ * Inspect and control the mars daemon's units from outside the harness.
  */
 
 import { Args, Command, Flags } from "@marsai-org/utils/cli";
@@ -41,15 +41,15 @@ export default class Ps extends Command {
 	};
 
 	static examples = [
-		"omp ps",
-		"omp ps --all",
-		"omp ps logs web --follow",
-		"omp ps stop web",
-		"omp ps kill web",
-		"omp ps send web 'rs\\n'",
-		"omp ps send web --signal SIGINT",
-		"omp ps mode web persist",
-		"omp ps info web",
+		"mars ps",
+		"mars ps --all",
+		"mars ps logs web --follow",
+		"mars ps stop web",
+		"mars ps kill web",
+		"mars ps send web 'rs\\n'",
+		"mars ps send web --signal SIGINT",
+		"mars ps mode web persist",
+		"mars ps info web",
 	];
 
 	async run(): Promise<void> {

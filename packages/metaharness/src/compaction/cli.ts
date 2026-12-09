@@ -27,7 +27,7 @@ import { agentConfigYaml, runTrial, SESSION_DIR, type TrialConfig, type TrialSum
 const REPO_ROOT = path.resolve(import.meta.dir, "../../../..");
 
 /**
- * Context policies an arm can run. omp methods: `snapcompact`, `handoff`, `soft`, `remote`
+ * Context policies an arm can run. mars methods: `snapcompact`, `handoff`, `soft`, `remote`
  * (`soft` stands in for remote where the provider has no server compaction). Session rebuilds
  * (`fresh.ts`): `fresh` keeps the recent tail, `fresh-index` adds a one-line index of archived
  * turns, `fresh-min` keeps only the last turn, `jev` splits the same budget between the tail and
@@ -51,9 +51,9 @@ type Method = (typeof METHODS)[number];
 const HELP = `Usage: bun src/compaction/cli.ts <baseline|arm> [options]
 
 Common:
-  --model <p/m[@up]>      omp model (default openrouter/deepseek/deepseek-v4.1-flash@fireworks)
-  --tools <a,b>           omp tool allowlist (default bash,read,write,edit,grep,glob)
-  --stop-tokens <n>       Stop resuming once a request is this large (default 900000: omp reserves
+  --model <p/m[@up]>      mars model (default openrouter/deepseek/deepseek-v4.1-flash@fireworks)
+  --tools <a,b>           mars tool allowlist (default bash,read,write,edit,grep,glob)
+  --stop-tokens <n>       Stop resuming once a request is this large (default 900000: mars reserves
                           the model's max output, 131k for DeepSeek V4.1 Flash, so a 1M window
                           rejects input past ~917k)
   --wall-hours <h>        Agent wall-clock budget from the task start (default 6)
@@ -61,7 +61,7 @@ Common:
   --host <ssh-host>       Docker bench host (default xeon.internal)
   --remote-root <path>    Bench root on the host (default $HOME/cbench there)
   --jobs-dir <path>       Local artifacts root (default <repo>/runs/compaction)
-  --gateway-url <url>     Local omp auth gateway (default http://127.0.0.1:4000)
+  --gateway-url <url>     Local mars auth gateway (default http://127.0.0.1:4000)
   --gateway-token <t>     Gateway token (default no-auth)
 
 baseline:

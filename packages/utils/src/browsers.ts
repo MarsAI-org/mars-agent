@@ -11,7 +11,7 @@ const CHROME_FOR_TESTING_BASE_URL = "https://storage.googleapis.com/chrome-for-t
 const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 /**
- * Archive ceilings for managed browser downloads (Chrome for Testing, omp's
+ * Archive ceilings for managed browser downloads (Chrome for Testing, mars's
  * WebKit engine). The default archive limits (64 MiB per member / 256 MiB in
  * memory) guard against attacker-controlled archives, but these are trusted
  * first-party, digest-checked downloads whose engine binaries already exceed

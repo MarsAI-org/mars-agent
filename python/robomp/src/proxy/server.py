@@ -31,8 +31,8 @@ from robomp.git_ops import (
     SCRUBBED_SECRET_ENV_KEYS,
     GitCommandError,
     HeadDriftError,
-    validate_fetch_ref,
     scrub_secret_env,
+    validate_fetch_ref,
 )
 from robomp.git_ops import (
     clone as git_clone,

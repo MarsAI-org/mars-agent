@@ -33,6 +33,12 @@ import type { AgentSource } from "@marsai-org/tui/tools/task";
 import type { AgentDefinition } from "./types";
 
 const TASK_AGENT_CONFIG_SOURCE = ".mars";
+/** Pre-rebrand project/user config dir, still read for agents. */
+const LEGACY_TASK_AGENT_CONFIG_SOURCE = ".omp";
+
+function isTaskAgentConfigSource(source: string): boolean {
+	return source === TASK_AGENT_CONFIG_SOURCE || source === LEGACY_TASK_AGENT_CONFIG_SOURCE;
+}
 
 /** Result of agent discovery */
 export interface DiscoveryResult {
@@ -101,14 +107,14 @@ export async function discoverAgents(
 	const resolvedCwd = path.resolve(cwd);
 
 	const userDirs = getConfigDirs("agents", { project: false })
-		.filter(entry => entry.source === TASK_AGENT_CONFIG_SOURCE)
+		.filter(entry => isTaskAgentConfigSource(entry.source))
 		.map(entry => ({
 			...entry,
 			path: path.resolve(entry.path),
 		}));
 
 	const projectDirs = findAllNearestProjectConfigDirs("agents", resolvedCwd)
-		.filter(entry => entry.source === TASK_AGENT_CONFIG_SOURCE)
+		.filter(entry => isTaskAgentConfigSource(entry.source))
 		.map(entry => ({
 			...entry,
 			path: path.resolve(entry.path),
@@ -130,7 +136,7 @@ export async function discoverAgents(
 	}
 
 	// Load agents from Claude Code marketplace plugins (respects disabledProviders and opt-in).
-	// User-scope roots whose origin is not the foreign ~/.claude/plugins tree (omp's own
+	// User-scope roots whose origin is not the foreign ~/.claude/plugins tree (mars's own
 	// installs and `--plugin-dir` roots) survive the claude-plugins opt-in gate, mirroring
 	// isSourceEnabled in extensibility/skills.ts (#10743). Without this, `--plugin-dir` and
 	// omp-installed agents are dropped at user scope whenever the Claude source is disabled.

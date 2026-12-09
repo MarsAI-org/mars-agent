@@ -9,7 +9,7 @@ export function buildSshTarget(username: string | undefined, host: string): stri
 	// SSH treats a destination starting with "-" as an option, so a host/user of
 	// `-oProxyCommand=...` becomes local command execution. Reject before this
 	// string reaches any `ssh` argv (this is the single render chokepoint for
-	// every connection, transfer, and sshfs mount).
+	// every connection and transfer).
 	if (host.startsWith("-")) {
 		throw new Error(
 			`Invalid SSH host "${host}": an SSH destination must not begin with "-" (argument-injection guard)`,

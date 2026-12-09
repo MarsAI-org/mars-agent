@@ -36,6 +36,6 @@ export const cfgGcStrip = register({ id: "gc.strip", type: "boolean", default: f
 
 export const cfgGcStripAfterDays = register({ id: "gc.stripAfterDays", type: "number", default: 30 });
 
-// Opt-in: an interactive launch starts a detached `omp gc --compress --apply`
+// Opt-in: an interactive launch starts a detached `mars gc --compress --apply`
 // at most once a day, so idle sessions get compressed without anyone asking.
 export const cfgGcAutoCompress = register({ id: "gc.autoCompress", type: "boolean", default: false });

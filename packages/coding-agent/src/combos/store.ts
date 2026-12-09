@@ -19,6 +19,7 @@ import {
 	type ResolvedCombo,
 	validateComboDefinition,
 	validateComboFile,
+	validateComboImport,
 } from "./schema";
 
 export type ComboWriteScope = ComboSource;
@@ -83,6 +84,24 @@ async function writeComboFile(filePath: string, combos: readonly ModelCombo[]): 
 		combos: [...combos].sort((a, b) => a.name.localeCompare(b.name)),
 	};
 	await Bun.write(filePath, `${JSON.stringify(doc, null, 2)}\n`);
+}
+
+/** Serializes read-modify-write cycles for one combos file within this process. */
+const fileLocks = new Map<string, Promise<void>>();
+
+async function withFileLock<T>(filePath: string, operation: () => Promise<T>): Promise<T> {
+	const previous = fileLocks.get(filePath) ?? Promise.resolve();
+	const next = previous.catch(() => undefined).then(operation);
+	const tail = next.then(
+		() => undefined,
+		() => undefined,
+	);
+	fileLocks.set(filePath, tail);
+	try {
+		return await next;
+	} finally {
+		if (fileLocks.get(filePath) === tail) fileLocks.delete(filePath);
+	}
 }
 
 function readComboFileSyncRaw(filePath: string): { exists: boolean; combos: readonly ModelCombo[] } {
@@ -159,6 +178,62 @@ export async function getCombo(ctx: ComboStoreContext, name: string): Promise<Re
 	return all.find(entry => entry.combo.name === target);
 }
 
+/** Resolve one combo inside a specific layer, even when the other layer shadows it. */
+export async function getComboInScope(
+	ctx: ComboStoreContext,
+	name: string,
+	scope: ComboWriteScope,
+): Promise<ModelCombo | undefined> {
+	const target = name.trim().toLowerCase();
+	if (!target) return undefined;
+	const read = await readComboFileRaw(getComboFilePath(ctx, scope));
+	return read.combos.find(combo => combo.name === target);
+}
+
+/**
+ * A portable document for one combo, ready for `JSON.stringify`. The same
+ * `combos.json` shape means an exported document can be dropped into a repo or
+ * re-imported verbatim.
+ */
+export function exportComboDocument(combo: ModelCombo): ComboFileDocument {
+	return { version: 1, combos: [combo] };
+}
+
+export interface ComboImportResult {
+	/** Every combo written, in input order. */
+	readonly saved: readonly ModelCombo[];
+	/** Validation failures; when non-empty nothing was written. */
+	readonly errors: readonly string[];
+	/** File the combos were written to. */
+	readonly path: string;
+}
+
+/**
+ * Validate a portable payload (a `combos.json` document, an array, or a single
+ * combo) and upsert every valid entry into `global` or `project` storage.
+ *
+ * All-or-nothing: a single invalid entry aborts the import so a shared file
+ * cannot leave a half-applied set behind. Re-importing an existing name updates
+ * it in place, which is what makes export → edit → import a safe round trip.
+ */
+export async function importCombos(
+	ctx: ComboStoreContext,
+	raw: unknown,
+	scope: ComboWriteScope = "global",
+): Promise<ComboImportResult> {
+	const path = getComboFilePath(ctx, scope);
+	const validated = validateComboImport(raw);
+	if (!validated.valid) {
+		return { saved: [], errors: validated.errors, path };
+	}
+	const saved: ModelCombo[] = [];
+	for (const combo of validated.combos) {
+		const result = await saveCombo(ctx, combo, scope);
+		saved.push(result.combo);
+	}
+	return { saved, errors: [], path };
+}
+
 /** Validate and upsert a model combo definition into `global` or `project` storage. */
 export async function saveCombo(
 	ctx: ComboStoreContext,
@@ -170,16 +245,18 @@ export async function saveCombo(
 		throw new Error(`Invalid combo definition:\n- ${validated.errors.join("\n- ")}`);
 	}
 	const filePath = getComboFilePath(ctx, scope);
-	const existing = await readComboFileRaw(filePath);
-	if (existing.exists && existing.errors.length > 0) {
-		throw new Error(
-			`Cannot save combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
-		);
-	}
-	const next = existing.combos.filter(item => item.name !== validated.combo.name);
-	next.push(validated.combo);
-	await writeComboFile(filePath, next);
-	return { path: filePath, combo: validated.combo };
+	return withFileLock(filePath, async () => {
+		const existing = await readComboFileRaw(filePath);
+		if (existing.exists && existing.errors.length > 0) {
+			throw new Error(
+				`Cannot save combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
+			);
+		}
+		const next = existing.combos.filter(item => item.name !== validated.combo.name);
+		next.push(validated.combo);
+		await writeComboFile(filePath, next);
+		return { path: filePath, combo: validated.combo };
+	});
 }
 
 /** Delete a saved model combo by name from `global` or `project` storage. */
@@ -190,16 +267,25 @@ export async function deleteCombo(
 ): Promise<{ deleted: boolean; path: string }> {
 	const target = name.trim().toLowerCase();
 	const filePath = getComboFilePath(ctx, scope);
-	const existing = await readComboFileRaw(filePath);
-	if (!existing.exists) {
-		return { deleted: false, path: filePath };
-	}
-	const next = existing.combos.filter(item => item.name !== target);
-	if (next.length === existing.combos.length) {
-		return { deleted: false, path: filePath };
-	}
-	await writeComboFile(filePath, next);
-	return { deleted: true, path: filePath };
+	return withFileLock(filePath, async () => {
+		const existing = await readComboFileRaw(filePath);
+		if (!existing.exists) {
+			return { deleted: false, path: filePath };
+		}
+		// Rewriting a partially invalid file would silently drop the entries the
+		// validator rejected; refuse instead, matching save/rename.
+		if (existing.errors.length > 0) {
+			throw new Error(
+				`Cannot delete combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
+			);
+		}
+		const next = existing.combos.filter(item => item.name !== target);
+		if (next.length === existing.combos.length) {
+			return { deleted: false, path: filePath };
+		}
+		await writeComboFile(filePath, next);
+		return { deleted: true, path: filePath };
+	});
 }
 
 /**
@@ -219,28 +305,30 @@ export async function renameCombo(
 		throw new Error(`Invalid combo name "${newName}". Use lowercase letters, digits, '-' or '_' (max 40 chars).`);
 	}
 	const filePath = getComboFilePath(ctx, scope);
-	const existing = await readComboFileRaw(filePath);
-	if (!existing.exists) return null;
-	if (existing.errors.length > 0) {
-		throw new Error(
-			`Cannot rename combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
-		);
-	}
-	const targetIndex = existing.combos.findIndex(item => item.name === from);
-	if (targetIndex === -1) return null;
-	if (from === to) {
-		return { combo: existing.combos[targetIndex]!, source: scope };
-	}
-	if (existing.combos.some(item => item.name === to)) {
-		throw new Error(`Model combo "${to}" already exists in ${scope} store.`);
-	}
-	const renamed: ModelCombo = {
-		...existing.combos[targetIndex]!,
-		name: to,
-	};
-	const next = existing.combos.map((item, idx) => (idx === targetIndex ? renamed : item));
-	await writeComboFile(filePath, next);
-	return { combo: renamed, source: scope };
+	return withFileLock(filePath, async () => {
+		const existing = await readComboFileRaw(filePath);
+		if (!existing.exists) return null;
+		if (existing.errors.length > 0) {
+			throw new Error(
+				`Cannot rename combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
+			);
+		}
+		const targetIndex = existing.combos.findIndex(item => item.name === from);
+		if (targetIndex === -1) return null;
+		if (from === to) {
+			return { combo: existing.combos[targetIndex]!, source: scope };
+		}
+		if (existing.combos.some(item => item.name === to)) {
+			throw new Error(`Model combo "${to}" already exists in ${scope} store.`);
+		}
+		const renamed: ModelCombo = {
+			...existing.combos[targetIndex]!,
+			name: to,
+		};
+		const next = existing.combos.map((item, idx) => (idx === targetIndex ? renamed : item));
+		await writeComboFile(filePath, next);
+		return { combo: renamed, source: scope };
+	});
 }
 
 /** Validate both global and project `combos.json` files (used by `mars combo validate`). */

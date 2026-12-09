@@ -22,6 +22,7 @@ import {
 	VERSION,
 } from "@marsai-org/utils/dirs";
 import { $env, isBunTestRuntime, setInteractiveHost } from "@marsai-org/utils/env";
+import { resolveEnvAlias } from "@marsai-org/utils/env-compat";
 import * as logger from "@marsai-org/utils/logger";
 import * as postmortem from "@marsai-org/utils/postmortem";
 import { fuzzyFilter } from "@marsai-org/tui/fuzzy";
@@ -279,8 +280,8 @@ async function checkForNewVersion(currentVersion: string): Promise<string | unde
 		return;
 	}
 	try {
-		// Checkouts update through git and a manager (Tern) updates its omp itself:
-		// "run omp update" would be wrong advice for both.
+		// Checkouts update through git and a manager (Tern) updates its mars itself:
+		// "run mars update" would be wrong advice for both.
 		if (isSourceCheckout() || (await managedInstallName(process.execPath))) return;
 		const channel = cfgUpdateChannel.get(settings);
 		const release = await getLatestRelease({ timeoutMs: 5_000, channel });
@@ -793,7 +794,7 @@ async function runInteractiveMode(
 			await mode.maybeAutoCreateWorktree();
 		}
 
-		// `omp join <link>`: dispatch through the same builtin path as a typed
+		// `mars join <link>`: dispatch through the same builtin path as a typed
 		// `/join` so collab guards and error rendering stay in one place.
 		if (joinLink !== undefined) {
 			const executeBuiltinSlashCommand = await loadBuiltinSlashCommandExecutor();
@@ -997,7 +998,7 @@ async function openRelocatedSession(
 		// Its directory is gone, so it cannot be resumed in place either.
 		throw new SessionResolutionError(
 			err.message,
-			"Close the session in the other omp process, then resume it again.",
+			"Close the session in the other mars process, then resume it again.",
 		);
 	}
 }
@@ -1151,7 +1152,7 @@ export interface ScopedModelSink {
  * whose model first materializes through runtime discovery (e.g.
  * `opencode-go/ox-alpha-free` on a fresh launch with no cache row) is absent from
  * the frozen scoped `/models` list even though it is in `enabledModels`, invokable
- * via `--model`, and listed by `omp models find`. Once the initial refresh settles,
+ * via `--model`, and listed by `mars models find`. Once the initial refresh settles,
  * re-resolve the scope and, when the set changed, push the fuller list into the
  * session so the scoped picker and Ctrl+P cycle include it. A scope that resolved
  * to zero models may become active here when the startup discovery pass returned
@@ -1382,7 +1383,7 @@ export async function createSessionManager(
 			}),
 			parsed.sessionDir,
 		);
-		// Nothing to resume (none left, or the newest is open in another omp
+		// Nothing to resume (none left, or the newest is open in another mars
 		// process): start up as a plain launch would.
 		if (manager.getEntries().length === 0) parsed.continue = false;
 		return manager;
@@ -1951,7 +1952,7 @@ export async function runRootCommand(
 		const autoPrint =
 			(pipedInput !== undefined || !stdinIsTerminal) && !parsedArgs.print && parsedArgs.mode === undefined;
 		const isInteractive = !parsedArgs.print && !autoPrint && parsedArgs.mode === undefined;
-		// The TUI owns the Tern pane or cmux workspace it draws in; an omp its commands start sees the claim and
+		// The TUI owns the Tern pane or cmux workspace it draws in; a Mars its commands start sees the claim and
 		// keeps its browser tabs out of this session's pane.
 		if (isInteractive) claimTerminal();
 		// Before session resolution: resume, fork, and import act on these same
@@ -2057,9 +2058,12 @@ export async function runRootCommand(
 		logger.time("initializeWithSettings", initializeWithSettings, settingsInstance);
 
 		// Apply model role overrides from CLI args or env vars (ephemeral, not persisted)
-		const smolModel = parsedArgs.smol ?? $env.PI_SMOL_MODEL;
-		const slowModel = parsedArgs.slow ?? $env.PI_SLOW_MODEL;
-		const planModel = parsedArgs.plan ?? $env.PI_PLAN_MODEL;
+		const smolModel =
+			parsedArgs.smol ?? resolveEnvAlias("MARS_SMOL_MODEL", ["OMP_SMOL_MODEL", "PI_SMOL_MODEL"], { env: $env });
+		const slowModel =
+			parsedArgs.slow ?? resolveEnvAlias("MARS_SLOW_MODEL", ["OMP_SLOW_MODEL", "PI_SLOW_MODEL"], { env: $env });
+		const planModel =
+			parsedArgs.plan ?? resolveEnvAlias("MARS_PLAN_MODEL", ["OMP_PLAN_MODEL", "PI_PLAN_MODEL"], { env: $env });
 		if (smolModel || slowModel || planModel) {
 			settingsInstance.overrideModelRoles({
 				smol: smolModel,
@@ -2401,7 +2405,7 @@ export async function runRootCommand(
 		// read of a live store elsewhere in this process can corrupt it (issue #15586).
 		if (process.platform === "linux" && !ensureSqliteLockShim()) {
 			startupWarning(
-				"SQLite lock protection is unavailable with this Bun build: reading omp's own databases from inside omp (e.g. `grep -r ~/.omp`, `cp ~/.omp/agent/agent.db`) can corrupt them. Avoid it, and report this with your Bun version (#15586).",
+				"SQLite lock protection is unavailable with this Bun build: reading mars's own databases from inside mars (e.g. `grep -r ~/.mars`, `cp ~/.mars/agent/agent.db`) can corrupt them. Avoid it, and report this with your Bun version (#15586).",
 			);
 		}
 		const buildStartupSessionOptions = async (manager: SessionManager | undefined) => {
@@ -2572,7 +2576,7 @@ export async function runRootCommand(
 					process.stderr.write(`${chalk.yellow(`${message}\n`)}`);
 				}
 			}
-			// Fail fast on stale/typo flags (e.g. `omp --list-models`) and invalid
+			// Fail fast on stale/typo flags (e.g. `mars --list-models`) and invalid
 			// built-in enum values now that we know the real extension flag set —
 			// an extension may shadow `--mode`/`--thinking`/`--approval-mode`, so
 			// neither can be judged by the pre-extension parse. Without this check

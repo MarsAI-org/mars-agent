@@ -1,5 +1,5 @@
 /**
- * Identity of the omp build running in this process, stamped into session files so a
+ * Identity of the mars build running in this process, stamped into session files so a
  * transcript records which code produced each entry.
  *
  * Installed builds (compiled binary, package install) record only their version. A source
@@ -12,7 +12,7 @@ import { $env, isCompiledBinary, isRecord, logger, VERSION } from "@marsai-org/u
 import type { SessionEntry } from "./session-entries";
 
 export interface RuntimeIdentity {
-	/** omp package version. */
+	/** mars package version. */
 	version: string;
 	/** Source checkout commit; absent for installed builds. */
 	commit?: string;

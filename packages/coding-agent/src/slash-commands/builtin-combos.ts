@@ -9,6 +9,7 @@ import {
 	formatComboDryRun,
 	formatComboSummaryTag,
 	getCombo,
+	getComboInScope,
 	isValidComboName,
 	listCombos,
 	type ModelCombo,
@@ -192,8 +193,9 @@ async function handleComboSubcommand(
 			return commandConsumed();
 		}
 		// Session-scoped: a headless `/combo use` must not rewrite the user's
-		// config with roles, fallback chains or a retry ceiling.
-		const { result } = applyModelComboToSession(resolved.combo, settings);
+		// config with roles, fallback chains or a retry ceiling. `replace` makes a
+		// second activation a switch, not a merge with the previous combo.
+		const { result } = applyModelComboToSession(resolved.combo, settings, { replace: true });
 		const rolesCount = Object.keys(result.appliedRoles).length;
 		const chainsCount = Object.keys(result.appliedFallbackChains).length;
 		const parts = [`Activated model combo "${resolved.combo.name}" for this session`];
@@ -220,8 +222,9 @@ async function handleComboSubcommand(
 			options.openLauncher({ initialMode: "edit", initialEditName: resolved.combo.name });
 			return commandConsumed();
 		}
+		const scopeFlag = resolved.source === "project" ? " --project" : "";
 		await emit(
-			`Interactive combo editor requires the TUI. Use \`/combo create ${resolved.combo.name} <primary> [fallback...]\` to overwrite it.`,
+			`Interactive combo editor requires the TUI. Use \`/combo create ${resolved.combo.name} <primary> [fallback...]${scopeFlag}\` to overwrite it.`,
 		);
 		return commandConsumed();
 	}
@@ -234,9 +237,11 @@ async function handleComboSubcommand(
 			await emit("Usage: /combo retries <name> <n|unlimited|default> [--project]");
 			return commandConsumed({ failed: true });
 		}
-		const all = await listCombos(ctx);
+		const scopedCombo = explicitScope ? await getComboInScope(ctx, name, scope) : undefined;
 		const resolved = explicitScope
-			? all.find(entry => entry.combo.name === name && entry.source === scope)
+			? scopedCombo
+				? { combo: scopedCombo, source: scope }
+				: undefined
 			: await getCombo(ctx, name);
 		if (!resolved) {
 			await emit(
@@ -258,7 +263,7 @@ async function handleComboSubcommand(
 		const { maxRetries: _prev, ...baseCombo } = resolved.combo;
 		const updated: ModelCombo =
 			nextMaxRetries !== undefined ? { ...baseCombo, maxRetries: nextMaxRetries } : baseCombo;
-		const targetScope = explicitScope ? scope : resolved.source;
+		const targetScope = resolved.source;
 		await saveCombo(ctx, updated, targetScope);
 		const label = nextMaxRetries === undefined ? "default" : String(nextMaxRetries);
 		await emit(`Updated retries for model combo "${updated.name}" -> ${label} (${targetScope}).`);
@@ -329,20 +334,25 @@ async function handleComboSubcommand(
 	}
 
 	if (verb === "rename" || verb === "mv") {
-		const { tokens, scope } = parseScopedFlagArgs(rest);
+		const { tokens, scope, explicitScope } = parseScopedFlagArgs(rest);
 		const oldName = tokens[0]?.trim().toLowerCase();
 		const newName = tokens[1]?.trim().toLowerCase();
 		if (!oldName || !newName) {
 			await emit("Usage: /combo rename <old> <new> [--project]");
 			return commandConsumed({ failed: true });
 		}
+		const targetScope = explicitScope ? scope : (await getCombo(ctx, oldName))?.source;
+		if (!targetScope) {
+			await emit(`Model combo "${oldName}" not found. Run /combo list to see saved combos.`);
+			return commandConsumed({ failed: true });
+		}
 		try {
-			const renamed = await renameCombo(ctx, oldName, newName, scope);
+			const renamed = await renameCombo(ctx, oldName, newName, targetScope);
 			if (!renamed) {
-				await emit(`Model combo "${oldName}" not found in ${scope} store.`);
+				await emit(`Model combo "${oldName}" not found in ${targetScope} store.`);
 				return commandConsumed({ failed: true });
 			}
-			await emit(`Renamed model combo "${oldName}" -> "${renamed.combo.name}" (${scope}).`);
+			await emit(`Renamed model combo "${oldName}" -> "${renamed.combo.name}" (${targetScope}).`);
 			return commandConsumed();
 		} catch (err) {
 			await emit(err instanceof Error ? err.message : String(err));
@@ -351,18 +361,23 @@ async function handleComboSubcommand(
 	}
 
 	if (verb === "delete" || verb === "rm") {
-		const { tokens, scope } = parseScopedFlagArgs(rest);
+		const { tokens, scope, explicitScope } = parseScopedFlagArgs(rest);
 		const name = tokens[0]?.trim().toLowerCase();
 		if (!name) {
 			await emit("Usage: /combo delete <name> [--project]");
 			return commandConsumed({ failed: true });
 		}
-		const res = await deleteCombo(ctx, name, scope);
-		if (!res.deleted) {
-			await emit(`Model combo "${name}" not found in ${scope} store (${res.path}).`);
+		const targetScope = explicitScope ? scope : (await getCombo(ctx, name))?.source;
+		if (!targetScope) {
+			await emit(`Model combo "${name}" not found. Run /combo list to see saved combos.`);
 			return commandConsumed({ failed: true });
 		}
-		await emit(`Deleted model combo "${name}" from ${scope} store (${res.path}).`);
+		const res = await deleteCombo(ctx, name, targetScope);
+		if (!res.deleted) {
+			await emit(`Model combo "${name}" not found in ${targetScope} store (${res.path}).`);
+			return commandConsumed({ failed: true });
+		}
+		await emit(`Deleted model combo "${name}" from ${targetScope} store (${res.path}).`);
 		return commandConsumed();
 	}
 

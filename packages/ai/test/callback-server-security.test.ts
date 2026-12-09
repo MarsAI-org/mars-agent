@@ -115,7 +115,8 @@ describe("OAuthCallbackFlow callback security", () => {
 			expect(document.getElementById("injected")).toBeNull();
 			const stateElement = document.getElementById("server-state");
 			if (!stateElement) throw new Error("OAuth callback page is missing its state");
-			expect(JSON.parse(stateElement.textContent ?? "")).toEqual({ ok: true, code, state });
+			// The page only carries the display state; the code and state are delivered to the CLI promise.
+			expect(JSON.parse(stateElement.textContent ?? "")).toEqual({ ok: true });
 		} finally {
 			abort.abort("test cleanup");
 			await login.catch(() => undefined);

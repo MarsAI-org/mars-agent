@@ -539,7 +539,12 @@ export async function shareSession(sm: SessionManager, options?: ShareSessionOpt
 /** Strip trailing slashes so `<base>/<id>` composes cleanly. */
 export function normalizeShareServerUrl(serverUrl?: string): string {
 	const base = (serverUrl ?? DEFAULT_SHARE_URL).trim().replace(/\/+$/, "");
-	return base || DEFAULT_SHARE_URL;
+	if (!base) {
+		throw new Error(
+			"No share server configured. Set `share.serverUrl` (or pass --server) to a share endpoint you trust.",
+		);
+	}
+	return base;
 }
 
 interface SealedSession {

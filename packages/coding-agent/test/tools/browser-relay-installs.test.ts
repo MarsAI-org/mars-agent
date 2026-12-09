@@ -26,7 +26,7 @@ import {
 import { writeRelayNativeHost } from "../../src/tools/browser/relay/native-host-manifest";
 import { type RelayServer, startRelayServer } from "../../src/tools/browser/relay/server";
 
-const OLD = "1.2.3";
+const OLD = "0.0.1";
 const NEWER = "999.0.0";
 const MANIFEST = "sh.omp.browser.json";
 
@@ -276,7 +276,7 @@ describe("Chrome native host install", () => {
 			for (const target of targets) {
 				expect(await Bun.file(target).json()).toEqual({
 					name: "sh.omp.browser",
-					description: "omp browser native messaging host",
+					description: "mars browser native messaging host",
 					path: path.join(dir, platform === "win32" ? "native-host.cmd" : "native-host"),
 					type: "stdio",
 					allowed_origins: [

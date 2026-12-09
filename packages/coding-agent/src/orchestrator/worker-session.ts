@@ -4,7 +4,7 @@
  * Turns a permission request into the concrete tool set a worker may run with,
  * applying the permission invariant before anything is spawned.
  *
- * Design reference: ORCHESTRATOR_DESIGN.md section 8 (permission invariant).
+ * Design reference: docs/archive/ORCHESTRATOR_DESIGN.md section 8 (permission invariant).
  */
 
 import type { ApprovalTierCheck, WorkerPermissionRequest } from "./permissions";

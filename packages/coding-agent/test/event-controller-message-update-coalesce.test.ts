@@ -88,7 +88,7 @@ describe("EventController message_update coalescing", () => {
 		emit(messageUpdate("tok1 tok2 tok3 tok4"));
 		emit(messageUpdate("tok1 tok2 tok3 tok4 tok5"));
 
-		vi.advanceTimersByTime(32);
+		vi.advanceTimersByTime(16);
 		expect(ui.requestRender).not.toHaveBeenCalled();
 		vi.advanceTimersByTime(1);
 		await flushMicrotasks();
@@ -100,7 +100,7 @@ describe("EventController message_update coalescing", () => {
 
 		emit(messageUpdate("tok1 tok2 tok3 tok4 tok5 tok6"));
 		emit(messageUpdate("tok1 tok2 tok3 tok4 tok5 tok6 tok7"));
-		vi.advanceTimersByTime(33);
+		vi.advanceTimersByTime(17);
 		await flushMicrotasks();
 
 		expect(ui.requestRender).toHaveBeenCalledTimes(2);
@@ -134,7 +134,7 @@ describe("EventController message_update coalescing", () => {
 		emit(messageUpdate("one two "));
 		emit(messageUpdate("one two three "));
 
-		vi.advanceTimersByTime(33);
+		vi.advanceTimersByTime(17);
 		await flushMicrotasks();
 
 		expect(pushDelta).toHaveBeenCalledTimes(3);

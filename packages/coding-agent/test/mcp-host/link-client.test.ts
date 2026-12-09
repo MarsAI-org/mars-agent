@@ -10,6 +10,7 @@ import {
 	unsubscribeFromResources,
 } from "@marsai-org/coding-agent/mcp/client";
 import { MCPMeta } from "@marsai-org/coding-agent/mcp/protocol";
+import { OmpMeta } from "@marsai-org/coding-agent/mcp/host/contract";
 import { rejectionOf } from "../helpers/rejection";
 import { FakeHost, type FakeTunnel, type Message, metaOf, paramsOf, settled } from "./link-fake-host";
 
@@ -76,7 +77,7 @@ describe("modern MCP client operations", () => {
 		const connection = await connect();
 		const tunnel = host.tunnel;
 
-		expect(metaOf(await tunnel.next("server/discover"))["omp/cache"]).toBe("stale-ok");
+		expect(metaOf(await tunnel.next("server/discover"))[OmpMeta.cache]).toBe("stale-ok");
 		expect(paramsOf(await tunnel.next("subscriptions/listen")).notifications).toEqual({
 			toolsListChanged: true,
 			promptsListChanged: true,
@@ -125,7 +126,7 @@ describe("modern MCP client operations", () => {
 		expect((await listing).map(tool => tool.name)).toEqual(["a", "b"]);
 		expect(paramsOf(first).cursor).toBeUndefined();
 		expect(paramsOf(second).cursor).toBe("page-2");
-		expect(metaOf(second)["omp/cache"]).toBe("stale-ok");
+		expect(metaOf(second)[OmpMeta.cache]).toBe("stale-ok");
 		expect(await listTools(connection)).toBe(await listing);
 		expect(tunnel.sent.filter(message => message.method === "tools/list")).toHaveLength(2);
 	});
@@ -345,7 +346,7 @@ describe("modern MCP client operations", () => {
 		const asked = tunnel.sent.filter(
 			message => message.method === "server/discover" || message.method === "tools/list",
 		);
-		expect(asked.map(message => metaOf(message)["omp/cache"])).toEqual(["no-store", "no-store"]);
+		expect(asked.map(message => metaOf(message)[OmpMeta.cache])).toEqual(["no-store", "no-store"]);
 	});
 
 	it("follows an empty cursor to the next page", async () => {
