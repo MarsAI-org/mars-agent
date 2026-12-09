@@ -19,6 +19,7 @@ import {
 	importCombos,
 	isValidComboName,
 	listCombos,
+	listCombosInScope,
 	listCombosSync,
 	type ModelCombo,
 	parseComboMaxRetries,
@@ -146,6 +147,67 @@ describe("Layered ModelCombo store (project > global)", () => {
 	});
 });
 
+describe("pre-rebrand project combos", () => {
+	it("reads legacy .omp combos, with the canonical .mars file winning collisions", async () => {
+		const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mars-combo-legacy-"));
+		const agentDir = path.join(tempRoot, "agent");
+		const projectDir = path.join(tempRoot, "project");
+		await fs.mkdir(path.join(projectDir, ".omp"), { recursive: true });
+		await fs.mkdir(path.join(projectDir, ".mars"), { recursive: true });
+		const ctx = { cwd: projectDir, agentDir };
+
+		try {
+			const make = (name: string, description: string, model: string) => ({
+				name,
+				description,
+				modelRoles: { default: model },
+			});
+			await Bun.write(
+				path.join(projectDir, ".omp", "combos.json"),
+				JSON.stringify({
+					version: 1,
+					combos: [make("legacy", "legacy only", "legacy/model"), make("shared", "old", "old/model")],
+				}),
+			);
+			await Bun.write(
+				path.join(projectDir, ".mars", "combos.json"),
+				JSON.stringify({
+					version: 1,
+					combos: [make("canonical", "canonical only", "new/model"), make("shared", "new", "new/model")],
+				}),
+			);
+
+			const resolved = await listCombos(ctx);
+			expect(resolved.map(entry => [entry.combo.name, entry.source])).toEqual([
+				["canonical", "project"],
+				["legacy", "project"],
+				["shared", "project"],
+			]);
+			// Canonical definitions shadow the legacy file for the same name.
+			expect((await getCombo(ctx, "shared"))?.combo.description).toBe("new");
+			expect((await getCombo(ctx, "legacy"))?.combo.modelRoles.default).toBe("legacy/model");
+			expect(await listCombosInScope(ctx, "project")).toHaveLength(3);
+			// Writes still target the canonical file only.
+			await saveCombo(ctx, make("fresh", "fresh", "fresh/model"), "project");
+			expect(await Bun.file(path.join(projectDir, ".omp", "combos.json")).text()).not.toContain("fresh");
+			// Deleting a legacy-only combo removes it from the legacy file, since
+			// that is the only place it exists.
+			expect((await deleteCombo(ctx, "legacy", "project")).deleted).toBe(true);
+			expect(await getCombo(ctx, "legacy")).toBeUndefined();
+			expect(await Bun.file(path.join(projectDir, ".omp", "combos.json")).text()).not.toContain("legacy");
+			expect(await getCombo(ctx, "canonical")).toBeDefined();
+			// A name shared by both files leaves both, so the shadowed legacy copy
+			// cannot resurface after the canonical delete.
+			expect((await deleteCombo(ctx, "shared", "project")).deleted).toBe(true);
+			expect(await getCombo(ctx, "shared")).toBeUndefined();
+			expect(await Bun.file(path.join(projectDir, ".omp", "combos.json")).text()).not.toContain("shared");
+			expect(await Bun.file(path.join(projectDir, ".mars", "combos.json")).text()).not.toContain("shared");
+		} finally {
+			await fs.rm(tempRoot, { recursive: true, force: true });
+		}
+	});
+});
+
 describe("ModelCombo portable import/export", () => {
 	it("round-trips an exported combo and imports documents, arrays, and bare combos", async () => {
 		const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mars-model-combo-portable-"));
@@ -166,6 +228,8 @@ describe("ModelCombo portable import/export", () => {
 			const importedDoc = await importCombos(ctx, fromJson, "project");
 			expect(importedDoc.errors).toEqual([]);
 			expect(importedDoc.saved.map(combo => combo.name)).toEqual(["portable"]);
+			expect(importedDoc.added.map(combo => combo.name)).toEqual(["portable"]);
+			expect(importedDoc.updated).toEqual([]);
 			expect((await getCombo(ctx, "portable"))?.source).toBe("project");
 			expect((await getCombo(ctx, "portable"))?.combo.modelRoles.default).toBe("anthropic/claude-opus-4-6");
 
@@ -179,8 +243,14 @@ describe("ModelCombo portable import/export", () => {
 				"project",
 			);
 			expect(arrayImport.errors).toEqual([]);
+			expect(arrayImport.updated.map(combo => combo.name)).toEqual(["portable"]);
+			expect(arrayImport.added.map(combo => combo.name)).toEqual(["second"]);
 			expect((await getCombo(ctx, "portable"))?.combo.description).toBe("updated");
 			expect((await getCombo(ctx, "second"))?.source).toBe("project");
+
+			// The per-layer listing is what `export --all --scope` documents.
+			expect((await listCombosInScope(ctx, "project")).map(combo => combo.name)).toEqual(["portable", "second"]);
+			expect(await listCombosInScope(ctx, "global")).toEqual([]);
 
 			// A single hand-written combo is accepted too.
 			const singleImport = await importCombos(

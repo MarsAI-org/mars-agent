@@ -732,11 +732,12 @@ describe("Composer prepaint", () => {
 			.map(r => Bun.stripANSI(r))
 			.join("\n");
 		expect(output).not.toContain("Starting OMP");
-		expect(output).toContain("╰");
+		// The default composer is the Mars rail, not the classic rounded box.
+		expect(output).toContain("▎");
 		const initialEditorRow = terminal
 			.getViewport()
 			.map(row => Bun.stripANSI(row))
-			.findLastIndex(row => row.startsWith("╰"));
+			.findLastIndex(row => row.startsWith("▎"));
 		composer.updateWelcome({ version: "10.0.0-authoritative" });
 		await terminal.waitForRender(() =>
 			terminal.getViewport().some(row => Bun.stripANSI(row).includes("v10.0.0-authoritative")),
@@ -744,7 +745,7 @@ describe("Composer prepaint", () => {
 		const updatedEditorRow = terminal
 			.getViewport()
 			.map(row => Bun.stripANSI(row))
-			.findLastIndex(row => row.startsWith("╰"));
+			.findLastIndex(row => row.startsWith("▎"));
 		expect(updatedEditorRow).toBe(initialEditorRow);
 		composer.stop();
 	});
@@ -761,7 +762,7 @@ describe("Composer prepaint", () => {
 		await terminal.waitForRender(() => terminal.getViewport().some(row => Bun.stripANSI(row).includes("v9.9.8")));
 		const prepaintRows = terminal.getViewport().map(row => Bun.stripANSI(row));
 		expect(prepaintRows.join("\n")).toContain("v9.9.8");
-		const prepaintEditorRow = prepaintRows.findLastIndex(row => row.startsWith("╰"));
+		const prepaintEditorRow = prepaintRows.findLastIndex(row => row.startsWith("▎"));
 
 		terminal.sendInput("draft message");
 		const lease = new ComposerLease(composer);
@@ -807,7 +808,7 @@ describe("Composer prepaint", () => {
 			const adoptedEditorRow = terminal
 				.getViewport()
 				.map(row => Bun.stripANSI(row))
-				.findLastIndex(row => row.startsWith("╰"));
+				.findLastIndex(row => row.startsWith("▎"));
 			expect(adoptedEditorRow).toBe(prepaintEditorRow);
 		} finally {
 			mode?.stop();

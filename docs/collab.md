@@ -153,9 +153,6 @@ Set `collab.webUrl` when the browser UI is hosted separately from the websocket 
 
 ## Settings
 
-> **TODO(rebrand):** the hosted relay, share service, and web guest client below are still
-> served from the relay you configure. Mars does not operate a public relay.
-
 | Setting               | Default               | Meaning                                                                                                        |
 | --------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `collab.relayUrl`     | *(none)*              | Relay used by `/collab` when no relay is passed inline. Required to enable collab.                             |

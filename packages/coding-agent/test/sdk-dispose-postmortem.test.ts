@@ -80,6 +80,10 @@ describe("createAgentSession dispose releases postmortem registrations", () => {
 				preloadedCustomToolPaths: [],
 			});
 			await session.dispose();
+			// MCP startup may still be landing; let a late process-host
+			// registration arrive before the snapshot so the comparison sees a
+			// stable set rather than racing the connect.
+			await Bun.sleep(50);
 		};
 
 		await cycle();

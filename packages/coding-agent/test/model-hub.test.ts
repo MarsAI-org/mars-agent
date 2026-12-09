@@ -188,7 +188,7 @@ describe("ModelHub", () => {
 			const { hub } = createHub({ models: [makeModel("test", "phone-model")] });
 			const lines = hub.render(36).map(line => stripVTControlCharacters(line));
 
-			expect(lines.some(line => line.includes("Models"))).toBe(true);
+			expect(lines.some(line => line.includes("Model Hub"))).toBe(true);
 			expect(lines.some(line => line.includes("All models"))).toBe(true);
 			expect(lines.some(line => line.includes("test/ph"))).toBe(true);
 		});
@@ -197,7 +197,7 @@ describe("ModelHub", () => {
 			const { hub } = createHub({ models: [makeModel("github-copilot-enterprise", "phone-model")] });
 			const lines = hub.render(36).map(line => stripVTControlCharacters(line));
 
-			expect(lines[0]).toStartWith("╭─ Models ───────────┬");
+			expect(lines[0]).toStartWith("╭─ Model Hub");
 			// Body row (not the sidebar's "● github-…" entry) keeps the provider-qualified name.
 			expect(lines.some(line => /│ {2,}github-/.test(line))).toBe(true);
 		});

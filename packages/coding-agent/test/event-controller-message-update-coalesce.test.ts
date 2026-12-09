@@ -88,9 +88,10 @@ describe("EventController message_update coalescing", () => {
 		emit(messageUpdate("tok1 tok2 tok3 tok4"));
 		emit(messageUpdate("tok1 tok2 tok3 tok4 tok5"));
 
+		// One flush at the window end, synchronously started on the drained
+		// dispatch chain (issue #7443 follow-up), so exactly one render request
+		// covers all five deltas.
 		vi.advanceTimersByTime(16);
-		expect(ui.requestRender).not.toHaveBeenCalled();
-		vi.advanceTimersByTime(1);
 		await flushMicrotasks();
 
 		expect(ui.requestRender).toHaveBeenCalledTimes(1);

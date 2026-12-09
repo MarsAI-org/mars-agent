@@ -6,7 +6,6 @@
 import { Args, Command, Flags } from "@marsai-org/utils/cli";
 import { comboHelp as commandHelp } from "../cli/command-help";
 import {
-	exportComboDocument,
 	formatComboDetails,
 	formatComboDryRun,
 	formatComboSummaryTag,
@@ -14,7 +13,10 @@ import {
 	getComboInScope,
 	importCombos,
 	listCombos,
+	listCombosInScope,
 	type ComboWriteScope,
+	type ModelCombo,
+	validateComboImport,
 	validateComboFiles,
 } from "../combos";
 
@@ -33,7 +35,9 @@ export default class Combo extends Command {
 		"mars combo validate",
 		"mars combo use coding --dry-run",
 		"mars combo export coding > coding.json",
+		"mars combo export --all --out combos.json",
 		"mars combo import coding.json --scope project",
+		"mars combo import combos.json --dry-run",
 	];
 	static args = {
 		action: Args.string({
@@ -47,10 +51,11 @@ export default class Combo extends Command {
 	};
 	static flags = {
 		json: Flags.boolean({ description: "Output JSON" }),
-		"dry-run": Flags.boolean({ char: "n", description: "Preview model combo without applying" }),
+		"dry-run": Flags.boolean({ char: "n", description: "Preview a combo, or validate an import without writing" }),
 		"agent-dir": Flags.string({ description: "Override agent directory" }),
-		scope: Flags.string({ description: "Storage scope for export/import: global or project" }),
+		scope: Flags.string({ description: "Storage scope for export/import", options: ["global", "project"] }),
 		out: Flags.string({ description: "Write the exported document to a file instead of stdout" }),
+		all: Flags.boolean({ description: "Export every saved combo (export only)" }),
 	};
 
 	async run(): Promise<void> {
@@ -146,28 +151,44 @@ export default class Combo extends Command {
 		}
 
 		if (action === "export") {
-			if (!args.name) {
-				process.stderr.write("error: missing combo name. Usage: mars combo export <name> [--out <file>]\n");
-				process.exitCode = 1;
-				return;
-			}
 			const scope = resolveScope(flags.scope);
 			if (flags.scope !== undefined && scope === undefined) {
 				process.stderr.write('error: --scope must be "global" or "project".\n');
 				process.exitCode = 1;
 				return;
 			}
-			const combo = scope ? await getComboInScope(ctx, args.name, scope) : (await getCombo(ctx, args.name))?.combo;
-			if (!combo) {
-				process.stderr.write(`error: model combo "${args.name}" not found.\n`);
+			let combos: readonly ModelCombo[];
+			if (flags.all) {
+				combos = scope ? await listCombosInScope(ctx, scope) : (await listCombos(ctx)).map(entry => entry.combo);
+			} else {
+				if (!args.name) {
+					process.stderr.write(
+						"error: missing combo name. Usage: mars combo export <name> [--out <file>], or --all\n",
+					);
+					process.exitCode = 1;
+					return;
+				}
+				const combo = scope
+					? await getComboInScope(ctx, args.name, scope)
+					: (await getCombo(ctx, args.name))?.combo;
+				if (!combo) {
+					process.stderr.write(`error: model combo "${args.name}" not found.\n`);
+					process.exitCode = 1;
+					return;
+				}
+				combos = [combo];
+			}
+			if (combos.length === 0) {
+				process.stderr.write("error: no model combos saved to export.\n");
 				process.exitCode = 1;
 				return;
 			}
-			const document = exportComboDocument(combo);
+			const document = { version: 1 as const, combos: [...combos] };
 			const text = `${JSON.stringify(document, null, 2)}\n`;
 			if (flags.out) {
 				await Bun.write(flags.out, text);
-				process.stdout.write(`Wrote model combo "${combo.name}" to ${flags.out}\n`);
+				const names = combos.map(combo => combo.name).join(", ");
+				process.stdout.write(`Wrote ${combos.length} model combo(s) to ${flags.out}: ${names}\n`);
 			} else {
 				process.stdout.write(text);
 			}
@@ -177,7 +198,7 @@ export default class Combo extends Command {
 		if (action === "import") {
 			if (!args.name) {
 				process.stderr.write(
-					"error: missing import file. Usage: mars combo import <file|-> [--scope global|project]\n",
+					"error: missing import file. Usage: mars combo import <file|-> [--scope global|project] [--dry-run]\n",
 				);
 				process.exitCode = 1;
 				return;
@@ -206,7 +227,32 @@ export default class Combo extends Command {
 				process.exitCode = 1;
 				return;
 			}
-			const result = await importCombos(ctx, payload, scope ?? "global");
+			const targetScope = scope ?? "global";
+			if (flags["dry-run"]) {
+				const validated = validateComboImport(payload);
+				if (!validated.valid) {
+					if (flags.json) {
+						process.stdout.write(`${JSON.stringify({ ok: false, errors: validated.errors }, null, 2)}\n`);
+					} else {
+						process.stderr.write("error: import rejected; nothing would be written:\n");
+						for (const err of validated.errors) process.stderr.write(`    - ${err}\n`);
+					}
+					process.exitCode = 1;
+					return;
+				}
+				const names = validated.combos.map(combo => combo.name).join(", ");
+				if (flags.json) {
+					process.stdout.write(
+						`${JSON.stringify({ ok: true, dryRun: true, scope: targetScope, combos: validated.combos.map(combo => combo.name) }, null, 2)}\n`,
+					);
+					return;
+				}
+				process.stdout.write(
+					`Would import ${validated.combos.length} model combo(s) into the ${targetScope} store: ${names}\n`,
+				);
+				return;
+			}
+			const result = await importCombos(ctx, payload, targetScope);
 			if (result.errors.length > 0) {
 				if (flags.json) {
 					process.stdout.write(
@@ -221,12 +267,26 @@ export default class Combo extends Command {
 			}
 			if (flags.json) {
 				process.stdout.write(
-					`${JSON.stringify({ ok: true, path: result.path, combos: result.saved.map(combo => combo.name) }, null, 2)}\n`,
+					`${JSON.stringify(
+						{
+							ok: true,
+							path: result.path,
+							combos: result.saved.map(combo => combo.name),
+							added: result.added.map(combo => combo.name),
+							updated: result.updated.map(combo => combo.name),
+						},
+						null,
+						2,
+					)}\n`,
 				);
 				return;
 			}
 			const names = result.saved.map(combo => combo.name).join(", ");
-			process.stdout.write(`Imported ${result.saved.length} model combo(s) into ${result.path}: ${names}\n`);
+			const detail =
+				result.updated.length > 0 ? ` (${result.added.length} new, ${result.updated.length} updated)` : "";
+			process.stdout.write(
+				`Imported ${result.saved.length} model combo(s)${detail} into ${result.path}: ${names}\n`,
+			);
 			return;
 		}
 

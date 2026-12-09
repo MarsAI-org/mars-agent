@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added `mars combo export <name>` and `mars combo import <file|->` for sharing model combos as portable JSON in the `combos.json` schema.
+- Added `mars combo export` / `mars combo import` for sharing model combos as portable JSON: `export --all` dumps a whole scope and `import --dry-run` validates before writing.
 
 ### Changed
 
@@ -20,7 +20,7 @@
 - Fixed disabling `mars-plugins` leaving the legacy `omp-plugins` id enabled, and the reverse.
 - Fixed colour pickers rejecting CSS colour names and formats on newer Chromium; static colours are now resolved to `#rrggbb` before filling.
 - Fixed image-URL tunnel log files being deleted before the readiness loop could read a fast-exiting tunnel's URL.
-- Fixed skillshare project locks under a pre-rebrand `.omp/` directory not being discovered.
+- Fixed skillshare project locks and project model combos under a pre-rebrand `.omp/` directory not being discovered; legacy combos are now listed, importable, and deletable.
 - Fixed `mars worktree clear` not recognizing task-isolation owner markers and ovnfs checkout records written before the rebrand, so legacy sandboxes stayed unclassified or unreleased.
 - Fixed `mars gc --compress` leaving pre-rebrand `.omp-gc-compress-*` scratch directories behind forever.
 - Fixed disassembler workers (IDA, Binary Ninja, Ghidra) rejecting every connection because the rebrand renamed the worker-token environment variable on one side only; the supervisor now sets both names and workers accept either.

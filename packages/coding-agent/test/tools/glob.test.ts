@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { FileType } from "@marsai-org/natives";
 import type { AgentToolResult } from "@marsai-org/agent-core";
-import { validateToolArguments } from "@marsai-org/ai";
 import { Settings } from "../../src/config/settings";
 import type { ToolSession } from "../../src/tools";
 import { GlobTool, type GlobToolInput } from "../../src/tools/glob";
@@ -386,36 +385,27 @@ describe("GlobTool custom backend contract", () => {
 		expect(detailsOf(result).fileCount).toBe(7);
 	});
 
-	test("rejects unknown `pattern` parameter instead of silently scanning all files", async () => {
-		let scanCalled = false;
+	test("honors the `pattern` alias scoped under `path` instead of scanning every file", async () => {
+		let seen: { pattern: string; cwd: string } | undefined;
 		const tool = new GlobTool(createSession(), {
 			operations: {
 				exists: () => true,
-				glob: () => {
-					scanCalled = true;
-					return ["README.md", "src/math.ts"];
+				glob: (pattern, cwd) => {
+					seen = { pattern, cwd };
+					return ["math.ts"];
 				},
 			},
 		});
 
-		const validated = validateToolArguments(tool, {
-			type: "toolCall",
-			id: "glob-unknown-pattern",
-			name: "glob",
-			arguments: { path: ".", pattern: "**/*.ts" },
-		}) as typeof tool.parameters.infer;
+		const result = await tool.execute("glob-pattern-alias", {
+			path: "src",
+			pattern: "**/*.ts",
+		} as typeof tool.parameters.infer);
 
-		let thrown: unknown;
-		try {
-			await tool.execute("glob-unknown-pattern", validated);
-		} catch (error) {
-			thrown = error;
-		}
-
-		expect(scanCalled).toBe(false);
-		expect(thrown).toBeInstanceOf(ToolError);
-		expect((thrown as Error).message).toContain("Unknown parameter(s) for glob: `pattern`");
-		expect((thrown as Error).message).toContain("Put the glob pattern directly in `path`");
+		// The alias is scoped under `path`; it must not broaden the scan to the cwd root.
+		expect(seen?.pattern).toBe("**/*.ts");
+		expect(seen?.cwd.endsWith("/src")).toBe(true);
+		expect(textOf(result)).toContain("math.ts");
 	});
 
 	test("rejects other unknown parameters with the list of valid parameters", async () => {
@@ -426,15 +416,10 @@ describe("GlobTool custom backend contract", () => {
 			},
 		});
 
-		const validated = validateToolArguments(tool, {
-			type: "toolCall",
-			id: "glob-unknown-other",
-			name: "glob",
-			arguments: { path: ".", recursive: true },
-		}) as typeof tool.parameters.infer;
+		const validated = { path: ".", recursive: true } as typeof tool.parameters.infer;
 
 		await expect(tool.execute("glob-unknown-other", validated)).rejects.toThrow(
-			"Unknown parameter(s) for glob: `recursive`. Valid parameters: `path`, `hidden`, `gitignore`, `limit`.",
+			"glob has no `recursive` argument; put the glob in `path`",
 		);
 	});
 });

@@ -106,7 +106,6 @@ export class BracketedPasteHandler {
 
 		this.#bufferBytes += Buffer.byteLength(data, "utf8");
 		this.#buffer += data;
-		this.#bufferBytes += Buffer.byteLength(data, "utf8");
 
 		const endIndex = this.#buffer.indexOf(PASTE_END);
 		if (endIndex !== -1) {

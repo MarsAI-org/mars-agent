@@ -9,7 +9,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isEnoent } from "@marsai-org/utils";
+import { isEnoent, LEGACY_CONFIG_DIR_NAME } from "@marsai-org/utils";
 import { getAgentDir } from "@marsai-org/utils/dirs";
 import {
 	type ComboFileDocument,
@@ -46,6 +46,33 @@ export function getComboFilePath(ctx: ComboStoreContext, scope: ComboWriteScope)
 		return path.join(ctx.cwd, ".mars", COMBOS_FILENAME);
 	}
 	return path.join(ctx.agentDir ?? getAgentDir(), COMBOS_FILENAME);
+}
+
+/** Canonical write target first, then the pre-rebrand project file. */
+function getComboReadPaths(ctx: ComboStoreContext, scope: ComboWriteScope): string[] {
+	const canonical = getComboFilePath(ctx, scope);
+	if (scope === "global") return [canonical];
+	return [canonical, path.join(ctx.cwd, LEGACY_CONFIG_DIR_NAME, COMBOS_FILENAME)];
+}
+
+/**
+ * Read one scope's combos, canonical first. A name present in both files takes
+ * the canonical definition; a legacy-only combo still resolves.
+ */
+async function readComboLayer(
+	ctx: ComboStoreContext,
+	scope: ComboWriteScope,
+): Promise<{ combos: readonly ModelCombo[]; errors: readonly string[] }> {
+	const byName = new Map<string, ModelCombo>();
+	const errors: string[] = [];
+	for (const filePath of getComboReadPaths(ctx, scope)) {
+		const read = await readComboFileRaw(filePath);
+		if (read.errors.length > 0) errors.push(...read.errors);
+		for (const combo of read.combos) {
+			if (!byName.has(combo.name)) byName.set(combo.name, combo);
+		}
+	}
+	return { combos: [...byName.values()], errors };
 }
 
 async function readComboFileRaw(
@@ -121,6 +148,17 @@ function readComboFileSyncRaw(filePath: string): { exists: boolean; combos: read
 	}
 }
 
+/** One scope's combos for the synchronous reader, canonical-first over legacy. */
+function readComboLayerSync(ctx: ComboStoreContext, scope: ComboWriteScope): readonly ModelCombo[] {
+	const byName = new Map<string, ModelCombo>();
+	for (const filePath of getComboReadPaths(ctx, scope)) {
+		for (const combo of readComboFileSyncRaw(filePath).combos) {
+			if (!byName.has(combo.name)) byName.set(combo.name, combo);
+		}
+	}
+	return [...byName.values()];
+}
+
 /**
  * Synchronous variant of {@link listCombos} for synchronous TUI overlay mount
  * paths (`/model` hub and `Alt+P` picker).
@@ -128,13 +166,10 @@ function readComboFileSyncRaw(filePath: string): { exists: boolean; combos: read
 export function listCombosSync(ctx: ComboStoreContext): ResolvedCombo[] {
 	const byName = new Map<string, ResolvedCombo>();
 
-	const globalFile = readComboFileSyncRaw(getComboFilePath(ctx, "global"));
-	for (const combo of globalFile.combos) {
+	for (const combo of readComboLayerSync(ctx, "global")) {
 		byName.set(combo.name, { combo, source: "global" });
 	}
-
-	const projectFile = readComboFileSyncRaw(getComboFilePath(ctx, "project"));
-	for (const combo of projectFile.combos) {
+	for (const combo of readComboLayerSync(ctx, "project")) {
 		byName.set(combo.name, { combo, source: "project" });
 	}
 
@@ -148,10 +183,7 @@ export function listCombosSync(ctx: ComboStoreContext): ResolvedCombo[] {
 export async function listCombos(ctx: ComboStoreContext): Promise<ResolvedCombo[]> {
 	const byName = new Map<string, ResolvedCombo>();
 
-	const [globalRead, projectRead] = await Promise.all([
-		readComboFileRaw(getComboFilePath(ctx, "global")),
-		readComboFileRaw(getComboFilePath(ctx, "project")),
-	]);
+	const [globalRead, projectRead] = await Promise.all([readComboLayer(ctx, "global"), readComboLayer(ctx, "project")]);
 
 	for (const combo of globalRead.combos) {
 		byName.set(combo.name, { combo, source: "global" });
@@ -186,8 +218,16 @@ export async function getComboInScope(
 ): Promise<ModelCombo | undefined> {
 	const target = name.trim().toLowerCase();
 	if (!target) return undefined;
-	const read = await readComboFileRaw(getComboFilePath(ctx, scope));
+	const read = await readComboLayer(ctx, scope);
 	return read.combos.find(combo => combo.name === target);
+}
+
+/** Every combo saved in one layer, in file order. */
+export async function listCombosInScope(
+	ctx: ComboStoreContext,
+	scope: ComboWriteScope,
+): Promise<readonly ModelCombo[]> {
+	return (await readComboLayer(ctx, scope)).combos;
 }
 
 /**
@@ -202,6 +242,10 @@ export function exportComboDocument(combo: ModelCombo): ComboFileDocument {
 export interface ComboImportResult {
 	/** Every combo written, in input order. */
 	readonly saved: readonly ModelCombo[];
+	/** Names not present in the target scope before the import. */
+	readonly added: readonly ModelCombo[];
+	/** Existing names the import replaced. */
+	readonly updated: readonly ModelCombo[];
 	/** Validation failures; when non-empty nothing was written. */
 	readonly errors: readonly string[];
 	/** File the combos were written to. */
@@ -224,14 +268,18 @@ export async function importCombos(
 	const path = getComboFilePath(ctx, scope);
 	const validated = validateComboImport(raw);
 	if (!validated.valid) {
-		return { saved: [], errors: validated.errors, path };
+		return { saved: [], added: [], updated: [], errors: validated.errors, path };
 	}
+	const existing = new Set((await listCombosInScope(ctx, scope)).map(combo => combo.name));
 	const saved: ModelCombo[] = [];
+	const added: ModelCombo[] = [];
+	const updated: ModelCombo[] = [];
 	for (const combo of validated.combos) {
 		const result = await saveCombo(ctx, combo, scope);
 		saved.push(result.combo);
+		(existing.has(result.combo.name) ? updated : added).push(result.combo);
 	}
-	return { saved, errors: [], path };
+	return { saved, added, updated, errors: [], path };
 }
 
 /** Validate and upsert a model combo definition into `global` or `project` storage. */
@@ -267,25 +315,40 @@ export async function deleteCombo(
 ): Promise<{ deleted: boolean; path: string }> {
 	const target = name.trim().toLowerCase();
 	const filePath = getComboFilePath(ctx, scope);
-	return withFileLock(filePath, async () => {
-		const existing = await readComboFileRaw(filePath);
-		if (!existing.exists) {
-			return { deleted: false, path: filePath };
-		}
-		// Rewriting a partially invalid file would silently drop the entries the
-		// validator rejected; refuse instead, matching save/rename.
-		if (existing.errors.length > 0) {
+	const legacyPath = scope === "project" ? path.join(ctx.cwd, LEGACY_CONFIG_DIR_NAME, COMBOS_FILENAME) : undefined;
+
+	const removeFrom = (p: string) =>
+		withFileLock(p, async () => {
+			const existing = await readComboFileRaw(p);
+			if (!existing.exists) return false;
+			// Rewriting a partially invalid file would silently drop the entries the
+			// validator rejected; refuse instead, matching save/rename.
+			if (existing.errors.length > 0) {
+				throw new Error(
+					`Cannot delete combo because ${p} has validation errors:\n- ${existing.errors.join("\n- ")}`,
+				);
+			}
+			const next = existing.combos.filter(item => item.name !== target);
+			if (next.length === existing.combos.length) return false;
+			await writeComboFile(p, next);
+			return true;
+		});
+
+	// A name present in both project files must leave both, or the shadowed
+	// legacy copy resurfaces the moment the canonical one is deleted. Validate
+	// the legacy file before touching either so a bad shadow file cannot strand
+	// the delete halfway.
+	if (legacyPath) {
+		const legacy = await readComboFileRaw(legacyPath);
+		if (legacy.exists && legacy.errors.length > 0) {
 			throw new Error(
-				`Cannot delete combo because ${filePath} has validation errors:\n- ${existing.errors.join("\n- ")}`,
+				`Cannot delete combo because ${legacyPath} has validation errors:\n- ${legacy.errors.join("\n- ")}`,
 			);
 		}
-		const next = existing.combos.filter(item => item.name !== target);
-		if (next.length === existing.combos.length) {
-			return { deleted: false, path: filePath };
-		}
-		await writeComboFile(filePath, next);
-		return { deleted: true, path: filePath };
-	});
+	}
+	const canonicalDeleted = await removeFrom(filePath);
+	const legacyDeleted = legacyPath ? await removeFrom(legacyPath) : false;
+	return { deleted: canonicalDeleted || legacyDeleted, path: filePath };
 }
 
 /**

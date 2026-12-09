@@ -81,8 +81,8 @@ describe("theme selector picker", () => {
 			() => {},
 		);
 		const rendered = Bun.stripANSI(selector.render(80).join("\n"));
-		expect(rendered).toContain("(current · Mars dark)");
-		expect(rendered).toContain("(Mars light)");
+		expect(rendered).toContain("(current · Mars dark · Obsidian)");
+		expect(rendered).toContain("(Mars light · Alabaster)");
 	});
 });
 

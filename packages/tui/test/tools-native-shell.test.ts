@@ -94,7 +94,7 @@ describe("bash native run box", () => {
 		expect(sections(box)).toEqual(["code:omp.tool.bash.command", "ansi:omp.tool.bash.output", "row:omp.run.foot"]);
 		const [input, output] = nodes(box?.c);
 		expect(props(input)).toMatchObject({ text: 'CI="1" make', wrap: true, preview: { lines: 6 } });
-		expect(props(output)).toMatchObject({ text: "built", follow: true, preview: { lines: 10 } });
+		expect(props(output)).toMatchObject({ text: "built", follow: true, preview: { lines: 3 } });
 		// The measured wall time wins over the component's clock once settled.
 		expect(foot(box)).toMatchObject({ state: "Done", tone: "success", time: { age: 1500, stopped: 1500 } });
 	});
@@ -588,7 +588,7 @@ describe("eval native run boxes", () => {
 		// A single cell has no caption; its source keeps no trailing blank line.
 		expect(sections(box)).toEqual(["code:omp.tool.eval.input", "ansi:omp.tool.eval.output", "row:omp.run.foot"]);
 		expect(props(nodes(box?.c)[0])).toMatchObject({ text: "x = 1\nprint(x)", wrap: false, preview: { lines: 6 } });
-		expect(props(nodes(box?.c)[1])).toMatchObject({ follow: true, preview: { lines: 10 } });
+		expect(props(nodes(box?.c)[1])).toMatchObject({ follow: true, preview: { lines: 3 } });
 		expect(foot(box)).toMatchObject({ state: "Done", tone: "success", time: { age: 120, stopped: 120 } });
 		expect(foot(box)?.facts).toEqual([{ t: "Fell back to python", s: "muted" }]);
 	});
@@ -847,7 +847,7 @@ describe("user shell runs", () => {
 		expect(role(box)).toBe("omp.run");
 		expect(props(box).tone).toBe("error");
 		expect(sections(box)).toEqual(["code:omp.tool.bash.command", "ansi:omp.tool.bash.output", "row:omp.run.foot"]);
-		expect(props(nodes(box?.c)[1])).toMatchObject({ follow: true, preview: { lines: 10 } });
+		expect(props(nodes(box?.c)[1])).toMatchObject({ follow: true, preview: { lines: 3 } });
 		expect(foot(box)).toMatchObject({ state: "exit 1", tone: "error" });
 		expect(foot(box)?.time?.stopped).toBeNumber();
 		expect(image?.k).toBe("text");

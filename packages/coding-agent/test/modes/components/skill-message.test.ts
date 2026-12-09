@@ -96,9 +96,10 @@ describe("SkillMessageComponent", () => {
 		expect(text).not.toContain("/skill:");
 		// The inline chip still opens the SKILL.md.
 		expect(lines.join("\n")).toContain(skillUri);
-		// No rail, no meta line: it reads as an ordinary user turn.
+		// No skill meta line: it reads as an ordinary user turn, which owns the
+		// shared user-bubble rail.
 		const rail = uiTheme.symbol("skill.rail");
-		expect(lines.some(line => Bun.stripANSI(line).startsWith(rail))).toBe(false);
+		expect(lines.some(line => Bun.stripANSI(line).startsWith(rail))).toBe(true);
 		expect(text).not.toContain("88 lines");
 	});
 

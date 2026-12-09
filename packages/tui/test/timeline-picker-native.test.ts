@@ -377,7 +377,8 @@ describe("session tree picker", () => {
 			expect(labelStyles()).toEqual(["accent strong", "success"]);
 			// `dark-terminal` paints `accent` and `success` the same green.
 			await setTheme("dark-terminal");
-			expect(labelStyles()).toEqual(["accent strong", "statusLinePath"]);
+			// Terminal Native normalizes `statusLinePath` to the same green as `success`.
+			expect(labelStyles()).toEqual(["accent strong", "success"]);
 			await setTheme("dark-github");
 			expect(labelStyles()).toEqual(["accent strong", "success"]);
 		} finally {

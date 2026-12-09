@@ -7,7 +7,7 @@ import type { AgentTool } from "@marsai-org/agent-core";
 import { resetSettingsForTest, Settings } from "@marsai-org/coding-agent/config/settings";
 import { ToolExecutionComponent } from "@marsai-org/tui/chat/tool-execution";
 import { theme as activeTheme, initTheme } from "@marsai-org/tui/theme";
-import { previewWindowRows } from "@marsai-org/tui/render/render-utils";
+import { BASH_COLLAPSED_COMMAND_LINES, previewWindowRows } from "@marsai-org/tui/render/render-utils";
 import { editDiffString } from "@marsai-org/natives";
 import { TUI, visibleWidth } from "@marsai-org/tui";
 import { removeWithRetries } from "@marsai-org/utils";
@@ -426,11 +426,11 @@ describe("streaming tool call preview height (bounded across renderers)", () => 
 	test(
 		"bash pending previews stay short even with very long multiline args",
 		() => {
-			// bash windows the collapsed command to a viewport-sized TAIL: the end
+			// bash windows the collapsed command to the compact TAIL window: the end
 			// (the live edge while args stream) stays visible behind an "… N earlier
 			// lines" marker on top; the head is elided.
-			const window = previewWindowRows();
-			const total = window + 5;
+			const window = Math.min(BASH_COLLAPSED_COMMAND_LINES, previewWindowRows());
+			const total = window + 12;
 			const longLines = Array.from({ length: total }, (_, i) => `line-${i}`);
 			// Tail window = marker row + the last (window - 1) command lines.
 			const hidden = total - (window - 1);

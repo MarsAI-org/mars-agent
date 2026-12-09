@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the bracketed-paste byte cap counting every chunk twice, so large pastes were split at half the configured limit.
+- Fixed resize drags committing a destructive rebuild mid-drag after the settle window was shortened; it is back to 120 ms, and idle frames no longer write an empty synchronized update.
+
 ### Changed
 
 - The welcome lockup and setup splash take their gradient from the active theme's accent, so the Mars mark matches Terminal Native's amber, Obsidian's ember, and custom themes instead of a fixed terracotta ramp.

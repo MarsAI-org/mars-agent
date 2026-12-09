@@ -1928,6 +1928,18 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 				notices.push(
 					`[Range ${bound} stopped before line ${nextLine} at the ${formatBytes(maxBytesForRead)} read budget. Use ${selectorBase}:${rest} to continue]`,
 				);
+			} else if (
+				requestedLength > maxLines &&
+				collectedLines.length >= maxLines &&
+				range.startLine + collectedLines.length <= (range.endLine ?? totalFileLines)
+			) {
+				// The per-call line cap, not EOF or the byte budget, ended this
+				// range. Without the notice the next requested range reads as
+				// contiguous content and the caller pages past the gap.
+				const nextLine = range.startLine + maxLines;
+				notices.push(
+					`[Showing lines ${range.startLine}-${nextLine - 1} of ${requestedLength} in range ${bound}. Use ${selectorBase}:${nextLine} to continue]`,
+				);
 			}
 
 			// Column truncation is display-only; clone before stamping ellipsis so

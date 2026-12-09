@@ -77,6 +77,30 @@ describe("XDG-aware runtime paths", () => {
 		},
 	);
 
+	it.skipIf(!xdgPlatform)(
+		"reads the pre-rebrand $XDG_DATA_HOME/omp root when the canonical mars root is absent",
+		async () => {
+			// An install that enabled XDG before the rename keeps its data under
+			// `omp`; falling back to the non-XDG agent dir would look empty.
+			const xdgData = path.join(tempRoot, "legacy-data");
+			await fs.mkdir(path.join(xdgData, "omp"), { recursive: true });
+			process.env.XDG_DATA_HOME = xdgData;
+			setAgentDir(defaultAgentDir);
+
+			expect(getSkillDescriptionsDbPath()).toBe(path.join(xdgData, "omp", "skill-descriptions.db"));
+		},
+	);
+
+	it.skipIf(!xdgPlatform)("prefers the canonical $XDG_DATA_HOME/mars root when both exist", async () => {
+		const xdgData = path.join(tempRoot, "both-data");
+		await fs.mkdir(path.join(xdgData, "omp"), { recursive: true });
+		await fs.mkdir(path.join(xdgData, "mars"), { recursive: true });
+		process.env.XDG_DATA_HOME = xdgData;
+		setAgentDir(defaultAgentDir);
+
+		expect(getSkillDescriptionsDbPath()).toBe(path.join(xdgData, "mars", "skill-descriptions.db"));
+	});
+
 	it.skipIf(!xdgPlatform)("adopts legacy predict state once when XDG relocates it", async () => {
 		const legacy = path.join(defaultAgentDir, "predict", "ngram");
 		await fs.mkdir(legacy, { recursive: true });

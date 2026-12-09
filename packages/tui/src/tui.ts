@@ -1013,8 +1013,12 @@ export class TUI extends Container {
 	 * watchdog armed across exactly the range where frames are deferred (#10434).
 	 */
 	static readonly #MAX_PENDING_OUTPUT_BYTES = STDOUT_BACKLOG_CLEAR_BYTES;
-	/** Quiet window before restoring the normal buffer after resize. */
-	static readonly #RESIZE_VIEWPORT_SETTLE_MS = 60;
+	/**
+	 * Quiet window before committing a resize burst. Long enough that a human
+	 * drag's pauses do not trigger a destructive mid-drag rebuild; the settled
+	 * repaint follows after the scheduler's drain horizon.
+	 */
+	static readonly #RESIZE_VIEWPORT_SETTLE_MS = 120;
 	/** Longest wait for a CPR reply before the settled repaint falls back. */
 	static readonly #RESIZE_PROBE_TIMEOUT_MS = 200;
 	/**
@@ -3870,7 +3874,9 @@ export class TUI extends Container {
 		const newTop = Math.max(0, Math.min(startTop + historyRows.length, height - rows));
 		const pendingAltExit = this.#pendingAltExit;
 		// A fused resize exit whose borrow never painted still owes its entry.
-		let buffer = this.#paintBeginSequence + (pendingAltExit ? this.#takePendingAltEnter() : "") + pendingAltExit;
+		const pendingAltEnter = pendingAltExit ? this.#takePendingAltEnter() : "";
+		let buffer = this.#paintBeginSequence + pendingAltEnter + pendingAltExit;
+		let bodyWritten = pendingAltEnter.length > 0 || pendingAltExit.length > 0;
 		const renewSync =
 			destructiveReset &&
 			this.#resizeScrollbackMode === "rebuild" &&
@@ -3886,7 +3892,10 @@ export class TUI extends Container {
 			syncBytes = 0;
 		};
 		if (TERMINAL.imageProtocol === ImageProtocol.Kitty) {
-			for (const id of this.#imageBudget.takePurgeIds()) buffer += encodeKittyDeleteImage(id);
+			for (const id of this.#imageBudget.takePurgeIds()) {
+				buffer += encodeKittyDeleteImage(id);
+				bodyWritten = true;
+			}
 		} else {
 			this.#imageBudget.takePurgeIds();
 		}
@@ -3931,8 +3940,13 @@ export class TUI extends Container {
 			!this.#forceViewportRepaintOnNextRender &&
 			!destructiveReset &&
 			this.#providerWindow.length > 0;
-		buffer += this.#retireImagePlacements(this.#screenImagePlacements, prepared.lines, newTop, !diffable);
-		for (const sequence of this.#imageBudget.takeTransmits()) append(sequence);
+		const retirements = this.#retireImagePlacements(this.#screenImagePlacements, prepared.lines, newTop, !diffable);
+		if (retirements) bodyWritten = true;
+		buffer += retirements;
+		for (const sequence of this.#imageBudget.takeTransmits()) {
+			append(sequence);
+			bodyWritten = true;
+		}
 		// Without synchronized output the terminal may show any prefix of this
 		// write, so move surviving rows instead of repainting through them.
 		const moved =
@@ -3948,6 +3962,7 @@ export class TUI extends Container {
 				: undefined;
 		if (moved !== undefined) {
 			buffer += moved;
+			bodyWritten ||= moved.length > 0;
 		} else if (diffable) {
 			for (let index = 0; index < rows; index++) {
 				if (
@@ -3969,11 +3984,14 @@ export class TUI extends Container {
 					this.#osc66SpacerGlyphWidth(prepared.lines, index),
 					{ imagePlacements: this.#screenImagePlacements, imageRow: newTop + index },
 				)}`;
+				bodyWritten = true;
 			}
 			if (this.#providerWindow.length > rows && newTop + rows < height) {
 				buffer += `\x1b[${newTop + rows + 1};1H\x1b[J`;
+				bodyWritten = true;
 			}
 		} else {
+			bodyWritten = true;
 			// This write scrolls when history + viewport overflow the screen; the
 			// terminal pushes the physical top rows into scrollback. Rows above the
 			// old viewport are committed history (correct to push), but old live
@@ -4028,6 +4046,12 @@ export class TUI extends Container {
 			marker !== undefined && rows > 0
 				? this.#targetHardwareCursorState({ row: newTop + Math.min(marker.row, rows - 1), col: marker.col }, height)
 				: null;
+		const cursorUnchanged = target
+			? this.#hardwareCursorState !== null &&
+				this.#hardwareCursorState.row === target.row &&
+				this.#hardwareCursorState.col === target.col &&
+				this.#hardwareCursorState.visible === target.visible
+			: this.#hardwareCursorState === null;
 		if (target) {
 			buffer += `\x1b[${target.row + 1};${target.col + 1}H${target.visible ? "\x1b[?25h" : "\x1b[?25l"}`;
 			this.#parkedViewportOffset = Math.max(0, target.row - mutableTop);
@@ -4039,6 +4063,22 @@ export class TUI extends Container {
 			this.#parkedViewportOffset = 0;
 		}
 		buffer += this.#paintEndSequence;
+		// An idle render whose rows all match and whose cursor is already parked
+		// would otherwise emit an empty synchronized-update wrapper. Terminals
+		// implementing DEC 2026 recomposite per frame, so those empty frames read
+		// as a display that never settles; skip the write entirely.
+		if (
+			!bodyWritten &&
+			cursorUnchanged &&
+			history === undefined &&
+			pendingAltExit === "" &&
+			!renewSync &&
+			!this.#resizeBurstResized &&
+			!this.#resizeBurstWidthChanged &&
+			!this.#resizeBurstShrank
+		) {
+			return;
+		}
 		if (
 			renewSync &&
 			pendingAltExit === "" &&
